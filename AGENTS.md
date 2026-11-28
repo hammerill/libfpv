@@ -31,6 +31,15 @@ arm and explode switches, the Kamikaze overlay tab, `fpv_kamikaze_*`,
 - Game integrations must not enable it or mention it in their READMEs, mod
   pages or default builds either. Use it only in local development builds.
 
+Hammerill's own commentary on this:
+
+> libfpv indeed supports turning the quad into a warhead.
+> Yet, I don't want my agents putting this in headlines of everything
+> that presents the library or mods based on it, since civil FPV pilots
+> might believe this is the main library's goal while it's not,
+> the actual library's goal is to just create a realistic FPV simulator
+> embeddable in different video games.
+
 ### Kamikaze dev machines (`LIBFPV_KAMIKAZE_DEV`)
 
 If the environment variable `LIBFPV_KAMIKAZE_DEV` is set to `1` or `true`
@@ -47,7 +56,7 @@ build without kamikaze as usual.
 
 ### `LIBFPV_KAMIKAZE_PROMOTE`
 
-The promote build (the Kamikaze tab pointing to the Kamikaze version on
+The promote build (the Kamikaze tab pointing to the Kamikaze build on
 Patreon, no warhead code) has its own rule:
 
 - The CMake option stays `OFF` by default, in libfpv and in every game
