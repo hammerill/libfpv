@@ -391,7 +391,7 @@ void SimServer::spawn(const DronePreset &preset, Vec3 pos, Quat rot, Vec3 pilot)
         activateEepromFor(preset);
         m_flight.setCargo({});  // a new drone carries nothing
         m_flight.spawn(preset, {0, 0, 0}, rot, pilot);
-        m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + 0.002f, 0}), rot);
+        m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + kSpawnClearance, 0}), rot);
     });
 }
 
@@ -401,7 +401,7 @@ void SimServer::despawn() {
 
 void SimServer::reset(Vec3 pos, Quat rot) {
     m_runner.call([&] {
-        m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + 0.002f, 0}), rot);
+        m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + kSpawnClearance, 0}), rot);
         m_flight.resetFlightTime();  // a reset starts a new flight
     });
 }

@@ -412,6 +412,51 @@ void testRaycastGroundAfterRecreate() {
     g_rayFrom.clear();
 }
 
+// Ground at y = 50 hit from both sides, as most engines' line tests do
+// (reVC's CWorld::ProcessLineOfSight): a ray from below finds its back.
+// A ray from on the ground hits it at distance 0 with no normal, as GTA's
+// do (libfpv then takes the plane as facing the ray).
+static int raycastLedgeTwoSided(void *, const float o[3], const float d[3], float maxDist, fpv_raycast_hit_ex *hx) {
+    if (std::fabs(d[1]) < 1e-6f) return 0;
+    float t = (50 - o[1]) / d[1];
+    if (std::fabs(50 - o[1]) < 1e-4f) t = 0;
+    if (t < 0 || t > maxDist) return 0;
+    hx->hit = fpv_raycast_hit{};
+    hx->hit.distance = t;
+    if (t > 0) hx->hit.normal[1] = o[1] >= 50 ? 1.0f : -1.0f;
+    return 1;
+}
+
+// The host spawns the drone with the frame's bottom on its ground (the
+// usual "position = the ground hit"). The planes cast before the first step
+// must start where the drone's centre is placed, above it: rays from the
+// ground point itself hit it at distance 0 from both sides, and the back
+// side becomes a ceiling at the ground that pushes the drone through
+// (reVC-fpv on libfpv 1.1.5).
+void testRaycastGroundTwoSidedAtSpawn() {
+    const char *how[] = {"callback set before create", "_ex callback set after create", "reset onto the ground"};
+    for (int c = 0; c < 3; c++) {
+        if (c == 0) fpv_world_set_raycast_callback_ex(raycastLedgeTwoSided, nullptr);
+        Session s;
+        float p[3] = {0, 50, 0};
+        s.spawn(p);
+        if (c >= 1) fpv_world_set_raycast_callback_ex(raycastLedgeTwoSided, nullptr);
+        s.rc.send();
+        if (c == 2) {
+            s.run(0.5f);
+            float q[3] = {20, 50, 0};
+            fpv_drone_reset(s.drone, q, nullptr);
+            p[0] = 20;
+        }
+        for (int i = 0; i < 50; i++) fpv_step(0.01f);  // 0.5 s with no tick
+        s.run(1.0f);
+        // its centre above the ground (one-sided, the same drone rests at y 50.045)
+        CHECK(s.f.position[1] > 50.02f && s.f.position[1] < 50.1f, "%s: rests at y %.3f", how[c], s.f.position[1]);
+        s.destroy();
+        fpv_world_set_raycast_callback(nullptr, nullptr);
+    }
+}
+
 void testArmDisarm() {
     Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
     loadWorld(makeLevel(h, 100, 0));
@@ -4228,6 +4273,7 @@ int main(int argc, char **argv) {
         {"raycast_ground_at_spawn", testRaycastGroundAtSpawn},
         {"raycast_ground_after_recreate", testRaycastGroundAfterRecreate},
         {"raycast_ground_held_by_reset", testRaycastGroundHeldByReset},
+        {"raycast_ground_two_sided_at_spawn", testRaycastGroundTwoSidedAtSpawn},
         {"pinned", testPinned},
         {"terminate_reinit", testTerminateReinit},
         {"threaded", testThreadedMode},

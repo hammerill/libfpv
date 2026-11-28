@@ -18,6 +18,7 @@
 #include "util/log.h"
 #include "util/platform.h"
 #include "web/web.h"
+#include "world/drone_shape.h"
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -806,13 +807,24 @@ FPV_API fpv_result fpv_surface_object_delete(uint32_t id) {
     return FPV_OK;
 }
 
-// Collision planes around a drone placed at `at` (internal units). Cast
+// Collision planes around a drone placed at `at` (internal units, the
+// frame's bottom as fpv_drone_create and fpv_drone_reset take it). Cast
 // before the server spawns or moves it there: with libfpv-server the planes
 // are a message, and the drone must not step without them.
 static void proxiesAt(Vec3 at, Quat rot) {
+    // From the drone's centre, where the server puts it (SimServer::spawn):
+    // `at` is usually the host's ground hit itself, and rays from on the
+    // ground hit it at distance 0 from both sides in a two-sided line test
+    // (GTA's), often with no normal. Their planes face the rays, ceilings
+    // through the ground point among them, and push the drone into the
+    // ground before its first tick (reVC-fpv on 1.1.5).
+    thread_local std::vector<ShapeSphere> shape;
+    buildDroneShape(currentPreset(), shape);
+    float rest = 0;
+    for (const ShapeSphere &sp : shape) rest = std::max(rest, sp.radius - sp.local.y);
     FlightSnapshot s;
     s.active = true;
-    s.pos = at;
+    s.pos = at + rotate(rot, Vec3{0, rest + kSpawnClearance, 0});
     s.rot = rot;
     refreshRaycastProxies(s);
 }
@@ -892,8 +904,8 @@ FPV_API fpv_result fpv_drone_create(const fpv_drone_desc *descIn, fpv_drone **ou
     // the ground under the new drone before it steps: the first
     // fpv_drone_tick can come late (the host sets up its camera, the game
     // hitches), and a drone that falls through meanwhile never finds the
-    // ground again. Around the spawn point: the drone rests a few cm above
-    // it, and the rays reach at least 2 m.
+    // ground again. From where its centre goes, a few cm above the spawn
+    // point (proxiesAt); the rays reach at least 2 m.
     proxiesAt(pos, rot);
     L.server->spawn(currentPreset(), pos, rot, pilot);
     notePlaced(pos, rot);
