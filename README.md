@@ -14,6 +14,8 @@
 
 <p><a href="https://github.com/hammerill/reVC-mac-fpv"><img src="https://raw.githubusercontent.com/hammerill/reVC-mac-fpv/main/revc-mac-fpv.gif" alt="reVC FPV" width=512></a></p>
 
+*(what you see is the gallery of all the official libfpv integrations in different games. See [this page](https://github.com/libfpv/libfpv-games/releases/tag/latest) to learn about community mods for other games like GTA V Enhanced or Skyrim)*
+
 A drop-in FPV quadcopter for any game. libfpv runs real Betaflight firmware
 (through [SimITL](https://github.com/AJ92/SimITL)) on its own 1 kHz
 simulation thread, reads the player's radio or gamepad, and gives the game
