@@ -270,6 +270,11 @@ can only have letters, digits and underscores (Thunderstore), use
 the game the mod is still `libfpv` (INTEGRATION.md, "Label the mod
 `libfpv` inside the game") and F8 > About still says `libfpv for <game>`.
 
+**Tagline** (where a repository has a field for one, shorter than the
+summary): `Real Betaflight firmware flying across <game>.`, with the game's
+full name, for example `Real Betaflight firmware flying across Red Dead
+Redemption 2.`
+
 **Summary** (the one-line description lists show; keep it under 250
 characters, the limit of Thunderstore and mod.io). Start with libfpv.com's
 headline, then name the game and what the player can do:
@@ -375,7 +380,7 @@ forms, so filling them in is copy and paste:
      with a column per repository where they differ;
    - every field that is a sentence or longer, or may need more than one
      line, outside the table, each in its own code block under its field's
-     name: the summary (with its length), the short credits, the AI
+     name: the tagline, the summary (with its length), the short credits, the AI
      answer above, and
      anything else of that kind. Text in a table cell wraps across cells
      and can't be copied cleanly from a terminal (Claude Code's CLI, for
