@@ -26,7 +26,7 @@ integration (the `*-fpv` projects) anywhere that gets compiled or built:
 the binaries). That covers comments, strings, identifiers, test names and
 example values. Describe the behaviour generically instead ("a host game
 whose world is its own line test", "an open-world map", "seen in an
-integration on 1.1.5"). See `../libfpv-games` for the list of games.
+integration on 1.1.5").
 
 Docs (`README.md`, `docs/*.md`) and commit messages may name games.
 
