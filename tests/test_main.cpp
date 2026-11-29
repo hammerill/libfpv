@@ -329,7 +329,7 @@ static int raycastLedgeEx(void *u, const float o[3], const float d[3], float max
 // The host's first fpv_drone_tick can come late (it sets up its camera, the
 // game hitches). The sim must already stand the drone on the raycast ground,
 // whether the callback was set before or after fpv_drone_create, and through
-// fpv_world_set_raycast_callback_ex too (gtaiv-fpv sets that one after it).
+// fpv_world_set_raycast_callback_ex too (an integration may set that one after it).
 void testRaycastGroundAtSpawn() {
     const char *how[] = {"callback set before create", "callback set after create", "_ex callback set after create"};
     for (int c = 0; c < 3; c++) {
@@ -348,7 +348,7 @@ void testRaycastGroundAtSpawn() {
     }
 }
 
-// The ground streams in late (gtaiv-fpv after a far respawn): the host holds
+// The ground streams in late (as after a far respawn): the host holds
 // the drone on its spawn with fpv_drone_reset every tick, before
 // fpv_drone_tick, until its own probe finds the ground. Then it rests there.
 static bool g_ledgeLoaded = false;
@@ -413,9 +413,9 @@ void testRaycastGroundAfterRecreate() {
 }
 
 // Ground at y = 50 hit from both sides, as most engines' line tests do
-// (reVC's CWorld::ProcessLineOfSight): a ray from below finds its back.
-// A ray from on the ground hits it at distance 0 with no normal, as GTA's
-// do (libfpv then takes the plane as facing the ray).
+// (a ray from below finds its back). A ray from on the ground hits it at
+// distance 0 with no normal, as some games' do (libfpv then takes the
+// plane as facing the ray).
 static int raycastLedgeTwoSided(void *, const float o[3], const float d[3], float maxDist, fpv_raycast_hit_ex *hx) {
     if (std::fabs(d[1]) < 1e-6f) return 0;
     float t = (50 - o[1]) / d[1];
@@ -432,7 +432,7 @@ static int raycastLedgeTwoSided(void *, const float o[3], const float d[3], floa
 // must start where the drone's centre is placed, above it: rays from the
 // ground point itself hit it at distance 0 from both sides, and the back
 // side becomes a ceiling at the ground that pushes the drone through
-// (reVC-fpv on libfpv 1.1.5).
+// (seen in an integration on libfpv 1.1.5).
 void testRaycastGroundTwoSidedAtSpawn() {
     const char *how[] = {"callback set before create", "_ex callback set after create", "reset onto the ground"};
     for (int c = 0; c < 3; c++) {
@@ -1958,8 +1958,8 @@ void testGps() {
 }
 
 // Resting on a floor the host reports through the raycast callback, as two
-// stacked planes (GTA SA: a carpet object 1 cm under the room's floor, each
-// hit by some of the rays): the quad must not turn by itself.
+// stacked planes (as in a game where a carpet object lies 1 cm under the
+// room's floor, each hit by some of the rays): the quad must not turn by itself.
 struct LayeredFloor {
     float heights[2];
     int split;  // 0: one plane; 1: by ray direction
@@ -2024,7 +2024,7 @@ void testRestingYaw() {
     // a turntable under a level quad: friction turns the quad with it. With
     // the whole load on the body sphere under the centre of mass, the table
     // turned under the quad and, the other way round, a quad spun up on a
-    // flat chair in GTA SA kept turning for many turns.
+    // flat chair in a game kept turning for many turns.
     for (const char *preset : {"betafpv-air65-ii", "freestyler-5"}) {
         loadWorld(deep);
         World disc;
@@ -2124,7 +2124,7 @@ static int g_perchRoof = 0;  // 1: raised sides, 2: a dome
 static float g_perchSitYaw = 0;  // the quad turned on the deck, radians
 
 // How the deck reaches libfpv: a surface object, or only through the
-// raycast callback (a game like GTA SA, whose world is its own line test),
+// raycast callback (a game whose world is its own line test),
 // with the deck's pose (fpv_raycast_hit_ex) or without.
 enum class DeckBy { Object, Ray, RayPose };
 
@@ -2218,7 +2218,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
         h.pos(-deckWide / 2, 0, deckLen / 2, d);
         deck.quad(a, b, c, d);
     } else {
-        // GTA SA's Greenwood roof as its line test sees it: a flat strip 0.4 m
+        // A rooftop as a game's line test sees it: a flat strip 0.4 m
         // wide, the sides rising 30 degrees to a 6 cm higher rim
         const float xs[] = {-deckWide / 2, -0.3f, -0.2f, 0.2f, 0.3f, deckWide / 2};
         const float ys[] = {0.058f, 0.058f, 0, 0, 0.058f, 0.058f};
@@ -2459,7 +2459,7 @@ void perchMoving(bool threaded, DeckBy by = DeckBy::Object) {
              p.pitch = 0.015f * std::sin(tt * 7.0f);
              p.roll = 0.02f * std::sin(tt * 4.1f);
              return p; }, 10, true, false},
-        {"car 0-20 km/h into a 15 deg/s turn (GTA SA)", [=](double t) {
+        {"car 0-20 km/h into a 15 deg/s turn", [=](double t) {
              DeckPose p;
              p.u = 1.5f;
              // heading rate ramps with the speed (both over 3 s): integrate the path
@@ -2543,7 +2543,7 @@ void testPerchExplore() {
     g_perchSitYaw = 0;
 }
 
-// The same decks only through the raycast callback, as GTA SA's cars: its
+// The same decks only through the raycast callback, as a game's cars: its
 // hits give the deck's pose (fpv_raycast_hit_ex), and the planes ride on it
 // (D41). Without the pose a 20 km/h car leaves the quad behind at once.
 void testPerchMovingRaycast() { perchMoving(false, DeckBy::RayPose); }
@@ -2566,7 +2566,7 @@ void testPerchMovingThreaded() {
     }
 }
 
-// Far from the origin (GTA SA's map: 2500 m) a float position only has
+// Far from the origin (an open-world map: 2500 m) a float position only has
 // 0.24 mm steps, finer than one 1 ms step below about 0.12 m/s: a quad
 // carried slowly by a moving platform must move with it, not stick or jump
 // in whole steps.

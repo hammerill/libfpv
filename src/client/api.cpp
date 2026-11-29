@@ -815,9 +815,9 @@ static void proxiesAt(Vec3 at, Quat rot) {
     // From the drone's centre, where the server puts it (SimServer::spawn):
     // `at` is usually the host's ground hit itself, and rays from on the
     // ground hit it at distance 0 from both sides in a two-sided line test
-    // (GTA's), often with no normal. Their planes face the rays, ceilings
+    // (as some games do), often with no normal. Their planes face the rays, ceilings
     // through the ground point among them, and push the drone into the
-    // ground before its first tick (reVC-fpv on 1.1.5).
+    // ground before its first tick (seen in an integration on 1.1.5).
     thread_local std::vector<ShapeSphere> shape;
     buildDroneShape(currentPreset(), shape);
     float rest = 0;

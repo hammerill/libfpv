@@ -16,6 +16,20 @@
   preset authoring or other things a game never touches; those go in
   `docs/DECISIONS.md` (or code comments).
 
+## No game names in compiled code
+
+Never name a specific game, its publisher or developer, its engine
+internals (class or function names), places, characters, or a game
+integration (the `*-fpv` projects) anywhere that gets compiled or built:
+`src/`, `include/`, `examples/`, `tests/`, `patches/`, `cmake/`,
+`CMakeLists.txt`, `tools/`, `docs/renderers/` and `assets/` (embedded into
+the binaries). That covers comments, strings, identifiers, test names and
+example values. Describe the behaviour generically instead ("a host game
+whose world is its own line test", "an open-world map", "seen in an
+integration on 1.1.5"). See `../libfpv-games` for the list of games.
+
+Docs (`README.md`, `docs/*.md`) and commit messages may name games.
+
 ## The kamikaze feature is dev-gatekept
 
 Everything about kamikaze builds (`LIBFPV_KAMIKAZE`: the warhead, the bomb

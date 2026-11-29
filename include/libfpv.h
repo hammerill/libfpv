@@ -266,8 +266,8 @@ FPV_API int fpv_is_initialized(void);
 /* ===========================================================================
  * World collision
  *
- * Like libsm64: hand over static triangles once, and create, move and delete
- * dynamic surface objects (moving platforms, doors, gates). libfpv
+ * Hand over static triangles once, and create, move and delete dynamic
+ * surface objects (moving platforms, doors, gates). libfpv
  * collides the drone against them, feeds contact and ground effect to the
  * flight model, and reports impacts in fpv_frame.
  * ======================================================================== */
@@ -1343,9 +1343,9 @@ typedef struct fpv_control_desc {
     uint32_t struct_size;  /* of each element: the array's stride */
     uint32_t id;           /* the game's own, non-zero, unique */
     /* Stable key for the saved bindings, unique across games: prefix it
-     * with the game ("portal2.fire_blue"). Renaming it loses the bindings. */
+     * with the game ("mygame.use"). Renaming it loses the bindings. */
     const char *name;
-    const char *label;     /* shown to the player ("Fire blue portal") */
+    const char *label;     /* shown to the player ("Use") */
     uint32_t kind;         /* fpv_control_kind */
     int32_t key;           /* default key (fpv_key or an uppercase ASCII letter/digit), 0 = none */
     int32_t gamepad_button;/* fpv_gamepad_button, FPV_GAMEPAD_NONE = none */
