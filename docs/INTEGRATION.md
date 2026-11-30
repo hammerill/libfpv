@@ -1264,12 +1264,34 @@ If your layout needs them elsewhere, the environment variables
 `LIBFPV_SERVER` (the program's path), `LIBFPV_FONT_DIR` and
 `LIBFPV_SHIPPED_PRESET_DIR` point libfpv to them.
 
+**On Windows, the server can come from the libfpv runtime instead.** Some
+mod platforms refuse uploads that hold an `.exe` (CurseForge, and some
+mod.io games). For those, ship only `libfpv.dll` and ask players to
+install the libfpv runtime (`libfpv-runtime-<version>-setup.exe` on
+libfpv's GitHub releases). It installs every released version's
+`libfpv-server.exe`, `libfpv-fonts\` and `libfpv-presets\` under
+`%LOCALAPPDATA%\Programs\libfpv\<version>\`, without administrator rights.
+libfpv looks for each of the three in this order:
+
+1. its environment variable, above;
+2. next to the library;
+3. the runtime's folder for the libfpv version the mod was built with.
+
+So a mod that bundles the server behaves exactly as before, and the
+runtime is only used when nothing is bundled. Its version must be the
+mod's libfpv version exactly: the newest runtime installer holds all of
+them. 32-bit games use the same 64-bit server. On Linux and macOS there is
+no runtime: ship the server next to the library.
+
 What changes for the game:
 
 - **`fpv_global_init` can fail to start the simulation.** With
   `libfpv-server` missing, or from another libfpv build, it returns
   `FPV_ERROR_IO`, and `fpv_last_error()` says why. Show that to the player:
-  it means a file is missing from the install. A missing `libfpv-fonts/`
+  it means a file is missing from the install. On Windows, when the server
+  is neither bundled nor installed, the text is "this mod needs the libfpv
+  runtime X.Y.Z: install it from https://github.com/hammerill/libfpv/releases
+  (...)", meant for the player as it is. A missing `libfpv-fonts/`
   leaves the OSD blank, and a missing `libfpv-presets/` leaves only the
   built-in 5" quad. Both are logged as errors.
 - **One more process.** `libfpv-server` runs as long as the game does, and

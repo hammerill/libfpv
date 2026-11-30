@@ -40,6 +40,20 @@ has the same name, two links never change:
   folders. Ship all four. Without the server the drone can't start, and
   without the folders the OSD is blank and only one quad is left. List them
   in the release page's folder tree and uninstall list too.
+- **Where executables are refused** (CurseForge rejects any `.exe`, and
+  some mod.io games filter them), ship a Windows split build without the
+  server: only `libfpv.dll` and your mod's files. Use the
+  `libfpv.dll` from libfpv's release
+  (`libfpv-<version>-win64-split.zip` or `-win32-split.zip`) rather than
+  your own build, and link against it (`libfpv.def` gives MSVC an import
+  library). Players then install the libfpv runtime once
+  (`libfpv-runtime-<version>-setup.exe`, same release page), which holds
+  the server, fonts and presets for every libfpv version. Make it the
+  first install step, with the link, and say the newest runtime is always
+  fine. Proton players install it into the game's prefix (the runtime's
+  README says how). Nexus Mods, Thunderstore, Steam Workshop and GitHub
+  accept the server: bundle it there as above, so players have nothing
+  else to install.
 - **Ship libfpv's license** as `libfpv.LICENSE.txt` (see
   [Licensing](#licensing)).
 - **Don't bundle other people's tools** (ASI loaders, script hooks, mod
@@ -424,6 +438,11 @@ that the option is there. The GPL parts still ship, so:
   "This build" section does;
 - ship `LICENSE-MIT` (as `libfpv.LICENSE-MIT.txt`) for the library, since
   the MIT terms ask for the notice to go with it.
+
+A mod that relies on the libfpv runtime ships none of the GPL parts
+itself: the runtime brings them, with their license and a source tarball
+on libfpv's release. Still ship `libfpv.LICENSE-MIT.txt` with the
+library.
 
 ## Before you send the link
 

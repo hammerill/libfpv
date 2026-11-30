@@ -20,6 +20,7 @@
 #include <random>
 #include <thread>
 
+#include "libfpv.h"
 #include "simapi/server.h"
 #include "simapi/wire.h"
 #include "util/clock.h"
@@ -47,12 +48,23 @@ const char *const kServerFile = "libfpv-server.exe";
 const char *const kServerFile = "libfpv-server";
 #endif
 
-// libfpv-server: LIBFPV_SERVER, else next to the library.
+// libfpv-server: LIBFPV_SERVER, else next to the library, else the libfpv
+// runtime's (docs/DECISIONS.md, D42).
 std::string serverPath() {
     std::string p = envUtf8("LIBFPV_SERVER");
     if (!p.empty()) return p;
-    std::string dir = libraryDirectory();
-    return dir.empty() ? std::string(kServerFile) : pathToUtf8(pathFromUtf8(dir) / kServerFile);
+    return splitBuildPath(kServerFile);
+}
+
+// What to tell the player when libfpv-server isn't anywhere.
+std::string serverMissing(const std::string &path) {
+    std::string runtime = runtimeDirectory();
+    if (runtime.empty())
+        return path + " not found (split builds ship libfpv-server next to libfpv; LIBFPV_SERVER overrides)";
+    return std::string("this mod needs the libfpv runtime " LIBFPV_VERSION_STRING
+                       ": install it from https://github.com/hammerill/libfpv/releases (libfpv-server is "
+                       "neither next to libfpv nor in ") +
+           runtime + ")";
 }
 
 std::string randomToken() {
@@ -384,7 +396,7 @@ private:
         std::string path = serverPath();
         std::error_code ec;
         if (!std::filesystem::exists(pathFromUtf8(path), ec))
-            return fail(path + " not found (split builds ship libfpv-server next to libfpv; LIBFPV_SERVER overrides)");
+            return fail(envUtf8("LIBFPV_SERVER").empty() ? serverMissing(path) : path + " not found (LIBFPV_SERVER)");
         if (!m_child.start(path, {"--port", std::to_string(port), "--token", token}, err)) return fail(err);
 
         // both connections, in either order, each proving it knows the token

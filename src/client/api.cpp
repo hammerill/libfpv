@@ -31,7 +31,11 @@ Lib &lib() {
     return *instance;
 }
 
-static thread_local std::string t_lastError;
+// A plain buffer, never a thread_local with a destructor: with MinGW's
+// emulated TLS, a thread's TLS storage is freed when it ends before its
+// thread_locals' destructors run, and a std::string here would corrupt the
+// game's heap when a thread that hit an error ends.
+static thread_local char t_lastError[600];
 
 fpv_result setError(fpv_result r, const char *fmt, ...) {
     char buf[512];
@@ -39,12 +43,12 @@ fpv_result setError(fpv_result r, const char *fmt, ...) {
     va_start(a, fmt);
     vsnprintf(buf, sizeof(buf), fmt, a);
     va_end(a);
-    t_lastError = std::string(fpv_result_string(r)) + ": " + buf;
-    FPV_LOGD("%s", t_lastError.c_str());
+    snprintf(t_lastError, sizeof(t_lastError), "%s: %s", fpv_result_string(r), buf);
+    FPV_LOGD("%s", t_lastError);
     return r;
 }
 
-void clearError() { t_lastError.clear(); }
+void clearError() { t_lastError[0] = '\0'; }
 
 // --- settings ------------------------------------------------------------
 
@@ -232,8 +236,8 @@ fpv_result selectPreset(const std::string &key, bool applyToFlight) {
 
 // The drones and components libfpv ships (assets/presets). Some are exports
 // of SimITL's own presets (GPL-3.0), so split builds don't compile them in:
-// they ship as files in libfpv-presets/ next to the library
-// (docs/DECISIONS.md, D37), or LIBFPV_SHIPPED_PRESET_DIR.
+// they ship as files in libfpv-presets/ next to the library or in the libfpv
+// runtime (docs/DECISIONS.md, D37 and D42), or LIBFPV_SHIPPED_PRESET_DIR.
 struct ShippedFile {
     std::string path;  // relative, forward slashes
     std::string data;
@@ -244,10 +248,7 @@ static const std::vector<ShippedFile> &shippedPresets() {
         std::vector<ShippedFile> out;
 #if defined(LIBFPV_PRESETS_EXTERNAL)
         std::string dir = envUtf8("LIBFPV_SHIPPED_PRESET_DIR");
-        if (dir.empty()) {
-            std::string libDir = libraryDirectory();
-            dir = libDir.empty() ? std::string("libfpv-presets") : pathToUtf8(pathFromUtf8(libDir) / "libfpv-presets");
-        }
+        if (dir.empty()) dir = splitBuildPath("libfpv-presets");
         fs::path root = pathFromUtf8(dir);
         std::error_code ec;
         for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
@@ -262,7 +263,7 @@ static const std::vector<ShippedFile> &shippedPresets() {
         }
         std::sort(out.begin(), out.end(), [](const ShippedFile &a, const ShippedFile &b) { return a.path < b.path; });
         if (out.empty())
-            FPV_LOGE("no shipped presets in %s (ship the libfpv-presets folder next to libfpv)", dir.c_str());
+            FPV_LOGE("no shipped presets in %s (ship the libfpv-presets folder next to libfpv, or install the libfpv runtime)", dir.c_str());
 #else
         for (size_t i = 0; i < kEmbeddedPresetsCount; i++)
             out.push_back({kEmbeddedPresets[i].path,
@@ -486,7 +487,7 @@ FPV_API const char *fpv_result_string(fpv_result r) {
     return "FPV_ERROR_UNKNOWN";
 }
 
-FPV_API const char *fpv_last_error(void) { return t_lastError.c_str(); }
+FPV_API const char *fpv_last_error(void) { return t_lastError; }
 
 FPV_API void fpv_free(void *ptr) { free(ptr); }
 
@@ -818,7 +819,7 @@ static void proxiesAt(Vec3 at, Quat rot) {
     // (as some games do), often with no normal. Their planes face the rays, ceilings
     // through the ground point among them, and push the drone into the
     // ground before its first tick (seen in an integration on 1.1.5).
-    thread_local std::vector<ShapeSphere> shape;
+    static std::vector<ShapeSphere> shape;  // under lib().mutex; not thread_local (see t_lastError)
     buildDroneShape(currentPreset(), shape);
     float rest = 0;
     for (const ShapeSphere &sp : shape) rest = std::max(rest, sp.radius - sp.local.y);

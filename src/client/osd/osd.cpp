@@ -60,12 +60,11 @@ bool parseMcmFont(const char *text, size_t size, std::vector<uint8_t> &rgba, int
 #if defined(LIBFPV_FONTS_EXTERNAL)
 // Split builds ship Betaflight's fonts (GPL-3.0) as files, not inside the
 // library (docs/DECISIONS.md, D37): LIBFPV_FONT_DIR, else the libfpv-fonts
-// folder next to the library.
+// folder next to the library, else the libfpv runtime's (D42).
 static std::string fontDirectory() {
     std::string dir = envUtf8("LIBFPV_FONT_DIR");
     if (!dir.empty()) return dir;
-    std::string lib = libraryDirectory();
-    return lib.empty() ? std::string("libfpv-fonts") : pathToUtf8(pathFromUtf8(lib) / "libfpv-fonts");
+    return splitBuildPath("libfpv-fonts");
 }
 #endif
 
@@ -82,7 +81,7 @@ OsdRenderer::OsdRenderer() {
             loaded++;
     }
     m_ok = loaded == kFonts;
-    if (!m_ok) FPV_LOGE("OSD fonts missing or corrupt in %s (ship the libfpv-fonts folder next to libfpv)", dir.c_str());
+    if (!m_ok) FPV_LOGE("OSD fonts missing or corrupt in %s (ship the libfpv-fonts folder next to libfpv, or install the libfpv runtime)", dir.c_str());
 #else
     for (int f = 0; f < kFonts; f++) {
         for (size_t i = 0; i < kEmbeddedFontsCount; i++) {

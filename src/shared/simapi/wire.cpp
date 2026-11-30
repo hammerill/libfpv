@@ -12,8 +12,15 @@ std::string protocolId() {
 #if defined(LIBFPV_KAMIKAZE)
     id += " k";
 #endif
-    // the structs that go as they are must have the same layout on both ends
-    id += " " + std::to_string(sizeof(void *)) + "/" + std::to_string(sizeof(FlightSnapshot)) + "/" +
+    // The structs that go as they are must have the same layout on both ends.
+    // On Windows a 32-bit game's libfpv talks to the 64-bit libfpv-server:
+    // the Windows ABI lays these structs out the same in both (D42). The
+    // System V i386 ABI aligns doubles to 4, so elsewhere bitness must match.
+    id += " ";
+#if !defined(_WIN32)
+    id += std::to_string(sizeof(void *)) + "/";
+#endif
+    id += std::to_string(sizeof(FlightSnapshot)) + "/" +
           std::to_string(sizeof(ImpactEvent)) + "/" + std::to_string(sizeof(PhysicsParams)) + "/" +
           std::to_string(sizeof(Triangle)) + "/" + std::to_string(sizeof(Material)) + "/" +
           std::to_string(sizeof(PortalLink)) + "/" + std::to_string(kChannelCount);

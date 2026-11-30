@@ -241,6 +241,75 @@ ship as files in split builds.
 flight model and `bfb_*` from the API again. Nothing outside libfpv depends
 on the split: the public API and the exported symbols are unchanged.
 
+### D42. The libfpv runtime: libfpv-server installed once, on Windows
+
+Split builds (D37) ship `libfpv-server.exe` next to the mod. Some mod
+platforms reject any upload holding an `.exe`: CurseForge's automated check
+refuses `.exe`/`.sh`/`.bat`, and mod.io's scanner flags files a game
+doesn't support. The libfpv runtime is a separately installed package that
+holds the server and its GPL assets, so such a mod ships only its DLLs.
+
+* **What it holds:** a folder per released libfpv version under
+  `%LOCALAPPDATA%\Programs\libfpv\` (`FOLDERID_UserProgramFiles`), each
+  with `libfpv-server.exe`, `libfpv-fonts\` and `libfpv-presets\`. Every
+  installer carries every released version, so each mod gets the exact
+  server it was built and tested with, and the newest installer covers
+  them all. No compatibility across versions is promised: the wire
+  protocol stays tied to one version (`wire::protocolId()`).
+* **Only the plain 64-bit server.** A 32-bit game's libfpv starts the
+  64-bit server. The structs that go over the wire as their bytes lay out
+  the same on i686 and x86_64 MinGW (checked with clang's
+  `-fdump-record-layouts` for both targets, plain and kamikaze builds: same
+  size, alignment and field offsets; everything holding a pointer or a
+  container is already serialized field by field). So `protocolId()` leaves
+  `sizeof(void *)` out on Windows. Elsewhere it stays in: the System V i386
+  ABI aligns a `double` to 4, so `FlightSnapshot` would differ there. A
+  kamikaze build's server is not part of the runtime; those builds keep
+  their server next to the library.
+* **The lookup** (`splitBuildPath`, `client/util/platform.cpp`), for
+  `libfpv-server`, `libfpv-fonts` and `libfpv-presets` alike: the override
+  variable (`LIBFPV_SERVER`, `LIBFPV_FONT_DIR`,
+  `LIBFPV_SHIPPED_PRESET_DIR`), then next to the library, then the
+  runtime's folder for `LIBFPV_VERSION_STRING`. Mods that bundle the
+  server keep working unchanged, and a bundled server wins over the
+  runtime. With no server anywhere, `fpv_global_init` fails with "this mod
+  needs the libfpv runtime X.Y.Z: install it from ...", which the game can
+  show to the player.
+* **Windows only.** The platforms that filter executables matter for
+  Windows mods. Linux and macOS split builds ship the server next to the
+  library as before (`runtimeDirectory()` is empty there). Proton players
+  install the runtime into the game's prefix, where `%LOCALAPPDATA%` points.
+* **Nothing is downloaded or updated in the background.** The library never
+  fetches the runtime (Thunderstore forbids running downloaded code, and
+  it is what droppers do), and the installer has no updater. Updating
+  means running the newest installer. Renaming the server, hosting it in
+  a DLL through `rundll32` or unpacking it at run time were turned down as
+  evasion; loading it in-process would undo D37.
+* **The installer** (`tools/runtime/libfpv-runtime.iss`, Inno Setup 6) is
+  per-user (`PrivilegesRequired=lowest`, `{userpf}\libfpv`) with a fixed
+  `AppId`. Installing over an older one adds folders and keeps the others.
+  Uninstalling removes the whole `libfpv` folder; the player's settings in
+  `%APPDATA%\libfpv` stay.
+* **The pipeline** (`.github/workflows/runtime.yml`) runs after each Web
+  run on main, since the tag web.yml pushes with `GITHUB_TOKEN` starts no
+  other workflow. When `vX.Y.Z` exists without a release, it builds the
+  tagged commit with MinGW: the x64 server, the split `libfpv.dll` for
+  i686 and x64 with `libfpv.def`, and a source tarball with every
+  submodule. It runs the whole suite on Windows through the server, as a
+  64-bit client and as a 32-bit one, and checks the lookup in the
+  runtime's folder. It then takes the earlier version folders from the
+  previous release's portable ZIP (so they keep their signatures), builds
+  the installer and publishes the release. Signing through SignPath
+  Foundation is wired in but stays off until the `SIGNPATH_ENABLED`
+  repository variable is `true` (`tools/runtime/signpath/`). The new PE
+  files are signed before the installer is built, and the installer after.
+
+**Why:** a mod for a platform that refuses executables can't ship a split
+build otherwise, and a closed-source mod must use the split build.
+Bundling stays the default, and it is still right for Nexus Mods,
+Thunderstore and GitHub, which accept the server. Default (in-process)
+builds don't use any of this.
+
 ## Simulation
 
 ### D3. SimITL coordinate frame

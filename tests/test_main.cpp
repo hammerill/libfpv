@@ -4213,9 +4213,14 @@ void testGameControls() {
 int main(int argc, char **argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep output if a test crashes
     std::string filter = argc > 1 ? argv[1] : "";
+    // tests to leave out, comma-separated (a CI job that can't run them yet)
+    const char *skipEnv = std::getenv("LIBFPV_TEST_SKIP");
+    std::string skip = skipEnv ? skipEnv : "";
     namespace fs = std::filesystem;
     g_dataDir = (fs::temp_directory_path() / ("libfpv-test-" + std::to_string((long long)std::time(nullptr)))).string();
     std::string corpus = LIBFPV_TEST_DIFF_DIR;
+    // tests built on one machine and run on another (CI's Windows runner)
+    if (const char *dir = std::getenv("LIBFPV_TEST_DIFF_DIR")) corpus = dir;
 
     testVersionAndErrors();
     testSharedDataDir();
@@ -4296,6 +4301,10 @@ int main(int argc, char **argv) {
     const std::string dataRoot = g_dataDir;
     for (auto &t : tests) {
         if (!filter.empty() && ("," + filter + ",").find("," + std::string(t.name) + ",") == std::string::npos) continue;
+        if (!skip.empty() && ("," + skip + ",").find("," + std::string(t.name) + ",") != std::string::npos) {
+            std::printf("[ SKIP ] %s (LIBFPV_TEST_SKIP)\n", t.name);
+            continue;
+        }
         // Every test starts from a fresh libfpv in a folder of its own: no
         // test sees what an earlier one left behind (the quads' EEPROMs,
         // settings, sim state), so the results do not depend on which tests

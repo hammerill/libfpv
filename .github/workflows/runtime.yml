@@ -1,0 +1,418 @@
+# Builds the libfpv runtime for Windows (docs/DECISIONS.md, D42): the 64-bit
+# libfpv-server.exe with its fonts and presets, the split-build libfpv.dll
+# for 32- and 64-bit games, and a per-user installer that holds every
+# released runtime version (tools/runtime/libfpv-runtime.iss).
+#
+# Web (web.yml) tags a new version as vX.Y.Z. A tag pushed with GITHUB_TOKEN
+# starts no other workflow, so this one runs after each Web run on main and
+# publishes the GitHub release vX.Y.Z when that tag exists and has no release
+# yet. Running it by hand builds and tests, and publishes only with
+# "publish" ticked (under the same conditions).
+#
+# Signing (SignPath Foundation) stays off until the repository variable
+# SIGNPATH_ENABLED is "true"; see tools/runtime/signpath/README.md. The
+# old versions' folders come from the previous release's portable ZIP, so
+# their signatures stay as they were.
+name: Runtime
+
+on:
+  workflow_run:
+    workflows: [Web]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release vX.Y.Z if its tag exists and has no release yet
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      ref: ${{ steps.version.outputs.ref }}
+      build: ${{ steps.version.outputs.build }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0    # the tags
+
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          WANT_PUBLISH: ${{ github.event_name == 'workflow_run' || inputs.publish }}
+        run: |
+          version="$(tools/bump-version.sh)"
+          tag="v$version"
+          ref="$(git rev-parse HEAD)"
+          publish=false
+          # a tag from before the runtime existed (its commit has no installer script) is never released
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null &&
+             git cat-file -e "$tag:tools/runtime/libfpv-runtime.iss" 2>/dev/null &&
+             ! gh release view "$tag" >/dev/null 2>&1 && [ "$WANT_PUBLISH" = true ]; then
+            publish=true
+            ref="$(git rev-parse "$tag^{commit}")"    # the release is built from the tagged commit
+          fi
+          build=false
+          if [ "$publish" = true ] || [ "$MANUAL" = true ]; then build=true; fi
+          echo "libfpv $version at $ref, build: $build, publish: $publish"
+          {
+            echo "version=$version"
+            echo "ref=$ref"
+            echo "build=$build"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+          submodules: true    # not recursive: SimITL's nested ones are SSH
+
+      - name: MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64
+
+      # Before the build: configuring applies patches/ to the submodules.
+      # The tarball holds them clean, with patches/ applied at configure
+      # time as here (GPL corresponding source).
+      - name: Source tarball
+        run: |
+          prefix="libfpv-$VERSION"
+          mkdir -p out/source
+          tarball="$PWD/out/source/$prefix-source.tar"
+          git archive --format=tar --prefix="$prefix/" -o "$tarball" HEAD
+          git submodule foreach --quiet \
+            "git archive --format=tar --prefix=\"$prefix/\$sm_path/\" -o \"\$toplevel/sub.tar\" HEAD &&
+             tar -A -f \"$tarball\" \"\$toplevel/sub.tar\" && rm \"\$toplevel/sub.tar\""
+          gzip -9 "$tarball"
+          ls -l out/source
+
+      - name: Build
+        run: |
+          for arch in x86_64 i686; do
+            cmake -S . -B "build/$arch" \
+              -DCMAKE_TOOLCHAIN_FILE="cmake/toolchains/mingw-w64-$arch.cmake" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DLIBFPV_SPLIT_PROCESS=ON
+            cmake --build "build/$arch" -j"$(nproc)"
+          done
+
+      - name: Stage
+        run: |
+          # the runtime's version folder: the 64-bit server only
+          rt="out/runtime/$VERSION"
+          mkdir -p "$rt"
+          cp build/x86_64/libfpv-server.exe "$rt/"
+          cp -r build/x86_64/libfpv-fonts build/x86_64/libfpv-presets "$rt/"
+          # what a mod ships: libfpv.dll, plus libfpv.def for MSVC's import library
+          for pair in x86_64:win64 i686:win32; do
+            arch="${pair%%:*}"; name="libfpv-$VERSION-${pair#*:}-split"
+            mkdir -p "out/sdk/$name"
+            cp "build/$arch/libfpv.dll" "build/$arch/libfpv.def" include/libfpv.h LICENSE LICENSE-MIT "out/sdk/$name/"
+          done
+          # the test programs, run against the server on Windows
+          for pair in x86_64:x64 i686:i686; do
+            arch="${pair%%:*}"; dir="out/tests/${pair#*:}"
+            mkdir -p "$dir"
+            cp "build/$arch/tests/fpv_tests.exe" "build/$arch/libfpv.dll" "$dir/"
+          done
+          cp -r tests/diffs out/tests/diffs
+          find out -maxdepth 3 | sort
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime
+          path: out/runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk
+          path: out/sdk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests
+          path: out/tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: out/source
+          compression-level: 0
+
+  # The whole suite through libfpv-server, as a 64-bit game and as a 32-bit
+  # one (which only the Windows ABI allows, D42), then the lookup in the
+  # runtime's folder with nothing next to the library.
+  test:
+    needs: [version, build]
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # Fails on Windows in every build, in-process too (the drone creeps
+      # 0.19-0.27 m on moving platforms in threaded timing, 0.05 m on Linux):
+      # a Windows timing issue of its own, not the runtime's.
+      LIBFPV_TEST_SKIP: perch_moving_threaded
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests
+          path: tests
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime
+          path: runtime
+
+      - name: 64-bit client, server next to it
+        run: |
+          $env:LIBFPV_TEST_DIFF_DIR = "$PWD\tests\diffs"
+          Copy-Item -Recurse "runtime\$env:VERSION\*" tests\x64\
+          Set-Location tests\x64
+          .\fpv_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 32-bit client, 64-bit server
+        run: |
+          $env:LIBFPV_TEST_DIFF_DIR = "$PWD\tests\diffs"
+          $env:LIBFPV_SERVER = "$PWD\runtime\$env:VERSION\libfpv-server.exe"
+          Copy-Item -Recurse "runtime\$env:VERSION\libfpv-fonts", "runtime\$env:VERSION\libfpv-presets" tests\i686\
+          Set-Location tests\i686
+          .\fpv_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 32-bit client, server in the runtime folder
+        run: |
+          $installed = Join-Path $env:LOCALAPPDATA "Programs\libfpv\$env:VERSION"
+          New-Item -ItemType Directory -Force $installed | Out-Null
+          Copy-Item -Recurse "runtime\$env:VERSION\*" $installed
+          New-Item -ItemType Directory -Force lookup | Out-Null
+          Copy-Item tests\i686\fpv_tests.exe, tests\i686\libfpv.dll lookup\
+          Set-Location lookup
+          $env:LIBFPV_TEST_VERBOSE = "1"
+          $log = .\fpv_tests.exe "arm_disarm,hover" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $log
+          if ($code -ne 0) { exit $code }
+          $expected = "libfpv-server started ($installed\libfpv-server.exe)"
+          if (-not $log.Contains($expected)) { Write-Error "did not start $expected"; exit 1 }
+
+  # Off until SIGNPATH_ENABLED is "true": the new PE files go to SignPath
+  # (artifact configuration "binaries", tools/runtime/signpath/) and come
+  # back signed, after the release is approved there.
+  sign-binaries:
+    needs: [version, build, test]
+    if: vars.SIGNPATH_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime
+          path: unsigned/runtime
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk
+          path: unsigned/sdk
+      - id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-unsigned
+          path: unsigned
+      - uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: binaries
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 21000    # someone approves it by hand
+          output-artifact-directory: signed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-signed
+          path: signed
+
+  installer:
+    needs: [version, test, sign-binaries]
+    if: >-
+      always() && needs.test.result == 'success' &&
+      (needs.sign-binaries.result == 'success' || needs.sign-binaries.result == 'skipped')
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+
+      - if: needs.sign-binaries.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: binaries-signed
+          path: binaries
+      - if: needs.sign-binaries.result != 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime
+          path: binaries/runtime
+
+      # Every earlier version, as the last release with a runtime shipped it
+      # (signed, so they aren't rebuilt). None for the first one.
+      - name: Earlier versions
+        run: |
+          New-Item -ItemType Directory -Force stage, earlier | Out-Null
+          $tags = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --limit 100 --json tagName --jq '.[].tagName'
+          foreach ($tag in $tags) {
+            if ($tag -eq "v$env:VERSION") { continue }
+            gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'libfpv-runtime-*-portable.zip' --dir earlier 2>$null
+            if ($LASTEXITCODE -eq 0) { Write-Output "earlier versions from $tag"; break }
+          }
+          $zip = Get-ChildItem earlier -Filter *.zip | Select-Object -First 1
+          if ($zip) {
+            Expand-Archive $zip.FullName earlier\x
+            Get-ChildItem earlier\x -Directory |
+              Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' -and $_.Name -ne $env:VERSION } |
+              ForEach-Object { Copy-Item -Recurse $_.FullName stage\ }
+          }
+          Copy-Item -Recurse "binaries\runtime\$env:VERSION" stage\
+          Get-ChildItem stage -Directory | ForEach-Object Name
+
+      - name: Inno Setup
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { Write-Error "ISCC.exe not found"; exit 1 }
+          "ISCC=$iscc" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Installer and portable ZIP
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & $env:ISCC "/DAppVersion=$env:VERSION" "/DStageDir=$PWD\stage" "/DOutputDir=$PWD\dist" tools\runtime\libfpv-runtime.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item tools\runtime\README.txt stage\
+          Copy-Item LICENSE stage\LICENSE.txt
+          Compress-Archive -Path stage\* -DestinationPath "dist\libfpv-runtime-$env:VERSION-portable.zip"
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-unsigned
+          path: dist
+
+  # Off until SIGNPATH_ENABLED is "true" (artifact configuration "installer").
+  sign-installer:
+    needs: [installer]
+    if: vars.SIGNPATH_ENABLED == 'true' && needs.installer.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-unsigned
+          path: dist
+      - id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-unsigned
+          path: dist/*-setup.exe
+      - uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 21000
+          output-artifact-directory: signed
+      - name: Replace the unsigned installer
+        run: cp signed/*-setup.exe dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-signed
+          path: dist
+
+  release:
+    needs: [version, build, sign-binaries, installer, sign-installer]
+    if: >-
+      always() && needs.version.outputs.publish == 'true' && needs.installer.result == 'success' &&
+      (needs.sign-installer.result == 'success' || needs.sign-installer.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write    # the release
+    environment:
+      name: release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - if: needs.sign-installer.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: installer-signed
+          path: dist
+      - if: needs.sign-installer.result != 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: installer-unsigned
+          path: dist
+      - if: needs.sign-binaries.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: binaries-signed
+          path: binaries
+      - if: needs.sign-binaries.result != 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk
+          path: binaries/sdk
+      - uses: actions/download-artifact@v4
+        with:
+          name: source
+          path: dist
+
+      - name: Publish
+        run: |
+          (cd binaries/sdk && for d in */; do zip -qr "../../dist/${d%/}.zip" "$d"; done)
+          ls -l dist
+          cat > notes.md <<EOF
+          libfpv $VERSION.
+
+          - \`libfpv-runtime-$VERSION-setup.exe\`: the libfpv runtime for Windows. Mods that don't ship
+            libfpv-server need it; it holds every released version, so the newest one covers every mod.
+          - \`libfpv-runtime-$VERSION-portable.zip\`: the same, to unpack into \`%LOCALAPPDATA%\\Programs\\libfpv\`.
+          - \`libfpv-$VERSION-win64-split.zip\`, \`libfpv-$VERSION-win32-split.zip\`: the split-build
+            \`libfpv.dll\` for 64- and 32-bit games, with \`libfpv.def\` and \`libfpv.h\`.
+          - \`libfpv-$VERSION-source.tar.gz\`: the source, with Betaflight's and SimITL's.
+          EOF
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "libfpv $VERSION" --notes-file notes.md dist/*

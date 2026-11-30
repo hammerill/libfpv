@@ -18,6 +18,17 @@ std::string userConfigDir();
 // when it is linked into the program, as on the web).
 std::string libraryDirectory();
 
+// The libfpv runtime's folder for this libfpv version (UTF-8), "" when there
+// is none: %LOCALAPPDATA%\Programs\libfpv\<version> on Windows, nothing
+// elsewhere. Split builds look there for libfpv-server and its asset folders
+// when they aren't next to the library (docs/DECISIONS.md, D42).
+std::string runtimeDirectory();
+
+// A split build's file or folder `name` (libfpv-server, libfpv-fonts, ...):
+// next to the library if it is there, else in runtimeDirectory() if it is
+// there, else the path next to the library.
+std::string splitBuildPath(const char *name);
+
 // Prevents the host from unmapping libfpv (FreeLibrary/dlclose) while its
 // threads exist. Returns false if pinning is not possible.
 bool pinLibraryInMemory();

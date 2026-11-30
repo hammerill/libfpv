@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 
+#include "libfpv.h"
 #include "util/fs.h"
 #include "util/log.h"
 
@@ -86,6 +87,38 @@ std::string libraryDirectory() {
     std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(info.dli_fname), ec);
     return ec ? "" : pathToUtf8(p.parent_path());
 #endif
+}
+
+std::string runtimeDirectory() {
+#if defined(_WIN32)
+    // The shell's answer for %LOCALAPPDATA%\Programs, where the runtime's
+    // per-user installer puts it; a 32-bit game sees the same folder.
+    PWSTR path = nullptr;
+    std::string dir;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_UserProgramFiles, 0, nullptr, &path))) dir = utf8(path);
+    CoTaskMemFree(path);
+    if (dir.empty()) {
+        std::string local = envUtf8("LOCALAPPDATA");
+        if (local.empty()) return "";
+        dir = pathToUtf8(pathFromUtf8(local) / "Programs");
+    }
+    return pathToUtf8(pathFromUtf8(dir) / "libfpv" / LIBFPV_VERSION_STRING);
+#else
+    return "";
+#endif
+}
+
+std::string splitBuildPath(const char *name) {
+    std::string lib = libraryDirectory();
+    std::string next = lib.empty() ? std::string(name) : pathToUtf8(pathFromUtf8(lib) / name);
+    std::error_code ec;
+    if (std::filesystem::exists(pathFromUtf8(next), ec)) return next;
+    std::string runtime = runtimeDirectory();
+    if (!runtime.empty()) {
+        std::string there = pathToUtf8(pathFromUtf8(runtime) / name);
+        if (std::filesystem::exists(pathFromUtf8(there), ec)) return there;
+    }
+    return next;
 }
 
 bool pinLibraryInMemory() {

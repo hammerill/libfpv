@@ -187,7 +187,7 @@ void refreshRaycastProxies(const FlightSnapshot &s) {
     // centre's planes back to where they are right.
     {
         const DronePreset &preset = currentPreset();
-        thread_local std::vector<ShapeSphere> shape;
+        static std::vector<ShapeSphere> shape;  // under lib().mutex; not thread_local (api.cpp, t_lastError)
         buildDroneShape(preset, shape);
         float extent = 0;
         for (const ShapeSphere &sp : shape)
