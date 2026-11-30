@@ -53,7 +53,12 @@ has the same name, two links never change:
   fine. Proton players install it into the game's prefix (the runtime's
   README says how). Nexus Mods, Thunderstore, Steam Workshop and GitHub
   accept the server: bundle it there as above, so players have nothing
-  else to install.
+  else to install. Such a mod is always built from a libfpv release's tag
+  (see [The workflow](#the-workflow)). In the install guide, write "the
+  libfpv runtime X.Y.Z or newer" with the mod's version. A mod that used to
+  bundle the server also tells players to delete the old
+  `libfpv-server.exe`, `libfpv-fonts/` and `libfpv-presets/`, which would
+  win over the runtime.
 - **Ship libfpv's license** as `libfpv.LICENSE.txt` (see
   [Licensing](#licensing)).
 - **Don't bundle other people's tools** (ASI loaders, script hooks, mod
@@ -188,6 +193,33 @@ Notes:
   stored as a secret. A libfpv change can break a mod, so only do this when
   you trust libfpv's `main`, or pin libfpv to a tag with the checkout's
   `ref:` and bump it on purpose.
+- **A mod that relies on the libfpv runtime** (a split build that doesn't
+  bundle the server) **must build libfpv's latest release, never `main`.**
+  The runtime only has released versions, and libfpv only uses the one it
+  was built as. Look up the latest release's tag first and check it has the
+  runtime installer (releases from before the runtime don't):
+
+  ```yaml
+      - id: libfpv
+        run: |
+          tag=$(gh release view --repo hammerill/libfpv --json tagName,assets \
+            --jq 'select(any(.assets[]; .name | test("^libfpv-runtime-.*-setup\\.exe$"))) | .tagName')
+          [ -n "$tag" ] || { echo "the latest libfpv release has no runtime" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/checkout@v4
+        with:
+          repository: hammerill/libfpv
+          ref: ${{ steps.libfpv.outputs.tag }}
+          path: libfpv
+          submodules: true
+  ```
+
+  Have the package step refuse a libfpv checkout that isn't at the tag
+  `v<version>` (`git -C libfpv tag --points-at HEAD`), so a local release
+  can't ship a version without a runtime either. Run the workflow by hand
+  after each libfpv release. rdr2-fpv's `.gitea/workflows/release.yml` and
+  `tools/package.sh` do this (with `curl` and the GitHub API, on Gitea).
 
 ## Web releases
 

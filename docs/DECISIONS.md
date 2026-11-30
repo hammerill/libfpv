@@ -256,16 +256,21 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
   server it was built and tested with, and the newest installer covers
   them all. No compatibility across versions is promised: the wire
   protocol stays tied to one version (`wire::protocolId()`).
-* **Only the plain 64-bit server.** A 32-bit game's libfpv starts the
+* **Only 64-bit servers.** A 32-bit game's libfpv starts the
   64-bit server. The structs that go over the wire as their bytes lay out
   the same on i686 and x86_64 MinGW (checked with clang's
   `-fdump-record-layouts` for both targets, plain and kamikaze builds: same
   size, alignment and field offsets; everything holding a pointer or a
   container is already serialized field by field). So `protocolId()` leaves
   `sizeof(void *)` out on Windows. Elsewhere it stays in: the System V i386
-  ABI aligns a `double` to 4, so `FlightSnapshot` would differ there. A
-  kamikaze build's server is not part of the runtime; those builds keep
-  their server next to the library.
+  ABI aligns a `double` to 4, so `FlightSnapshot` would differ there.
+* **The kamikaze server ships too**, as `libfpv-server-k.exe` next to the
+  plain one in each version folder (from 1.2.1; the 1.2.0 folder has
+  none). The runtime workflow builds it as a third configuration. A
+  kamikaze `libfpv.dll` looks for that name in the runtime
+  (`kRuntimeServerFile`, `remote_server.cpp`), and for `libfpv-server.exe`
+  next to itself as before. The fonts and presets are shared, so kamikaze
+  mods need nothing but their DLLs and the runtime, like plain ones.
 * **The lookup** (`splitBuildPath`, `client/util/platform.cpp`), for
   `libfpv-server`, `libfpv-fonts` and `libfpv-presets` alike: the override
   variable (`LIBFPV_SERVER`, `LIBFPV_FONT_DIR`,
@@ -303,6 +308,21 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
   Foundation is wired in but stays off until the `SIGNPATH_ENABLED`
   repository variable is `true` (`tools/runtime/signpath/`). The new PE
   files are signed before the installer is built, and the installer after.
+
+* **Mods that use the runtime build from a release tag** (INTEGRATION.md
+  and PUBLISHING.md say how). The lookup takes only the folder of the DLL's
+  exact version, and the runtime holds only released versions, so a mod
+  built from `main` after a version bump would ask for a runtime that
+  doesn't exist. Seen when rdr2-fpv first moved to the runtime (1.2.0,
+  2026-11-30): its release CI built `main`. It now builds the latest
+  release's tag, and its packaging refuses an untagged libfpv.
+* **Before the runtime shipped the kamikaze server** (1.2.0), the
+  integration dropped its own into the runtime's version folder as
+  `libfpv-server-kamikaze.exe` and pointed `LIBFPV_SERVER` at it. First
+  flown in rdr2-fpv on 1.2.0: the kamikaze server from the runtime folder,
+  the runtime's OSD fonts and presets, and 21 detonations and respawns in
+  one session. That proved the layout; from 1.2.1 libfpv finds
+  `libfpv-server-k.exe` itself and the workaround can go.
 
 **Why:** a mod for a platform that refuses executables can't ship a split
 build otherwise, and a closed-source mod must use the split build.

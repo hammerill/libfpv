@@ -327,3 +327,9 @@ whole, which includes them. So are the assets: the OSD fonts
 (`LIBFPV_SPLIT_PROCESS`) keep all of those out of the library: the
 simulation runs in `libfpv-server`, and the fonts and presets ship as
 files next to it.
+
+## Code signing policy
+
+The Windows binaries on the [releases](https://github.com/hammerill/libfpv/releases)
+page are signed for free by SignPath Foundation: see the
+[code signing policy](docs/CODE_SIGNING.md).

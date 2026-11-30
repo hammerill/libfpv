@@ -37,6 +37,9 @@ AppSupportURL=https://github.com/hammerill/libfpv/issues
 AppUpdatesURL=https://github.com/hammerill/libfpv/releases
 AppCopyright=GPL-3.0-or-later
 VersionInfoVersion={#AppVersion}
+; SignPath Foundation: the product name is the project's, in every signed file
+VersionInfoProductName=libfpv
+VersionInfoProductVersion={#AppVersion}
 VersionInfoDescription=libfpv runtime installer
 PrivilegesRequired=lowest
 DefaultDirName={userpf}\libfpv

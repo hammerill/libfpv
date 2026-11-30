@@ -12,6 +12,10 @@ Signing stays off until every step below is done.
    `binaries` (`binaries.xml`) and `installer` (`installer.xml`), and a
    signing policy (for example `release-signing`) with the Foundation's
    certificate and manual approval.
+   SignPath Foundation also wants the signed files' metadata enforced:
+   product name `libfpv` (set in `src/shared/version.rc` and the
+   installer) and the release's version. Add those restrictions to both
+   artifact configurations in SignPath's editor.
 4. In GitHub, Settings > Secrets and variables > Actions:
    - secret `SIGNPATH_API_TOKEN`: a CI user's API token, with submitter
      rights on the signing policy;

@@ -44,8 +44,15 @@ namespace {
 
 #if defined(_WIN32)
 const char *const kServerFile = "libfpv-server.exe";
+#if defined(LIBFPV_KAMIKAZE)
+// the runtime keeps this build's server next to the plain one (D42)
+const char *const kRuntimeServerFile = "libfpv-server-k.exe";
+#else
+const char *const kRuntimeServerFile = kServerFile;
+#endif
 #else
 const char *const kServerFile = "libfpv-server";
+const char *const kRuntimeServerFile = kServerFile;
 #endif
 
 // libfpv-server: LIBFPV_SERVER, else next to the library, else the libfpv
@@ -53,7 +60,7 @@ const char *const kServerFile = "libfpv-server";
 std::string serverPath() {
     std::string p = envUtf8("LIBFPV_SERVER");
     if (!p.empty()) return p;
-    return splitBuildPath(kServerFile);
+    return splitBuildPath(kServerFile, kRuntimeServerFile);
 }
 
 // What to tell the player when libfpv-server isn't anywhere.

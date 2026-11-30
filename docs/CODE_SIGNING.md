@@ -11,7 +11,8 @@ The Windows binaries attached to libfpv's
 this repository's public source:
 
 - the libfpv runtime installer (`libfpv-runtime-<version>-setup.exe`);
-- `libfpv-server.exe`, inside the installer and the runtime's portable ZIP;
+- `libfpv-server.exe` and `libfpv-server-k.exe` ([what it is](INTEGRATION.md#split-builds-and-the-libfpv-runtime)),
+  inside the installer and the runtime's portable ZIP;
 - the split-build `libfpv.dll` (`libfpv-<version>-win64-split.zip`,
   `libfpv-<version>-win32-split.zip`).
 
@@ -27,7 +28,8 @@ libfpv are made by their own authors and are not covered by this policy.
 
 ## Privacy
 
-libfpv and libfpv-server do not transfer any information to other
-networked systems unless the user asks them to. libfpv-server talks only
-to the game's own process, over the loopback interface (127.0.0.1), and
-serves the Betaflight Configurator on that same address.
+This program will not transfer any information to other networked systems
+unless specifically requested by the user or the person installing or
+operating it. libfpv-server talks only to the game's own process, over the
+loopback interface (127.0.0.1), and serves the Betaflight Configurator on
+that same address.

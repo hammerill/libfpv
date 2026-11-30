@@ -25,9 +25,10 @@ std::string libraryDirectory();
 std::string runtimeDirectory();
 
 // A split build's file or folder `name` (libfpv-server, libfpv-fonts, ...):
-// next to the library if it is there, else in runtimeDirectory() if it is
-// there, else the path next to the library.
-std::string splitBuildPath(const char *name);
+// next to the library if it is there, else in runtimeDirectory() (as
+// `runtimeName` when given) if it is there, else the path next to the
+// library.
+std::string splitBuildPath(const char *name, const char *runtimeName = nullptr);
 
 // Prevents the host from unmapping libfpv (FreeLibrary/dlclose) while its
 // threads exist. Returns false if pinning is not possible.

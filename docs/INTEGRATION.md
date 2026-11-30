@@ -784,6 +784,33 @@ is fixed when the game is compiled. Instead:
   for `fpv_kamikaze_poll_detonation` and compare it with the game's build
   option, as gtaiv-fpv's and gtasa-fpv's `deploy.sh` do.
 
+### Split builds and the libfpv runtime
+
+From 1.2.1 the libfpv runtime (Split builds) also holds the kamikaze
+server, as `libfpv-server-k.exe` next to the plain one.
+
+```
+%LOCALAPPDATA%\Programs\libfpv\1.2.1\
+    libfpv-server.exe       the plain server
+    libfpv-server-k.exe     the kamikaze server
+    libfpv-fonts\  libfpv-presets\
+```
+
+A kamikaze `libfpv.dll` looks for `LIBFPV_SERVER`, then
+`libfpv-server.exe` next to itself, then `libfpv-server-k.exe` in its
+version's runtime folder. It uses the runtime's fonts and presets, which
+are the same for both. So a kamikaze mod that relies on the runtime ships
+only its DLLs, like a plain one, and the game needs no code for it. A plain
+`libfpv-server.exe` left next to a kamikaze `libfpv.dll` still wins and is
+refused (the protocol id differs), so delete it.
+
+On 1.2.0 the runtime has no `-k` server. rdr2-fpv flew it there by
+dropping its own build's server into the version folder as
+`libfpv-server-kamikaze.exe` and setting `LIBFPV_SERVER` to it before
+`fpv_global_init` (`deploy.sh`, `src/core/fpvapi.cpp`,
+`use_kamikaze_server`). That workaround isn't needed from 1.2.1: drop it
+when moving to that version.
+
 `-DLIBFPV_KAMIKAZE_PROMOTE=ON` keeps the plain build (no warhead, no
 kamikaze API) but still shows the overlay's Kamikaze tab, filled with a
 note about the Kamikaze version on Patreon, an "Open Patreon" button and a
@@ -1282,6 +1309,31 @@ runtime is only used when nothing is bundled. Its version must be the
 mod's libfpv version exactly: the newest runtime installer holds all of
 them. 32-bit games use the same 64-bit server. On Linux and macOS there is
 no runtime: ship the server next to the library.
+
+**A mod that relies on the runtime is built from a libfpv release.** The
+runtime only holds released versions, and libfpv looks only in the folder
+for its own exact version. So build the shipped `libfpv.dll` (or take it
+from the release) from the tag `vX.Y.Z` of a release that has the runtime
+installer, never from `main` or another commit. Once `main` has moved on to
+the next version, a mod built from it asks for a runtime nobody can install
+yet. In practice:
+
+- **CI builds the latest release's tag.** PUBLISHING.md, "The workflow",
+  has the step.
+- **The packaging refuses anything else.** Check that the libfpv checkout
+  is at the tag `v` + `LIBFPV_VERSION_STRING`.
+- **The install guide names that version:** "the libfpv runtime X.Y.Z or
+  newer".
+- **Delete what an earlier build bundled.** A mod that used to bundle the
+  server and moves to the runtime must have players (and its own deploy
+  script) delete the old `libfpv-server.exe`, `libfpv-fonts/` and
+  `libfpv-presets/` from the library's folder. Next to the library wins,
+  so stale copies from an older libfpv would be used instead of the
+  runtime's.
+
+rdr2-fpv moved to the runtime this way with libfpv 1.2.0, the first release
+with one (its `.gitea/workflows/release.yml`, `tools/package.sh`,
+`deploy.sh` and `docs/INSTALL.md`).
 
 What changes for the game:
 

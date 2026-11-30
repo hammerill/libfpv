@@ -9,6 +9,9 @@
     <pe-file path="runtime/*/libfpv-server.exe">
       <authenticode-sign/>
     </pe-file>
+    <pe-file path="runtime/*/libfpv-server-k.exe">
+      <authenticode-sign/>
+    </pe-file>
     <pe-file path="sdk/*/libfpv.dll" max-matches="unbounded">
       <authenticode-sign/>
     </pe-file>
