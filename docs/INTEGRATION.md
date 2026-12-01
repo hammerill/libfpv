@@ -1696,6 +1696,9 @@ hit. What worked in GTA IV:
   Move Niko here; Super Mario 64: Mario under the recalled drone), put it
   on **Y**, so the same key does it in every libfpv game. Like the game's
   other own keys, it can follow the label (the key marked Y on any layout).
+  Where there is no character to move (a replay, a frozen world), Y moves
+  the simulated pilot instead ([Flights in a replay or a frozen
+  world](#spawning-flights-and-the-world-around-the-drone)).
 - Back to the pilot with the drone left in the world is **F**, and F7 goes
   back to that drone ([The F key](#the-f-key-back-to-the-pilot-the-drone-left-flying)).
 - **Return control only after the key is released.** F is also SA's "get
@@ -1772,6 +1775,15 @@ hit. What worked in GTA IV:
   when that scene does. Check the game's own state (its time scale, its
   user pause), not a particular mod. The game's clock stops or jumps
   there, so time anything during such a flight with real time.
+  The pilot of such a flight is simulated only: put its position on the
+  ground under the game's camera at launch (the game draws nobody there).
+  It still matters, because the video link, the radio link, the LOS view,
+  the ear and the home point all start from it. So **Y still works**:
+  with no character to move, it moves that simulated pilot to the ground
+  under the drone (`fpv_drone_set_pilot_position`, and the home point if
+  you set it to the pilot), and respawns the drone there at the pilot's
+  feet, facing the drone's heading (`fpv_drone_reset`). The flight goes
+  on, and later respawns (R) use that new spot.
 - Auto-pause (default 0.5 s) covers pause menus and loading screens. Loading
   a save while flying is not handled yet.
 
