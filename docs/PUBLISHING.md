@@ -55,10 +55,12 @@ has the same name, two links never change:
   accept the server: bundle it there as above, so players have nothing
   else to install. Such a mod is always built from a libfpv release's tag
   (see [The workflow](#the-workflow)). In the install guide, write "the
-  libfpv runtime X.Y.Z or newer" with the mod's version. A mod that used to
-  bundle the server also tells players to delete the old
-  `libfpv-server.exe`, `libfpv-fonts/` and `libfpv-presets/`, which would
-  win over the runtime.
+  libfpv runtime X.Y.Z or newer" with the mod's version; on mod
+  repository pages it's the standard requirement line (see
+  [Requirements and links](#mod-repositories-nexus-mods-steam-workshop-thunderstore-modio)).
+  A mod that used to bundle the server also tells players to delete the
+  old `libfpv-server.exe`, `libfpv-fonts/` and `libfpv-presets/`, which
+  would win over the runtime.
 - **Ship libfpv's license** as `libfpv.LICENSE.txt` (see
   [Licensing](#licensing)).
 - **Don't bundle other people's tools** (ASI loaders, script hooks, mod
@@ -372,7 +374,15 @@ repository becomes the build players get.
 
 **Requirements and links.** Put each prerequisite (an ASI loader, a script
 hook, a recompilation) in the repository's requirements field, with a
-link, so its tools warn players who miss one. Put the mod's libfpv.com
+link, so its tools warn players who miss one. A mod that relies on the
+libfpv runtime (a Windows split build without the server) lists it there,
+and where the repository has no such field, at the top of the description,
+in this wording:
+
+> Requires [libfpv runtime](https://github.com/hammerill/libfpv/releases/latest) by Hammerill (not included)
+
+The link goes to the latest release, not the mod's version: the newest
+runtime holds every released version. Put the mod's libfpv.com
 page in the links or homepage field. Bug reports go wherever that page
 says, with the log and F8 > About > "Copy build info" attached.
 
