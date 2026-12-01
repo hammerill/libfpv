@@ -307,14 +307,14 @@ requirements, new builds), so there is still one set of instructions to
 maintain. Use the same names and wording on every repository, so libfpv
 mods read as one family.
 
-**Title.** `FPV Drone via libfpv`. When the repository needs the game's
-name in the title (a site that lists mods of all games together, or a
-moderator who asks for it), use `FPV Drone via libfpv for <game>` with the
-game's full name: `FPV Drone via libfpv for Red Dead Redemption 2`. Leave
-out "via libfpv" only when the user asks for it, for example when the game
-is new and this is its first FPV mod: `FPV Drone for GTA 6`. Where the name
-can only have letters, digits and underscores (Thunderstore), use
-`FPV_Drone_via_libfpv`; the site shows the underscores as spaces. Inside
+**Title.** `FPV Drone in <game> - libfpv`, with the game's short name:
+the abbreviation players use for it (`FPV Drone in RDR2 - libfpv`,
+`FPV Drone in GTA V - libfpv`), or the full name when the game has no
+common one. Leave out ` - libfpv` only when the user asks for it, for
+example when the game is new and this is its first FPV mod: `FPV Drone in
+GTA 6`. Where the name can only have letters, digits and underscores
+(Thunderstore), use `FPV_Drone_in_<game>_libfpv` (`FPV_Drone_in_RDR2_libfpv`);
+the site shows the underscores as spaces. Inside
 the game the mod is still `libfpv` (INTEGRATION.md, "Label the mod
 `libfpv` inside the game") and F8 > About still says `libfpv for <game>`.
 
@@ -430,8 +430,8 @@ forms, so filling them in is copy and paste:
    user hasn't given any footage, do everything else and ask for it at the
    end; don't make or generate any.
 4. **Reply with:**
-   - a table of the short fields, one row per field (title, title with
-     the game's name, Thunderstore name, version, file name, file
+   - a table of the short fields, one row per field (title,
+     Thunderstore name, version, file name, file
      description, category, tags, requirements, links, author, AI level),
      with a column per repository where they differ;
    - every field that is a sentence or longer, or may need more than one
