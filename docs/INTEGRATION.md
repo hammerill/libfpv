@@ -804,19 +804,6 @@ only its DLLs, like a plain one, and the game needs no code for it. A plain
 `libfpv-server.exe` left next to a kamikaze `libfpv.dll` still wins and is
 refused (the protocol id differs), so delete it.
 
-On 1.2.0 the runtime has no `-k` server. rdr2-fpv flew it there by
-dropping its own build's server into the version folder as
-`libfpv-server-kamikaze.exe` and setting `LIBFPV_SERVER` to it before
-`fpv_global_init` (`deploy.sh`, `src/core/fpvapi.cpp`,
-`use_kamikaze_server`). That workaround isn't needed from 1.2.1: drop it
-when moving to that version.
-
-`-DLIBFPV_KAMIKAZE_PROMOTE=ON` keeps the plain build (no warhead, no
-kamikaze API) but still shows the overlay's Kamikaze tab, filled with a
-note about the Kamikaze version on Patreon, an "Open Patreon" button and a
-QR code to the page. Both fill the same tab, so CMake refuses to configure
-with both options on.
-
 The kamikaze build in short:
 
 | Switch | Channel | Keyboard | Gamepad |
