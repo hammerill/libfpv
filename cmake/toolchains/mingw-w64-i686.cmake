@@ -19,6 +19,14 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-static-libgcc -static-libstdc++ -static")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "-static-libgcc -static-libstdc++ -static")
 
+# Release builds are stripped: the static runtimes bring their DWARF debug
+# info along (half of libfpv-server.exe), and unstripped binaries with
+# .debug_* sections draw antivirus false positives. Exports are kept.
+set(CMAKE_EXE_LINKER_FLAGS_RELEASE_INIT "-s")
+set(CMAKE_SHARED_LINKER_FLAGS_RELEASE_INIT "-s")
+set(CMAKE_EXE_LINKER_FLAGS_MINSIZEREL_INIT "-s")
+set(CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL_INIT "-s")
+
 # i686 GCC defaults to x87 floating point, whose 80-bit intermediates change
 # the flight and collision maths enough to fail tests (a 63 m/s drone
 # tunnelled through a wall). SSE2 matches the x86_64 results; every CPU that
