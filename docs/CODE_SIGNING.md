@@ -22,9 +22,9 @@ libfpv are made by their own authors and are not covered by this policy.
 
 ## Team roles
 
-- Committers and reviewers: [hammerill](https://github.com/hammerill)
+- Committers and reviewers: [Hammerill](https://github.com/hammerill)
 - Approvers (each signing request is approved by hand in SignPath):
-  [hammerill](https://github.com/hammerill)
+  [Hammerill](https://github.com/hammerill)
 
 ## Privacy
 
