@@ -134,9 +134,19 @@ Render the scene with `fov_y_degrees` as the vertical FOV at the screen's
 aspect, as usual. When the picture is 4:3, its middle is used. With the
 resolution effect on, the lens works on the camera's own aspect
 (`aspect_hint`), so the FOV is exact. A host with another renderer ports it
-in three steps:
+in four steps (the first only for analog with the resolution effect):
 
-1. **The signal.** Draw a full-screen pass into a texture of `raster_width`
+1. **The camera's sensor** (analog with the resolution effect). First draw
+   the scene through the lens (the formula above, with the picture's
+   aspect) into a texture of the camera's own pixels: `raster_width` × 4/3
+   by the frame's lines (960 × 480 NTSC, 960 × 576 PAL), linear filtering.
+   Each of its pixels is the average of 4 × 4 lens samples spread over its
+   area, the light the sensor's pixel gathers, so an edge crossing it gives
+   a value in between. The scene is at the screen's resolution, several of
+   its pixels to one of the sensor's, and one sample a pixel would snap
+   edges to whole lines (hard stair steps that crawl). Redraw it with the
+   signal.
+2. **The signal.** Draw a full-screen pass into a texture of `raster_width`
    × an analog field's lines (240 NTSC, 288 PAL) with the resolution effect
    on, or into a texture of the picture's size with it off. Redraw it only
    when `field` changes: the feed runs at 59.94 or 50 fields a second (the
@@ -149,8 +159,11 @@ in three steps:
      shift the sample by its horizontal shift. A sample shifted past the
      line's end shows a short black porch (0.035 of the line), then the
      line's start.
-   - Sample the scene through the lens. The lens is the formula above, with
-     the picture's aspect.
+   - Sample the camera's picture: with the resolution effect on analog, the
+     sensor texture as it is (edges clamped, no lens again), at the field's
+     two frame lines, `2 × line + field_parity` and the next, read between
+     them so the filter takes half of each (the camera's field integration);
+     otherwise the scene through the lens.
    - With the resolution effect, low-pass the luma across the line to
      `luma_cycles` (about -6 dB there) and the colour (YIQ) to
      `chroma_cycles`, then sharpen the luma a little (`sharpening`: faint
@@ -182,18 +195,16 @@ in three steps:
    110 %) after the camera's filters, the colour off under it, and add its
    cross-colour: its luma demodulated against the
    subcarrier near a glyph (strokes a pixel wide turn a solid hue that
-   flips every field). Write alpha 1 where the OSD covers a sample (0
-   elsewhere) for the goggles' scaler.
-2. **The goggles.** Draw that texture with bilinear filtering into the
+   flips every field).
+3. **The goggles.** Draw that texture with bilinear filtering into the
    picture's rectangle: `display_aspect` (or `picture_aspect` when it is 0)
    fitted to the screen, black around it. The camera's picture keeps
    `picture_aspect` for the lens and stretches to fill that rectangle
-   (a 720 × 480 DVR shows a 4:3 NTSC camera at 3:2). The picture is plain
-   bilinear (soft); where the signal's alpha marks an analog OSD sample,
-   each step between two samples is kept to about a screen pixel ("sharp
-   bilinear") so the OSD's pixels stay crisp. For an analog field, move it
+   (a 720 × 480 DVR shows a 4:3 NTSC camera at 3:2), each step between two
+   samples kept to about a screen pixel ("sharp bilinear") so the OSD's
+   pixels stay crisp. For an analog field, move it
    down half a line when `field_parity` is 1 (bob).
-3. **The OSD on top**, digital or with the effects off, in the player's
+4. **The OSD on top**, digital or with the effects off, in the player's
    `osd_style`.
 
 `fpv_video_gl3.h`'s GLSL is the reference for every step. HLSL needs only

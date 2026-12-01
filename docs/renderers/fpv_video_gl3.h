@@ -39,10 +39,12 @@
 #include "libfpv.h"
 
 typedef struct fpv_video_gl3 {
-    unsigned int signal_prog[3];  /* per mode: lens only, analog, digital */
+    unsigned int signal_prog[4];  /* per mode: lens only, analog, digital; the camera's sensor */
     unsigned int present_prog, vao;
     unsigned int fbo[2], tex[2];  /* the signal, ping-pong: [cur] is the latest */
     int cur, raster_w, raster_h;
+    unsigned int sensor_fbo, sensor_tex;  /* the camera's sensor, analog with the resolution effect */
+    int sensor_w, sensor_h;
     unsigned int osd_tex;         /* the OSD chip's picture, analog */
     int osd_lines;
     unsigned char osd_grid[FPV_OSD_ROWS * FPV_OSD_COLS];
@@ -50,7 +52,7 @@ typedef struct fpv_video_gl3 {
     unsigned int lines_tex;
     uint32_t field, flags;
     int have;                     /* a signal was drawn */
-    int sl[3][32], pl[8];         /* uniform locations */
+    int sl[4][32], pl[8];         /* uniform locations */
 } fpv_video_gl3;
 
 int fpv_video_gl3_init(fpv_video_gl3 *v);
@@ -82,7 +84,8 @@ static const char *fpv_video_gl3__vs =
     "  uv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
 
 /* The signal: one pixel of the feed's raster per fragment. Built once per
- * mode (FPV_VIDEO_MODE 0 lens only, 1 analog, 2 digital) rather than as one
+ * mode (FPV_VIDEO_MODE 0 lens only, 1 analog, 2 digital; 3 is the camera's
+ * sensor, drawn before an analog field with the resolution effect) rather than as one
  * program that branches on it: as one, it is too big for Direct3D's shader
  * compiler, which ANGLE (Chrome and Edge on Windows) runs it through, and
  * the browser's GPU process dies of a stack overflow compiling it. */
@@ -93,6 +96,7 @@ static const char *fpv_video_gl3__signal_fs =
     "uniform float noise, res, osdIn;\n"
     "uniform float picAspect, sceneAspect;\n"
     "uniform vec2 k; uniform float zoom; uniform vec2 sceneTexel;\n"
+    "uniform float direct;       // scene is the camera sensor's picture: no lens, edges clamped\n"
     "uniform float lumaCycles, chromaCycles, subcarrier, sharpen;\n"
     "uniform float parity, roll, seed, activeLines, totalLines, ntsc;\n"
     "uniform vec4 interf;\n"
@@ -111,7 +115,8 @@ static const char *fpv_video_gl3__signal_fs =
     "  if (s <= 1.0) d.x *= s; else d.y /= s;\n"
     "  return d + 0.5;\n"
     "}\n"
-    "vec3 tap(vec2 p) { vec2 s = sceneUv(p);\n"
+    "vec3 tap(vec2 p) { if (direct > 0.5) return texture(scene, p).rgb;\n"
+    "  vec2 s = sceneUv(p);\n"
     "  return (s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0) ? vec3(0.0) : texture(scene, s).rgb; }\n"
     "// The OSD chip's picture (360 font pixels by osdLines, premultiplied, nearest): the\n"
     "// chip's own grid, a font pixel two samples wide and one field line tall (S, measured\n"
@@ -145,7 +150,6 @@ static const char *fpv_video_gl3__signal_fs =
     "const mat3 toYiq = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);\n"
     "const mat3 toRgb = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);\n"
     "#if FPV_VIDEO_MODE == 1\n"
-    "float osdMark = 0.0;  // the OSD covers this sample: the scaler keeps it crisp\n"
     "vec3 analog() {\n"
     "  vec2 px = floor(uv * raster);\n"
     "  // the field line this pixel shows (from the top) and, when the picture\n"
@@ -158,7 +162,9 @@ static const char *fpv_video_gl3__signal_fs =
     "  float shift = noise > 0.5 ? (floor(t1.r * 255.0 + 0.5) * 256.0 + floor(t1.g * 255.0 + 0.5)) / 65535.0 * 0.5 - 0.25 : 0.0;\n"
     "  bool blank = rolled >= activeLines;  // the vertical blanking: a black bar\n"
     "  // where the line sits in the camera's picture: interlaced, a field carries every other line\n"
-    "  float yTop = res > 0.5 ? (2.0 * line + parity + 0.5) / (2.0 * activeLines) : rolled / activeLines;\n"
+    "  // (with the resolution effect, the camera's field integration: a field line is the sum of\n"
+    "  // two of the sensor's frame lines, 2 line + parity and the next, read between them)\n"
+    "  float yTop = res > 0.5 ? (2.0 * line + parity + 1.0) / (2.0 * activeLines) : rolled / activeLines;\n"
     "  float x = (res > 0.5 ? (px.x + 0.5) / raster.x : uv.x) + shift;\n"
     "  // a line torn past its end shows the black porch, then the next line's start\n"
     "  bool porch = false;\n"
@@ -169,12 +175,12 @@ static const char *fpv_video_gl3__signal_fs =
     "  vec2 carrier = vec2(cos(ph), sin(ph));\n"
     "  if (res > 0.5) {\n"
     "    // the camera and the link: luma limited to lumaCycles (about -6 dB there), colour\n"
-    "    // to chromaCycles, colour a little late; a quarter line up and down against vertical aliasing\n"
-    "    float sl = 0.25 / lumaCycles, sc = 0.35 / chromaCycles, dv = 0.25 / (2.0 * activeLines);\n"
+    "    // to chromaCycles, colour a little late\n"
+    "    float sl = 0.25 / lumaCycles, sc = 0.35 / chromaCycles;\n"
     "    float Y = 0.0, Yring = 0.0, wsum = 0.0; vec3 wide = vec3(0.0); float wcs = 0.0;\n"
     "    for (int i = -3; i <= 3; i++) {\n"
     "      float fi = float(i); float w = exp(-0.5 * (fi * 0.75) * (fi * 0.75));\n"
-    "      vec2 q = p + vec2(fi * 0.75 * sl, (i - (i / 2) * 2) != 0 ? dv : -dv);\n"
+    "      vec2 q = p + vec2(fi * 0.75 * sl, 0.0);\n"
     "      float y = dot(tap(q), vec3(0.299, 0.587, 0.114));\n"
     "      Y += w * y; wsum += w; if (abs(i) >= 2) Yring += y * 0.25;\n"
     "      wide += w * tap(p + vec2(fi * 0.75 * sc + 0.3 * sc, 0.0)); wcs += w;\n"
@@ -207,7 +213,7 @@ static const char *fpv_video_gl3__signal_fs =
     "    float y0 = yiq.x;\n"
     "    yiq.x = yiq.x * (1.0 - a) + oy;\n"
     "    yiq.yz *= 1.0 - a;\n"
-    "    osdA = a; osdMark = a > 0.0 ? 1.0 : 0.0;\n"
+    "    osdA = a;\n"
     "    // NTSC cross-colour: the decoder's notch can't tell the OSD's one-pixel strokes (near\n"
     "    // the subcarrier's period) from colour, and demodulates them into a solid hue over a\n"
     "    // glyph, set by where its strokes sit against the subcarrier; the subcarrier turns half\n"
@@ -333,17 +339,30 @@ static const char *fpv_video_gl3__signal_fs =
     "  }\n"
     "  return clamp(c, 0.0, 1.0);\n"
     "}\n"
+    "#elif FPV_VIDEO_MODE == 3\n"
+    "// The camera's sensor, at its own pixels (raster): each pixel gathers the light over its\n"
+    "// whole area, so an edge that crosses it gives a value between its sides. The scene is\n"
+    "// at the screen's resolution, several of its pixels to one of the sensor's; sampled at\n"
+    "// one point a pixel, edges would snap to whole lines (hard stair steps, crawling).\n"
+    "vec3 sensor() {\n"
+    "  vec3 c = vec3(0.0);\n"
+    "  for (int j = 0; j < 4; j++)\n"
+    "    for (int i = 0; i < 4; i++) c += tap(clamp(uv + (vec2(float(i), float(j)) - 1.5) * 0.25 / raster, 0.0, 1.0));\n"
+    "  return c / 16.0;\n"
+    "}\n"
     "#endif\n"
     "void main() {\n"
     "#if FPV_VIDEO_MODE == 1\n"
-    "  vec3 c = analog(); float mark = osdMark;\n"
+    "  vec3 c = analog();\n"
     "#elif FPV_VIDEO_MODE == 2\n"
-    "  vec3 c = digitalPix(); float mark = 0.0;\n"
+    "  vec3 c = digitalPix();\n"
+    "#elif FPV_VIDEO_MODE == 3\n"
+    "  vec3 c = sensor();\n"
     "#else\n"
-    "  vec3 c = tap(uv); float mark = 0.0;\n"
+    "  vec3 c = tap(uv);\n"
     "  if (osdIn > 0.5) { vec4 od = osdTap(uv); c = c * (1.0 - od.a) + od.rgb; }\n"
     "#endif\n"
-    "  o = vec4(c, mark);\n"
+    "  o = vec4(c, 1.0);\n"
     "}\n";
 
 /* The goggles: the signal scaled into the picture, black around it. */
@@ -359,12 +378,10 @@ static const char *fpv_video_gl3__present_fs =
     "    float fromTop = (1.0 - p.y) * rows.x - 0.5 * rows.y;\n"
     "    p.y = 1.0 - fromTop / rows.x;\n"
     "  }\n"
-    "  // the goggles' scaler: bilinear, a soft picture. Where the OSD sits (the signal's\n"
-    "  // alpha marks its samples; one filtered fetch at the four samples' centre sees any of\n"
-    "  // them) each step between two samples is kept to about a screen pixel: crisp pixels.\n"
-    "  vec2 t = p * texSize - 0.5; vec2 i = floor(t); vec2 f = t - i;\n"
-    "  if (texture(signal, (i + 1.0) / texSize).a > 0.01)\n"
-    "    f = clamp((f - 0.5) * max(rect.zw / texSize, vec2(1.0)) + 0.5, 0.0, 1.0);\n"
+    "  // the goggles' scaler: bilinear, but each step between two samples kept to about a\n"
+    "  // screen pixel, so the OSD's pixels stay crisp; the camera's picture is soft already\n"
+    "  vec2 t = p * texSize - 0.5; vec2 i = floor(t);\n"
+    "  vec2 f = clamp((t - i - 0.5) * max(rect.zw / texSize, vec2(1.0)) + 0.5, 0.0, 1.0);\n"
     "  o = vec4(texture(signal, (i + f + 0.5) / texSize).rgb, 1.0);\n"
     "}\n";
 
@@ -416,12 +433,12 @@ static unsigned int fpv_video_gl3__program(const char *define, const char *fs, c
 static const char *fpv_video_gl3__signal_uniforms[] = {
     "scene", "osd", "lines", "history", "raster", "noise", "res", "osdIn", "picAspect", "sceneAspect",
     "k", "zoom", "sceneTexel", "lumaCycles", "chromaCycles", "subcarrier", "sharpen", "parity", "roll", "seed",
-    "activeLines", "totalLines", "ntsc", "interf", "digital", "blocks", "softness", "osdLines", "upset", NULL};
+    "activeLines", "totalLines", "ntsc", "interf", "digital", "blocks", "softness", "direct", "osdLines", "upset", NULL};
 enum {
     FPV_VU_SCENE, FPV_VU_OSD, FPV_VU_LINES, FPV_VU_HISTORY, FPV_VU_RASTER, FPV_VU_NOISE, FPV_VU_RES,
     FPV_VU_OSDIN, FPV_VU_PICASPECT, FPV_VU_SCENEASPECT, FPV_VU_K, FPV_VU_ZOOM, FPV_VU_SCENETEXEL, FPV_VU_LUMA,
     FPV_VU_CHROMA, FPV_VU_SUBC, FPV_VU_SHARPEN, FPV_VU_PARITY, FPV_VU_ROLL, FPV_VU_SEED, FPV_VU_ACTIVE,
-    FPV_VU_TOTAL, FPV_VU_NTSC, FPV_VU_INTERF, FPV_VU_DIGITAL, FPV_VU_BLOCKS, FPV_VU_SOFTNESS, FPV_VU_OSDLINES,
+    FPV_VU_TOTAL, FPV_VU_NTSC, FPV_VU_INTERF, FPV_VU_DIGITAL, FPV_VU_BLOCKS, FPV_VU_SOFTNESS, FPV_VU_DIRECT, FPV_VU_OSDLINES,
     FPV_VU_UPSET
 };
 
@@ -434,21 +451,21 @@ static void fpv_video_gl3__texparams(int filter) {
 
 /* Returns 0 (and holds nothing) when a shader fails; the reason is logged. */
 int fpv_video_gl3_init(fpv_video_gl3 *v) {
-    static const char *defines[3] = {"#define FPV_VIDEO_MODE 0\n", "#define FPV_VIDEO_MODE 1\n",
-                                     "#define FPV_VIDEO_MODE 2\n"};
-    static const char *names[3] = {"lens", "analog video", "digital video"};
+    static const char *defines[4] = {"#define FPV_VIDEO_MODE 0\n", "#define FPV_VIDEO_MODE 1\n",
+                                     "#define FPV_VIDEO_MODE 2\n", "#define FPV_VIDEO_MODE 3\n"};
+    static const char *names[4] = {"lens", "analog video", "digital video", "camera sensor"};
     memset(v, 0, sizeof(*v));
-    for (int m = 0; m < 3; m++) {
+    for (int m = 0; m < 4; m++) {
         v->signal_prog[m] = fpv_video_gl3__program(defines[m], fpv_video_gl3__signal_fs, names[m]);
         if (!v->signal_prog[m]) break;
     }
-    if (v->signal_prog[0] && v->signal_prog[1] && v->signal_prog[2])
+    if (v->signal_prog[0] && v->signal_prog[1] && v->signal_prog[2] && v->signal_prog[3])
         v->present_prog = fpv_video_gl3__program("", fpv_video_gl3__present_fs, "present");
     if (!v->present_prog) {
         fpv_video_gl3_shutdown(v);
         return 0;
     }
-    for (int m = 0; m < 3; m++)
+    for (int m = 0; m < 4; m++)
         for (int i = 0; fpv_video_gl3__signal_uniforms[i]; i++)
             v->sl[m][i] = glGetUniformLocation(v->signal_prog[m], fpv_video_gl3__signal_uniforms[i]);
     v->pl[0] = glGetUniformLocation(v->present_prog, "signal");
@@ -587,13 +604,40 @@ void fpv_video_gl3_draw(fpv_video_gl3 *v, fpv_gl3 *ui, const fpv_frame *f, unsig
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, vf->line_count ? (int)vf->line_count : 1, 0, GL_RGBA,
                          GL_UNSIGNED_BYTE, vf->lines);
         }
+        /* the camera's sensor: the scene through the lens into the camera's own pixels (its
+           frame lines, 480 or 576 of them), each the light over its area, as a camera
+           downscales its sensor; the field is read from it with the lens already applied */
+        int sensor = res && mode == 1;
+        float scene_aspect = (float)scene_w / (float)scene_h;
+        if (sensor) {
+            int sw = w * 4 / 3, sh = 2 * (int)active;
+            if (sw != v->sensor_w || sh != v->sensor_h) {
+                fpv_video_gl3__target(&v->sensor_fbo, &v->sensor_tex, sw, sh, GL_LINEAR);
+                v->sensor_w = sw, v->sensor_h = sh;
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, v->sensor_fbo);
+            glViewport(0, 0, sw, sh);
+            glUseProgram(v->signal_prog[3]);
+            const int *S = v->sl[3];
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, scene_tex);
+            glUniform1i(S[FPV_VU_SCENE], 0);
+            glUniform1f(S[FPV_VU_DIRECT], 0.0f);
+            glUniform2f(S[FPV_VU_RASTER], (float)sw, (float)sh);
+            glUniform1f(S[FPV_VU_PICASPECT], pic_aspect);
+            glUniform1f(S[FPV_VU_SCENEASPECT], scene_aspect);
+            glUniform2f(S[FPV_VU_K], f->camera.distortion_k1, f->camera.distortion_k2);
+            glUniform1f(S[FPV_VU_ZOOM], f->camera.distortion_zoom > 0 ? f->camera.distortion_zoom : 1.0f);
+            glBindVertexArray(v->vao);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
         int next = v->have ? 1 - v->cur : v->cur;
         glBindFramebuffer(GL_FRAMEBUFFER, v->fbo[next]);
         glViewport(0, 0, w, h);
         glUseProgram(v->signal_prog[mode]);
         const int *L = v->sl[mode];
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, scene_tex);
+        glBindTexture(GL_TEXTURE_2D, sensor ? v->sensor_tex : scene_tex);
         glActiveTexture(GL_TEXTURE0 + 1);
         glBindTexture(GL_TEXTURE_2D, osd_in ? v->osd_tex : 0);
         /* the last frame, never the target: with no signal yet, the other
@@ -608,8 +652,9 @@ void fpv_video_gl3_draw(fpv_video_gl3 *v, fpv_gl3 *ui, const fpv_frame *f, unsig
         glUniform1f(L[FPV_VU_NOISE], (float)noise);
         glUniform1f(L[FPV_VU_RES], (float)res);
         glUniform1f(L[FPV_VU_OSDIN], (float)osd_in);
+        glUniform1f(L[FPV_VU_DIRECT], (float)sensor);  /* the sensor: the lens is done */
         glUniform1f(L[FPV_VU_PICASPECT], pic_aspect);
-        glUniform1f(L[FPV_VU_SCENEASPECT], (float)scene_w / (float)scene_h);
+        glUniform1f(L[FPV_VU_SCENEASPECT], scene_aspect);
         glUniform2f(L[FPV_VU_K], f->camera.distortion_k1, f->camera.distortion_k2);
         glUniform1f(L[FPV_VU_ZOOM], f->camera.distortion_zoom > 0 ? f->camera.distortion_zoom : 1.0f);
         glUniform2f(L[FPV_VU_SCENETEXEL], 1.0f / scene_w, 1.0f / scene_h);
@@ -680,11 +725,13 @@ void fpv_video_gl3_shutdown(fpv_video_gl3 *v) {
         if (v->tex[i]) glDeleteTextures(1, &v->tex[i]);
         if (v->fbo[i]) glDeleteFramebuffers(1, &v->fbo[i]);
     }
+    if (v->sensor_tex) glDeleteTextures(1, &v->sensor_tex);
+    if (v->sensor_fbo) glDeleteFramebuffers(1, &v->sensor_fbo);
     if (v->osd_tex) glDeleteTextures(1, &v->osd_tex);
     free(v->osd_pixels);
     if (v->lines_tex) glDeleteTextures(1, &v->lines_tex);
     if (v->vao) glDeleteVertexArrays(1, &v->vao);
-    for (int m = 0; m < 3; m++)
+    for (int m = 0; m < 4; m++)
         if (v->signal_prog[m]) glDeleteProgram(v->signal_prog[m]);
     if (v->present_prog) glDeleteProgram(v->present_prog);
     memset(v, 0, sizeof(*v));

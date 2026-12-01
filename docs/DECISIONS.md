@@ -1495,7 +1495,8 @@ Digital links use a margin above `sensitivityDbm`. HDZero breaks into
 macroblocks around 0 dB and holds below -8 dB. DJI and Walksnail
 (`freezes`) lose bitrate first (mush), then stutter and hold frames.
 
-**Rendering (`fpv_video_gl3.h`).** Two passes. The signal is drawn at the
+**Rendering (`fpv_video_gl3.h`).** Two passes (three on analog with the
+resolution effect: the camera's sensor first, below). The signal is drawn at the
 feed's raster: an analog field is 720 × 240/288, the 720 samples a goggle's
 decoder takes, and luma is limited to the camera's TVL through a 5 MHz
 baseband, about 250 cycles across, so every "1200TVL" camera looks about
@@ -1508,16 +1509,34 @@ because the flight controller's OSD chip writes into the video before the
 VTX, so it tears, rolls and drowns in snow with the picture. Pixelation
 with nearest filtering was rejected for the picture: goggles interpolate,
 and blocky pixels read as a retro game, not a video feed. The scaler keeps
-each step between two samples to about a screen pixel ("sharp bilinear")
-only where the OSD is, so its pixels stay crisp, and is plain bilinear
-over the picture: the signal pass writes 1 to alpha on samples the OSD
-covers, and the scaler reads the alpha once, filtered, at the centre of
-the four samples it blends, which sees a mark on any of them. (It used to
-be sharp over the whole picture, which at 1440 × 960 drew every field
-line as a flat band four pixels tall with a hard step to the next: the
-picture looked hard and blocky, which no goggles or DVR shows.) In both renderers
+each step between two samples to about a screen pixel ("sharp bilinear"),
+so the OSD's pixels stay crisp.
+
+The camera's sensor (2026-12). The signal used to sample the scene, which
+the game renders at the screen's resolution, at one point a sample through
+the lens, with a quarter frame line up and down: three to six of the
+scene's rows fed each field line, and only one or two were read. An edge
+then snapped to whole field lines, and a near-horizontal one (a roof
+against the sky) became a ladder of hard steps that crawled as the drone
+moved. A DVR's ladder (VID00013) has steps too, but each one is a blend of
+its two sides, because the camera's sensor gathers the light over each
+pixel's area and the camera scales that down. Making the goggles' scaler
+plain bilinear over the picture (2026-11, with an alpha mark on the OSD's
+samples to keep them sharp) only blurred the ladder: the steps were wrong
+before the upscale, so it was the wrong place for the fix, and it was
+taken out again. Now an analog field with the resolution effect is read
+from the camera's own picture: the scene through the lens into 960 × 480
+(576 PAL) pixels, each the average of 4 × 4 lens samples over its area
+(enough for a 4K scene, a few pixels to each), and the field takes its
+line between two of those frame lines, half of each (field integration,
+as interlaced cameras do), with no lens again. The OSD still goes in after
+it, as the flight controller's chip does after the camera. With the sharp
+scaler a bobbed 240-line field still shows its lines as bands about four
+pixels tall at 1080p, but each step of a ladder is now a blend instead of
+a snap. In both renderers
 (`fpv_video_gl3.h`, `fpv_video_gl2.h`) the signal shader is built as three
-programs, one per mode (lens only, analog, digital), not one that branches
+programs, one per mode (lens only, analog, digital; the camera's sensor is
+a fourth), not one that branches
 on the mode: as one, ANGLE's Direct3D 11 backend (Chrome and Edge on
 Windows) hands FXC a shader too big for it, and the browser's GPU process
 dies of a stack overflow while compiling it (found on an Intel UHD laptop,
