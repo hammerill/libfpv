@@ -54,6 +54,12 @@ Hammerill's own commentary on this:
 > the actual library's goal is to just create a realistic FPV simulator
 > embeddable in different video games.
 
+**Places that are exempt from this rule**:
+
+- The runtime release pipeline with its "-k" binary;
+- Specific libfpv integrations that decide to keep the kamikaze on by default;
+- The libfpv website.
+
 ### Kamikaze dev machines (`LIBFPV_KAMIKAZE_DEV`)
 
 If the environment variable `LIBFPV_KAMIKAZE_DEV` is set to `1` or `true`
