@@ -396,6 +396,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
+      INSTALLER_SIGNED: ${{ needs.sign-installer.result == 'success' }}
     steps:
       - if: needs.sign-installer.result == 'success'
         uses: actions/download-artifact@v4
@@ -439,5 +440,14 @@ jobs:
 
           [Code signing policy](https://github.com/hammerill/libfpv/blob/main/docs/CODE_SIGNING.md)
           EOF
+          # until SignPath signs the installer, warn about SmartScreen and
+          # antivirus false positives
+          if [ "$INSTALLER_SIGNED" != true ]; then
+            cat >> notes.md <<'EOF'
+
+          > [!IMPORTANT]
+          > **Pending SignPath certificate**. This is a very new installer of the libfpv runtime, and the SignPath certificate still isn't there. SmartScreen might say "unknown publisher", VirusTotal might report false positives. Wait until a version signed with SignPath releases, or review the libfpv source code yourself.
+          EOF
+          fi
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "libfpv $VERSION" --notes-file notes.md dist/*

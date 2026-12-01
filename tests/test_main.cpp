@@ -2231,7 +2231,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
         }
     }
     fpv_mesh m = deck.mesh();
-    // a car's paint under a quad's frame: grippier than the default floor
+    // a car's paint under a quad's frame: a little smoother than the default ground
     fpv_material paint{0.2f, 0.5f, 0};
     fpv_material_set(7, &paint);
     m.material = 7;

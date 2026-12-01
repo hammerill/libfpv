@@ -241,6 +241,32 @@ ship as files in split builds.
 flight model and `bfb_*` from the API again. Nothing outside libfpv depends
 on the split: the public API and the exported symbols are unchanged.
 
+### D43. Ground friction by surface
+
+D38 set the default material friction to 0.3, so that a whoop perched on
+a smooth indoor floor yaws like the logged Air65 II. But the default is
+what every surface a game doesn't classify gets, and in most games that
+is outdoor ground: the whole world became a polished floor, and quads
+slid on concrete and asphalt after a landing or a crash.
+
+The default is now 0.55: a polymer (PP, nylon, TPU) or carbon frame on
+dry concrete or asphalt. Published coefficients for plastics and carbon
+fibre on concrete are 0.5-0.6; on asphalt about the same; on rubber 0.6
+and up. The single coefficient serves both static and sliding contact,
+so it sits between the two. A table per surface is in INTEGRATION.md
+("Give each surface its friction"), from engineering friction tables for
+plastics on hard surfaces (glass and tiles 0.2-0.3, steel 0.3-0.4, wood
+0.3-0.5), field values for grass, soil, sand and gravel (0.4-0.6), and
+plastic on snow (0.1-0.2) and ice (0.02-0.1).
+
+The D38 calibration still holds: it was made on a smooth floor, and a
+game that has one sets 0.3 on it. On 0.55 the Air65 II yaws on the
+ground more slowly than on the logged floor, as a real one does on
+concrete.
+
+**Reversing it** means setting `Material::friction` back to 0.3 in
+`src/shared/world/collision.h` and the default in `include/libfpv.h`.
+
 ### D42. The libfpv runtime: libfpv-server installed once, on Windows
 
 Split builds (D37) ship `libfpv-server.exe` next to the mod. Some mod
@@ -948,8 +974,8 @@ roll and pitch; 15 ms put the power above 10 Hz and overshot there.
 **Perched yaw.** Sitting on the floor at zero throttle, full yaw turns the
 real quad at about 500 deg/s after 0.2 s. The simulator does that on a
 floor with friction 0.3-0.4; on 0.6 it turns slower. The default material
-friction is now 0.3, a smooth floor; rough ground is 0.6 where the game
-sets it (INTEGRATION.md).
+friction was then 0.3, a smooth floor, and rough ground 0.6 where the
+game set it. D43 put the default back on outdoor ground.
 
 Not changed:
 

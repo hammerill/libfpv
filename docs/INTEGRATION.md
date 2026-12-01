@@ -1523,9 +1523,23 @@ move (see "Moving surfaces").
   only a ped's torso and head, and a drone 0.45 m up flew between a ped's
   legs. That's acceptable for flying, but don't expect hits on arms or
   legs.
-- **Give rough ground its friction.** `fpv_material.friction` is 0.3 by
-  default, a smooth floor (wood, laminate, tiles). Concrete, asphalt,
-  gravel and grass are about 0.6: set it on their materials.
+- **Give each surface its friction.** `fpv_material.friction` is 0.55 by
+  default: a quad's frame on concrete or asphalt. Where the game knows its
+  surfaces, map them onto materials with these values (a plastic or
+  carbon frame, dry; about a third less when wet):
+
+  | Surface | Friction |
+  |---|---|
+  | Ice | 0.05 |
+  | Snow | 0.15 |
+  | Glass, polished stone, glossy tiles | 0.25 |
+  | Indoor floors: laminate, varnished wood, vinyl | 0.3 |
+  | Metal, plastic | 0.35 |
+  | Grass | 0.45 |
+  | Rough wood, car paint | 0.5 |
+  | Concrete, asphalt, pavement (the default) | 0.55 |
+  | Carpet, dirt, sand, gravel | 0.6 |
+  | Rubber, rough stone, rock | 0.7 |
 
 ### Moving surfaces: cars, lifts, platforms
 
@@ -1544,8 +1558,8 @@ ship's deck) and ride along, as on the real thing.
   about 1 m (or 30°) off its path is a teleport: the object is put there
   with no velocity, and nothing riding on it is thrown.
 - **Give vehicles their friction.** A car's paint under a quad's frame is
-  about 0.5. On the default 0.3 a quad slides about on a car that only
-  speeds up a little.
+  about 0.5. On a smooth one (0.3 or less) a quad slides about on a car
+  that only speeds up a little.
 - **Expect the airspeed to win.** The quad feels the air it moves through:
   a 5" stays on a roof at 50 km/h and blows off at 130, a 30 g whoop goes
   at 40 km/h.
