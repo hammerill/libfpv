@@ -201,6 +201,8 @@ public:
 std::unique_ptr<DeviceBackend> createSdlBackend();
 // Browsers: the Gamepad API (radios in USB joystick mode show up there too).
 std::unique_ptr<DeviceBackend> createWebBackend();
+// PS Vita: the console's own sticks and buttons, as a gamepad (SceCtrl).
+std::unique_ptr<DeviceBackend> createVitaBackend();
 
 // Device names of radio handsets and simulator dongles.
 bool nameLooksLikeRadio(const std::string &name);

@@ -111,8 +111,19 @@ void OsdRenderer::viewport(float width, float height, int style, float &x, float
 static bool blank(uint8_t c) { return c == 0 || c == ' '; }
 
 const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, float height, int style, int rows,
-                                           bool ntscLines) {
+                                           bool ntscLines, bool runs) {
     rows = std::clamp(rows, 1, FPV_OSD_ROWS);
+#if defined(__vita__)
+    const bool glyphs = !runs;
+    if (glyphs && m_glyphData && m_glyphKey.width == width && m_glyphKey.height == height &&
+        m_glyphKey.style == style && m_glyphKey.rows == rows && m_glyphKey.ntscLines == ntscLines &&
+        std::memcmp(m_glyphKey.osd, osd, sizeof(m_glyphKey.osd)) == 0)
+        return m_glyphData;
+    m_glyphData = nullptr;
+#else
+    const bool glyphs = false;
+    (void)runs;
+#endif
     m_buffer.clear();
     float vx, vy, vw, vh;
     viewport(width, height, style, vx, vy, vw, vh);
@@ -145,6 +156,21 @@ const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, floa
             float x0 = vx + marginX + c * cw, y0 = vy + marginY + r * ch;
             float x1 = vx + marginX + (c + 1) * cw, y1 = vy + marginY + (r + 1) * ch;
             int ax0 = (g % 16) * kGlyphW + font * kGlyphW * 16, ay0 = (g / 16) * kGlyphH;
+            if (glyphs) {
+                // the glyph's cell, half a texel in so bilinear filtering
+                // never reaches the neighbouring glyphs
+                float u0 = (ax0 + 0.5f) / kAtlasW, u1 = (ax0 + kGlyphW - 0.5f) / kAtlasW;
+                float v0 = (ay0 + 0.5f) / kAtlasH, v1 = (ay0 + kGlyphH - 0.5f) / kAtlasH;
+                float hx = 0.5f * fw, hy = 0.5f * fh;  // the outer half texels, cut off
+                uint32_t base = (uint32_t)l.vertices.size();
+                l.vertices.push_back({{x0 + hx, y0 + hy}, {u0, v0}, white});
+                l.vertices.push_back({{x1 - hx, y0 + hy}, {u1, v0}, white});
+                l.vertices.push_back({{x1 - hx, y1 - hy}, {u1, v1}, white});
+                l.vertices.push_back({{x0 + hx, y1 - hy}, {u0, v1}, white});
+                uint32_t q[6] = {base, base + 1, base + 2, base, base + 2, base + 3};
+                l.indices.insert(l.indices.end(), q, q + 6);
+                continue;
+            }
             for (int py = 0; py < kGlyphH; py++) {
                 const uint8_t *row = &m_atlas[((size_t)(ay0 + py) * kAtlasW + ax0) * 4];
                 float top = y0 + py * fh, bottom = py + 1 == kGlyphH ? y1 : y0 + (py + 1) * fh;
@@ -180,13 +206,25 @@ const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, floa
         cmd.index_count = (uint32_t)l.indices.size();
         l.commands.push_back(cmd);
     }
-    return m_buffer.finish(width, height);
+    const fpv_draw_data *dd = m_buffer.finish(width, height);
+#if defined(__vita__)
+    if (glyphs) {
+        std::memcpy(m_glyphKey.osd, osd, sizeof(m_glyphKey.osd));
+        m_glyphKey.width = width;
+        m_glyphKey.height = height;
+        m_glyphKey.style = style;
+        m_glyphKey.rows = rows;
+        m_glyphKey.ntscLines = ntscLines;
+        m_glyphData = dd;
+    }
+#endif
+    return dd;
 }
 
 void OsdRenderer::rasterize(const uint8_t *osd, uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride,
                             int style, int rows, bool ntscLines) {
     for (uint32_t y = 0; y < height; y++) std::memset(rgba + (size_t)y * stride, 0, (size_t)width * 4);
-    const fpv_draw_data *dd = drawData(osd, (float)width, (float)height, style, rows, ntscLines);
+    const fpv_draw_data *dd = drawData(osd, (float)width, (float)height, style, rows, ntscLines, true);
     if (!dd->list_count) return;
     const fpv_draw_list &l = dd->lists[0];
     // every run of font pixels is an axis-aligned quad (4 vertices) of one

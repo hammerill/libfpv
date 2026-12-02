@@ -9,6 +9,9 @@
 #include <cstring>
 
 #include "imgui.h"
+#if defined(__vita__)
+#include "imgui_internal.h"
+#endif
 #include "lib.h"
 #include "osd/osd.h"
 #include "overlay/osd_element_names.h"
@@ -158,6 +161,11 @@ void Overlay::ensureContext() {
     io.BackendRendererName = "libfpv-host";
     io.MouseDrawCursor = true;  // games usually hide the OS cursor
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+#if defined(__vita__)
+    // the touch screen: a drag on a window scrolls it (touchScroll), so it
+    // moves only by its title bar
+    io.ConfigWindowsMoveFromTitleBarOnly = true;
+#endif
 #if defined(__EMSCRIPTEN__)
     // Copy goes to the system clipboard. Browsers only read it
     // asynchronously, so Ctrl+V is handled in key() and ImGui's own paste
@@ -249,6 +257,14 @@ void Overlay::text(const char *utf8) {
 }
 
 bool Overlay::capturingKey() const { return m_rebindingToggle || !m_rebindingControl.empty(); }
+
+bool Overlay::wantsText() {
+    if (!m_open || !m_ctx) return false;
+    WITH_CTX;
+    bool wants = ImGui::GetIO().WantTextInput;
+    END_CTX;
+    return wants;
+}
 
 void Overlay::key(int k, bool down) {
     if (!m_rebindingControl.empty() && down) {
@@ -1460,8 +1476,15 @@ void Overlay::tabOsd() {
             dl->AddRect(a, ImVec2(a.x + cw, a.y + chh), IM_COL32(255, 220, 60, 255));
         }
     }
+#if defined(__vita__)
+    // on release, as a button: a finger that scrolls the page from here
+    // places nothing (touchScroll drops the press)
+    bool place = ImGui::InvisibleButton("osdgrid", size);
+#else
     ImGui::InvisibleButton("osdgrid", size);
-    if (ImGui::IsItemClicked() && haveSel) {
+    bool place = ImGui::IsItemClicked();
+#endif
+    if (place && haveSel) {
         ImVec2 m = ImGui::GetIO().MousePos;
         int c = std::clamp((int)((m.x - p0.x) / cw), 0, FPV_OSD_COLS - 1);
         int r = std::clamp((int)((m.y - p0.y) / chh), 0, rows - 1);
@@ -1585,7 +1608,11 @@ void Overlay::tabCamera() {
     const fpv_video_feed &vf = f.video_feed;
     const bool analog = !p.vtx.digital;
     if (!(L.config.flags & FPV_INIT_VIDEO_FEED)) {
+#if defined(__vita__)
+        ImGui::TextDisabled("Video noise and camera resolution: not on the PS Vita");
+#else
         ImGui::TextDisabled("Video noise and camera resolution: not drawn by this game");
+#endif
     } else {
         if (ImGui::Checkbox(analog ? "Analog video noise" : "Digital link breakup", &L.settings.videoNoise)) saveSettings();
         ImGui::TextDisabled(analog ? "Snow, sparkles, torn and rolling lines, colour loss: with range, walls, "
@@ -1674,6 +1701,10 @@ void Overlay::tabConfigurator() {
             "Betaflight Configurator cannot connect to a game running in a web browser: browsers do not let a page "
             "accept connections. Every setting is still Betaflight's own: use the other tabs, the Betaflight CLI or "
             "a `diff all` in Import & CLI, or the desktop version of this game for the Configurator.");
+#elif defined(__vita__)
+        ImGui::TextWrapped(
+            "Betaflight Configurator cannot connect to this build. Every setting is still Betaflight's own: use the "
+            "other tabs, the Betaflight CLI or a `diff all` in Import & CLI.");
 #else
         ImGui::TextWrapped("The Configurator connection is disabled by the game.");
 #endif
@@ -1704,6 +1735,8 @@ std::string buildFlavour() {
     std::string s;
 #if defined(__EMSCRIPTEN__)
     s = "Web (WebAssembly)";
+#elif defined(__vita__)
+    s = "PS Vita";
 #elif defined(_WIN32)
     s = "Windows";
 #elif defined(__APPLE__)
@@ -1743,6 +1776,8 @@ std::string buildFlavour() {
     s += ", SDL3 input";
 #elif defined(__EMSCRIPTEN__)
     s += ", Gamepad API input";
+#elif defined(__vita__)
+    s += ", SceCtrl input";
 #else
     s += ", no device input";
 #endif
@@ -1829,7 +1864,7 @@ void Overlay::tabAbout() {
 #if defined(LIBFPV_WITH_SDL)
     credit("SDL3", "zlib", "radios and gamepads");
 #endif
-#if !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__) && !defined(__vita__)
     credit("libwebsockets", "MIT", "the Betaflight Configurator connection");
 #endif
     credit("{fmt}", "MIT", "text formatting");
@@ -2007,6 +2042,53 @@ const fpv_draw_data *Overlay::convert() {
     return m_draw.finish(m_w, m_h);
 }
 
+#if defined(__vita__)
+// Touch scrolling: ImGui knows a mouse, and a finger dragged over a window
+// would move it. A drag mostly up or down, past a few pixels, scrolls the
+// window it started on instead (or the nearest one round it that scrolls),
+// and the press it began with is dropped: the button under the finger is
+// not clicked when it lifts. A drag that started on a slider, a drag field,
+// a text field, a scrollbar or the title bar keeps what it does.
+void Overlay::touchScroll() {
+    ImGuiContext &g = *GImGui;
+    ImGuiIO &io = g.IO;
+    if (!io.MouseDown[0]) {
+        m_touchScrolling = false;
+        m_touchWindow = nullptr;
+        return;
+    }
+    const ImVec2 pos = io.MousePos;
+    if (io.MouseClicked[0]) {
+        m_touchScrolling = false;
+        m_touchWindow = g.HoveredWindow;
+        m_touchStartX = pos.x;
+        m_touchStartY = m_touchLastY = pos.y;
+        return;
+    }
+    if (!m_touchWindow) return;
+    if (!m_touchScrolling) {
+        const float dx = pos.x - m_touchStartX, dy = pos.y - m_touchStartY;
+        if (std::fabs(dy) < 10.0f * m_scale || std::fabs(dy) < std::fabs(dx)) return;
+        // a press on a window's empty space or text holds its move handle,
+        // which claims every key as a slider does; it isn't moving it
+        // (title bar only) and is dropped like a button's press
+        const bool onWindow = g.ActiveIdWindow && g.ActiveId == g.ActiveIdWindow->MoveId;
+        if (g.MovingWindow || (g.ActiveId && !onWindow && g.ActiveIdUsingNavDirMask)) return;  // title bar, slider, text
+        ImGuiWindow *w = m_touchWindow;
+        while (w && w->ScrollMax.y <= 0 && (w->Flags & ImGuiWindowFlags_ChildWindow)) w = w->ParentWindow;
+        if (!w || w->ScrollMax.y <= 0) return;
+        for (ImGuiWindow *s = m_touchWindow; s; s = s->ParentWindow)
+            if (g.ActiveId && g.ActiveId == ImGui::GetWindowScrollbarID(s, ImGuiAxis_Y)) return;
+        if (g.ActiveId) ImGui::ClearActiveID();
+        m_touchWindow = w;
+        m_touchScrolling = true;
+        m_touchLastY = m_touchStartY;  // the content catches up with the finger
+    }
+    ImGui::SetScrollY(m_touchWindow, m_touchWindow->Scroll.y - (pos.y - m_touchLastY));
+    m_touchLastY = pos.y;
+}
+#endif
+
 const fpv_draw_data *Overlay::render(float dt) {
     Lib &L = lib();
     // a newly connected, unmapped radio opens the setup wizard once
@@ -2027,6 +2109,9 @@ const fpv_draw_data *Overlay::render(float dt) {
     ImGui::GetStyle().FontScaleMain = m_scale;
     m_time += io.DeltaTime;
     ImGui::NewFrame();
+#if defined(__vita__)
+    if (m_open) touchScroll();
+#endif
     if (m_collision.on()) m_collision.draw(ImGui::GetBackgroundDrawList(), m_w, m_h, m_time);
     if (m_open) buildUi();
     ImGui::Render();

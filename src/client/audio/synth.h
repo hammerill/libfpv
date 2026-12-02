@@ -60,9 +60,9 @@ private:
     AudioParams m_target, m_cur;
     uint32_t m_rate = 48000, m_channels = 2;
     float m_volume = 0.1f, m_beepVolume = 0.1f;
-    double m_phase[4] = {0, 0, 0, 0};
-    double m_whine[4] = {0, 0, 0, 0};
-    double m_wobble[4] = {0, 0, 0, 0};
+    float m_phase[4] = {0, 0, 0, 0};  // in turns, [0, 1)
+    float m_whine[4] = {0, 0, 0, 0};
+    float m_wobble[4] = {0, 0, 0, 0};
     float m_noiseLp[4] = {0, 0, 0, 0};
     double m_beepPhase = 0, m_motorBeepPhase = 0;
     float m_beepEnv = 0, m_motorBeepEnv = 0;  // short ramps, so beeps don't click

@@ -1420,6 +1420,11 @@ FPV_API fpv_result fpv_texture_get(uint64_t texture_id, fpv_texture *out);
 FPV_API void fpv_overlay_set_open(int open);
 FPV_API int fpv_overlay_is_open(void);
 FPV_API int fpv_overlay_wants_input(void);
+/* Non-zero while a text field of the open overlay has the focus (the
+ * Betaflight CLI, a name): a host without a physical keyboard shows its
+ * on-screen keyboard then, and types its text in with fpv_overlay_text
+ * (and FPV_KEY_ENTER to submit a CLI line). */
+FPV_API int fpv_overlay_wants_text(void);
 /* Key that toggles the overlay (default FPV_KEY_F8). Players can rebind it
  * in the overlay; the host does not need to handle it. FPV_KEY_ESCAPE also
  * closes the overlay (after any open popup or text field): if Esc opens the

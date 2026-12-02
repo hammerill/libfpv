@@ -1,0 +1,184 @@
+# libfpv on the PS Vita
+
+A game whose source code is available, and that runs on the PS Vita as
+homebrew, can fly libfpv's drone there: libfpv is compiled with
+[VitaSDK](https://vitasdk.org) into a static library the game links into
+its executable, as for the web ([WEB.md](WEB.md)). The flight controller,
+physics, OSD, sound, overlay and saved settings are the desktop ones.
+
+This guide is for the developer of such a port: what libfpv does
+differently there and why. The steps of an integration are in
+[INTEGRATION.md](INTEGRATION.md#ps-vita-homebrew-games). The references
+are `examples/vita/bench.c`, a headless benchmark packaged as a VPK, and
+sm64ex-fpv's `vita` port (a GL ES 2 game under vitaGL).
+
+## Building
+
+VitaSDK with its `vitaGL` package (for the benchmark's dialogs):
+
+```sh
+export VITASDK=/usr/local/vitasdk PATH=$VITASDK/bin:$PATH
+cmake -S . -B build/vita -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake
+cmake --build build/vita -j
+```
+
+This makes `build/vita/libfpv.a`, one object holding libfpv and the
+flight controller (its other symbols made local, so the game's own never
+meet Betaflight's), and `build/vita/examples/fpv_vita_bench.vpk`. The tests
+are not built: they run on the host (`tools/run-tests.sh`), and a Vita
+build changes nothing they check but the loop rate below
+(`-DLIBFPV_SIM_LOOP_HZ=4000` runs them at 4 kHz on a desktop).
+
+The game links `libfpv.a` before the libraries it calls, with a C++ link
+(libfpv is C++), and pthread as a whole archive:
+
+```make
+LDFLAGS := path/to/libfpv.a $(LDFLAGS) -lSceCtrl_stub -lSceKernelThreadMgr_stub \
+           -Wl,--whole-archive -lpthread -Wl,--no-whole-archive
+```
+
+libstdc++ refers to `pthread_cond_wait`, `pthread_once` and other pthread
+functions only weakly, so a plain `-lpthread` leaves them at address 0 and
+libfpv's simulation thread crashes on its first wait. Link pthread once:
+a second, plain `-lpthread` in the same link gives duplicate definitions.
+`arm-vita-eabi-nm game.elf | grep " w "` should list only toolchain hooks
+(`_ITM_*`, `__register_frame_info`, `__cxa_pure_virtual` and the like).
+
+Betaflight's parameter groups stay in their own sections (`pg_registry`,
+`pg_resetdata`); GNU ld gives the game's executable their start and end
+symbols, and they land in the read-only segment `vita-elf-create` expects.
+Nothing in the game's link has to name them.
+
+## What differs from a desktop build
+
+| | Desktop | PS Vita |
+|---|---|---|
+| Code | `libfpv.so`/`.dll`/`.dylib` | `libfpv.a`, linked statically |
+| Simulation | own 1 kHz thread | own 1 kHz thread, on application core 1 with a 1 MB stack, at high priority (72) |
+| Inner loop (gyro, PID, physics) | 8 kHz | 4 kHz (`LIBFPV_SIM_LOOP_HZ`) |
+| Radios and gamepads | embedded SDL3 | the console's own sticks and buttons (SceCtrl), as one gamepad |
+| Shared data folder | per-user config folder | `ux0:data/libfpv` |
+| Betaflight Configurator | `ws://localhost:5761` | not available |
+| Video feed (noise, resolution) | with `FPV_INIT_VIDEO_FEED` | not available |
+
+### The CPU
+
+The Vita has three application cores at 333 MHz (444 MHz once the game sets
+it with `scePowerSetArmClockFrequency(444)`). On a desktop CPU one simulated
+millisecond costs 17-25 µs with the 8 kHz inner loop; on a Cortex-A9 at
+444 MHz an 8 kHz loop would take more than the whole core (scalar
+floating point with libm calls, an IPC well under one). So Vita builds run
+the inner loop at 4 kHz, the rate
+of many real F4 flight controllers: the virtual gyro samples at 4 kHz too,
+so Betaflight's looptime, filters and PID gains match the rate it runs at
+(changing only the simulation's rate would detune them). Expect the same
+flight with a little less high-frequency detail; compare a hover, flips
+and prop wash with a desktop build when tuning.
+
+Measured in a game at 444 MHz, per simulated millisecond of a flying
+drone: Betaflight and the physics ~310 µs, ground effect and wind
+10-70 µs (more near the ground), the rest ~50 µs, and contacts from
+nothing in open air to a few hundred µs along walls and under a bridge
+(DECISIONS D44: they were 2 ms before the collision world gathered
+triangles once per step). That leaves the thread room on its core, but
+not much: whatever else runs there, and a level with dense collision, eat
+into it.
+
+**Check that the simulation keeps real time.** When a step costs more
+than the time it simulates, the thread falls behind, catches up at most
+50 ms at once and drops the rest: the drone flies in slow motion, as if
+into a strong wind, and the pilot feels it before anything shows. Log
+how far `fpv_frame.sim_time` advances against wall time every few seconds
+of flight, near geometry above all; anything under ~98 % is a step that
+does not fit.
+
+`fpv_vita_bench.vpk` flies an armed drone
+over an 8192-triangle ground in 5 m/s of wind and times the simulation and
+the motor sound at 333 and 444 MHz on one core. The results show in a
+dialog and are saved to `ux0:data/libfpv-bench/results.txt`. The
+simulation's share must stay well under one core: a step that overruns
+makes the real-time loop fall behind (it catches up, then drifts).
+
+### The sound
+
+`fpv_audio_read` synthesises the motors in single precision, one sine and
+cosine per motor and sample (the harmonics by recurrence), on every
+platform. It is the game's audio callback's cost, on the game's core: read
+at the rate the game mixes at (32 kHz is enough; 22.05 kHz halves it).
+
+### Input
+
+Without SDL, libfpv reads the console's controls itself (SceCtrl, port 0)
+and lists them as one gamepad named "PS Vita" with the SDL gamepad layout:
+the player sets up the sticks, the arm switch and the rest in the overlay,
+as for any gamepad on a desktop. libfpv only peeks the controller, so the
+game keeps reading it too. There is no USB radio on the handheld (its port
+is device-only).
+
+The overlay has no keyboard to open it (F8 by default): the game gives it a
+gesture or a button (`fpv_overlay_set_open`) and forwards the front touch
+screen as the mouse (`fpv_overlay_mouse_move`, `fpv_overlay_mouse_button`).
+While `fpv_overlay_wants_text()` is non-zero a text field has the focus
+(the Betaflight CLI above all): the game shows the system keyboard (SDL2's
+`SDL_StartTextInput` opens the IME dialog) and types its text in with
+`fpv_overlay_text`, then `FPV_KEY_ENTER` to submit a CLI line. Open the
+keyboard on a tap (a press and release) while the field has the focus, and
+not again for a moment after it closes: the field keeps the focus behind
+the dialog.
+
+The overlay knows the screen is touched: dragging a finger up or down
+scrolls the window it is on, and the press it began with does not click
+the button under it. Windows move only by their title bar, and sliders,
+text fields and scrollbars keep their own drags. Pass the touch as button
+0 with its position before the press, as SDL2's touch mouse does
+(`SDL_HINT_VITA_TOUCH_MOUSE_DEVICE` "0" for the front screen).
+
+### Rendering
+
+The game renders its scene into a framebuffer object and gives libfpv's
+lens that texture. Don't copy the back buffer into a texture with
+`glCopyTexSubImage2D`: vitaGL does it as `glReadPixels` and an upload,
+which stalls the CPU on the GPU every frame (the FPV view stuttered while
+other cameras ran smoothly).
+
+libfpv draws the OSD as one textured quad per glyph on the console (a
+desktop build draws pixel runs) and keeps the mesh while nothing on
+screen changes, and Betaflight redraws it at most every 0.4 s, as it did
+on desktops before (D44). Draw `fpv_osd_draw_data`'s mesh as it comes.
+
+There is no video feed: the analog noise, digital breakup and camera
+resolution are more than the console's GPU can draw at a playable frame
+rate, so libfpv ignores `FPV_INIT_VIDEO_FEED` (`fpv_frame.video_feed.flags`
+stay 0) and the overlay says they are not on the PS Vita. Leave
+`fpv_video_gl2.h` out of the build. The lens (`frame.camera`'s distortion)
+is one texture read per pixel and stays; keep its shader to that, without
+the noise of the [INTEGRATION.md](INTEGRATION.md) example. The overlay and
+the OSD draw as on a desktop. Under vitaGL a GL ES 2 game's GLSL is
+translated to Cg at run time, which needs the runtime shader compiler
+(`ur0:data/external/libshacccg.suprx`), extracted once from the console
+as for every vitaGL game.
+
+## Moving a configuration from a desktop
+
+Betaflight keeps each quad's settings in its EEPROM file as the parameter
+groups lie in memory, and the Vita's compiler lays them out differently
+(its enums take one byte, a desktop's four). A desktop EEPROM would be
+misread, its flight modes scrambled without any arming flag saying so, so
+the Vita's EEPROMs have their own name (`<quad>.vita.eeprom`) and a copied
+`<quad>.eeprom` is never loaded. `settings.json`, the radio mappings and
+the presets are text and copy as they are.
+
+A quad's Betaflight setup travels as its `diff all`: save it as
+`eeprom/<quad>.diff.txt` in the Vita's data folder (`<quad>` is the
+preset's file name, e.g. `freestyler-5`) before that quad's first flight on
+the Vita. libfpv imports it when it makes the quad's EEPROM, as Import &
+CLI does, and renames it to `.diff.txt.imported`. To import again, delete
+`<quad>.vita.eeprom` and rename the file back.
+
+## Limits
+
+- The CPU leaves little to spare (see The CPU): heavy collision, or
+  other work on the simulation's core, still slows the flight.
+- No Betaflight Configurator: the overlay's tabs, the Betaflight CLI and
+  `diff all` imports in Import & CLI cover the settings.
+- No USB radios on the handheld. A PS TV's USB host port is untested.

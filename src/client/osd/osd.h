@@ -22,8 +22,14 @@ public:
     // rows: the grid rows the video shows (13 when Betaflight's video system
     // is NTSC, else FPV_OSD_ROWS); ntscLines: an analog NTSC camera, whose 240
     // lines take all 16 rows scaled to fit
+    // (On the PS Vita one quad per glyph, sampling its whole cell of the
+    // atlas, kept while the grid, size and style stay the same: the font
+    // pixel runs below are thousands of quads, rebuilt and drawn every
+    // frame, more than the console has to spare.)
     const fpv_draw_data *drawData(const uint8_t *osd, float width, float height, int style, int rows = FPV_OSD_ROWS,
-                                  bool ntscLines = false);
+                                  bool ntscLines = false) {
+        return drawData(osd, width, height, style, rows, ntscLines, false);
+    }
     void rasterize(const uint8_t *osd, uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride, int style,
                    int rows = FPV_OSD_ROWS, bool ntscLines = false);
 
@@ -31,9 +37,22 @@ public:
     static void viewport(float width, float height, int style, float &x, float &y, float &w, float &h);
 
 private:
+    // runs: the font pixel runs whatever the platform (rasterize reads them)
+    const fpv_draw_data *drawData(const uint8_t *osd, float width, float height, int style, int rows, bool ntscLines,
+                                  bool runs);
+
     bool m_ok = false;
     std::vector<uint8_t> m_atlas;  // RGBA
     DrawBuffer m_buffer;
+#if defined(__vita__)
+    struct GlyphKey {
+        uint8_t osd[FPV_OSD_ROWS * FPV_OSD_COLS];
+        float width, height;
+        int style, rows;
+        bool ntscLines;
+    } m_glyphKey{};
+    const fpv_draw_data *m_glyphData = nullptr;  // m_buffer holds it while non-null
+#endif
 };
 
 // Parses a MAX7456 .mcm font into 256 glyphs of 12x18 2-bit pixels written

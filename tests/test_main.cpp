@@ -2915,6 +2915,7 @@ void testOsdAudioOverlay() {
     const fpv_draw_data *od = nullptr;
     for (int i = 0; i < 3; i++) od = fpv_overlay_render(0.016f);
     CHECK(od && od->total_vertex_count > 100, "overlay draw data (%u vertices)", od ? od->total_vertex_count : 0);
+    CHECK(!fpv_overlay_wants_text(), "no text field has the focus on opening");
     bool fontCmd = false;
     for (uint32_t l = 0; od && l < od->list_count; l++)
         for (uint32_t c = 0; c < od->lists[l].command_count; c++) {

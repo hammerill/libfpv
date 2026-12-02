@@ -565,8 +565,14 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
         return setError(FPV_ERROR_INVALID_ARGUMENT, "coords: right/up/forward must name three different axes and units_per_meter > 0");
     if (cfg.sim_rate_hz <= 0) cfg.sim_rate_hz = 1000.0f;
     if (cfg.configurator_port <= 0) cfg.configurator_port = 5761;
-#if defined(__EMSCRIPTEN__)
-    cfg.flags |= FPV_INIT_NO_CONFIGURATOR;  // a web page cannot accept connections
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
+    // a web page cannot accept connections; the PS Vita build has no server
+    cfg.flags |= FPV_INIT_NO_CONFIGURATOR;
+#endif
+#if defined(__vita__)
+    // no video feed: the console's GPU cannot run the analog noise and the
+    // camera's resolution (docs/VITA.md); fpv_frame.video_feed.flags stay 0
+    cfg.flags &= ~(uint32_t)FPV_INIT_VIDEO_FEED;
 #endif
 
     logSetSink((LogSink)cfg.log, cfg.log_user, (LogLevel)std::clamp((int)cfg.log_level, 0, 3));

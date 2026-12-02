@@ -1,0 +1,18 @@
+diff --git a/src/main/pg/pg.h b/src/main/pg/pg.h
+index 4f8a5f129..d8844cede 100644
+--- a/src/main/pg/pg.h
++++ b/src/main/pg/pg.h
+@@ -72,9 +72,11 @@ extern const pgRegistry_t __pg_registry_end[] __asm("section$end$__DATA$__pg_reg
+ extern const uint8_t __pg_resetdata_start[] __asm("section$start$__DATA$__pg_resetdata");
+ extern const uint8_t __pg_resetdata_end[] __asm("section$end$__DATA$__pg_resetdata");
+ #define PG_RESETDATA_ATTRIBUTES __attribute__ ((section("__DATA,__pg_resetdata"), used, aligned(2)))
+-#elif defined(__wasm__)
++#elif defined(__wasm__) || defined(__vita__)
+ // WebAssembly has no linker scripts; wasm-ld provides __start_/__stop_ for
+-// data segments whose names are C identifiers.
++// data segments whose names are C identifiers. So does GNU ld for orphan
++// sections with such names, which a static homebrew (PS Vita) link uses
++// instead of the host linker script.
+ extern const pgRegistry_t __start_pg_registry[];
+ extern const pgRegistry_t __stop_pg_registry[];
+ #define __pg_registry_start __start_pg_registry

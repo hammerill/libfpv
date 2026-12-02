@@ -17,6 +17,7 @@
 
 #include "input/channels.h"
 #include "sim/flight.h"
+#include "sim/sim_thread.h"
 #include "util/clock.h"
 
 namespace fpv {
@@ -85,7 +86,7 @@ private:
     ChannelSource &m_input;
     RunnerConfig m_cfg;
 
-    std::thread m_thread;
+    SimThread m_thread;
     std::thread::id m_simThreadId;
     std::atomic<bool> m_stop{false};
     bool m_cooperative = false;

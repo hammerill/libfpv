@@ -75,8 +75,9 @@ libfpv_apply_patches(${SIMITL_DIR} ${PROJECT_SOURCE_DIR}/patches/simitl)
 libfpv_apply_patches(${BF_DIR} ${PROJECT_SOURCE_DIR}/patches/betaflight)
 
 # --- libwebsockets (static, no TLS, no test apps) ----------------------------
-# Not in browser builds: a web page cannot run the Configurator's server.
-if(NOT EMSCRIPTEN)
+# Not in static builds: a web page cannot run the Configurator's server, and
+# the PS Vita build has none.
+if(NOT LIBFPV_STATIC_BUILD)
 set(LWS_WITH_MINIMAL_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LWS_WITHOUT_TESTAPPS ON CACHE BOOL "" FORCE)
 set(LWS_WITHOUT_TEST_SERVER ON CACHE BOOL "" FORCE)
@@ -163,7 +164,7 @@ list(APPEND BFEXT_SOURCES
   "${BFEXT_DIR}/src/main/drivers/sound_beeper.c"
   "${BF_DIR}/lib/main/google/olc/olc.c"
 )
-if(EMSCRIPTEN)
+if(LIBFPV_STATIC_BUILD)
   # UARTs without a server (src/server/core/serial_ws_web.c)
   list(APPEND BFEXT_SOURCES "${PROJECT_SOURCE_DIR}/src/server/core/serial_ws_web.c")
 else()
@@ -222,9 +223,22 @@ set_target_properties(simitl_core PROPERTIES
   C_VISIBILITY_PRESET hidden
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
+if(VITA)
+  # the OSD redraws every 0.4 s at most, as fast as it did before the
+  # receiver stopped starving it (D15b): a full redraw costs the console's
+  # simulation core and every change the game's frame (betaflight patch 0026)
+  target_compile_definitions(simitl_core PRIVATE SIMITL_OSD_MIN_INTERVAL_US=400000)
+endif()
+if(LIBFPV_SIM_LOOP_HZ)
+  # the inner loop's rate and the virtual gyro's (simitl patch 0027,
+  # betaflight patch 0025)
+  target_compile_definitions(simitl_core PRIVATE SIMITL_LOOP_HZ=${LIBFPV_SIM_LOOP_HZ})
+endif()
 if(EMSCRIPTEN)
   set_target_properties(simitl_core PROPERTIES POSITION_INDEPENDENT_CODE OFF)
   target_compile_options(simitl_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>)
+elseif(VITA)
+  set_target_properties(simitl_core PROPERTIES POSITION_INDEPENDENT_CODE OFF)
 else()
   target_link_libraries(simitl_core PRIVATE websockets)
   target_include_directories(simitl_core PRIVATE ${LWS_DIR}/include ${CMAKE_BINARY_DIR}/third_party/libwebsockets/include)

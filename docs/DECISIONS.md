@@ -2019,6 +2019,146 @@ with `emcmake cmake`.
 `fpv_tests` runs on Node (`-sNODERAWFS`). All tests pass; `pinned` checks
 less on the web, where nothing can unload the module.
 
+### D44. PS Vita builds (VitaSDK)
+
+A game with source code and a Vita port can fly the drone on the console
+(docs/VITA.md). `VITA` (VitaSDK's toolchain file) turns on the same static
+path as the web (`LIBFPV_STATIC_BUILD`), with these differences:
+
+* **One object, ELF.** `gcc -r -nostdlib` with the whole core, then
+  `cmake/LocalizeHiddenElf.cmake`, the native equivalent of
+  `tools/wasm-localize-hidden.py`: hidden symbols become local except weak
+  ones. Plain `objcopy --localize-hidden` localized those too, and the
+  first build crashed at start: libstdc++'s vtable for `std::ctype<char>`
+  refers weakly to the inline `do_widen` and `do_narrow`, whose only
+  definitions were libfpv's now local copies, so its slots resolved to 0
+  and `std::regex` (preset names) called address 0. For the same reason
+  the game links pthread whole (`--whole-archive -lpthread`): libstdc++
+  refers to `pthread_cond_wait`, `pthread_once` and the rest only weakly,
+  which pulls nothing from a static library; the Runner's condition
+  variable and `std::call_once` would call 0. Check a Vita build with
+  `arm-vita-eabi-nm game.elf | grep " w "`: only toolchain hooks that are
+  tested before use (`_ITM_*`, `__register_frame_info`, ...) may remain. Betaflight's parameter groups get their
+  bounds from GNU ld's `__start_`/`__stop_` symbols for orphan sections
+  with C-identifier names, as wasm-ld gives them (betaflight patch 0024:
+  `__vita__` takes the wasm branch of `pg.h`). The game's final link
+  provides them; the host linker script (`sitl.ld`) is not needed, and the
+  sections land in the read-only segment, which `vita-elf-create` accepts.
+  The registry's entries are 4-aligned on ARM, so no padding breaks the
+  table (the reason for the script's `SUBALIGN(4)` on x86-64).
+* **A thread with its own core.** The console has three application cores
+  at 333 or 444 MHz. `std::thread` there gets pthread-embedded's default
+  stack (32 KB) and any core, so the Runner's thread is a `SimThread`
+  (`src/server/sim/sim_thread.h`): a pthread with a 1 MB stack that pins
+  itself to application core 1 at priority 72, near the top of the user
+  range (64 to 191, lower is more urgent); the game's main thread starts
+  on core 0. Other
+  platforms keep `std::thread` (the same type, aliased).
+* **4 kHz inner loop.** `LIBFPV_SIM_LOOP_HZ` (default 4000 on the Vita,
+  empty elsewhere) defines `SIMITL_LOOP_HZ` for the core: SimITL's
+  `FREQUENCY` (simitl patch 0027) and the virtual gyro's sample rate in
+  `gyroSetSampleRate`'s default branch (betaflight patch 0025) both take
+  it, so Betaflight's `targetLooptime`, every filter and the PID's dT agree
+  with the rate the loop actually runs. Changing only `FREQUENCY` would run
+  an 8 kHz-tuned flight controller at half speed. Without the variable
+  both stay at 8000, so desktop and web builds are unchanged. SimITL's
+  scheduler needed one fix for any rate under 6.4 kHz (simitl patch
+  0028): Betaflight polls for the gyro's next deadline, SimITL dropped the
+  poll and only runs the gyro task when the deadline is under
+  `schedLoopStartCycles` (at least 155 µs) away. The simulator calls the
+  scheduler once per step, exactly one gyro period before the deadline, so
+  at 4 kHz (250 µs) the gyro, filter and PID tasks never ran and arming
+  failed on `DSHOT_TELEM`, the RPM telemetry never being decoded. A
+  deadline within the period now runs at once, which at 8 kHz (125 µs) was
+  already always true.
+* **SceCtrl input** (`src/client/input/vita_backend.cpp`): one gamepad
+  "PS Vita", buttons renumbered to SDL's layout like the web backend's, so
+  mappings and the radio wizard work unchanged. Peek, not read: it never
+  blocks and never takes samples from the game.
+* **No Configurator** (no libwebsockets, `serial_ws_web.c`,
+  `FPV_INIT_NO_CONFIGURATOR` forced; SimITL patch 0027 skips its server
+  thread as on the web), and ImGui's default shell functions are disabled
+  (they fork a process).
+* **Paths.** The shared data folder is `ux0:data/libfpv`, where homebrew
+  keeps its files; there is no library directory (no `dladdr`) and
+  nothing to pin.
+* **EEPROMs of their own.** Betaflight writes its parameter groups to the
+  EEPROM as they are in memory. VitaSDK's GCC (a bare-metal ARM EABI
+  target) defaults to `-fshort-enums`: `modeActivationCondition_t` is 6
+  bytes there and 16 on a desktop. An EEPROM copied from a PC loaded with
+  every enum-holding group misread, and the first test console could not
+  arm: no flag was raised, but ARM was no longer on AUX1. Building
+  Betaflight with `-fno-short-enums` would not do, since the enums are
+  shared with SimITL's C++ and with libstdc++ and newlib, built with short
+  enums. So Vita EEPROMs are named `<quad>.vita.eeprom`, and a desktop
+  setup comes over as text: `eeprom/<quad>.diff.txt`, imported when the
+  quad's EEPROM is made (docs/VITA.md).
+
+* **No video feed.** The analog noise and the camera's resolution are a
+  full-screen pass the console's GPU cannot afford at a playable rate:
+  `FPV_INIT_VIDEO_FEED` is cleared at init, so `fpv_frame.video_feed`
+  stays empty, and the overlay says so where its settings would be. The
+  lens stays (one texture read per pixel).
+* **The OSD, cheap to draw and redraw.** `Osd::drawData` gives the
+  console one quad per glyph, its UVs and corners inset half a texel and
+  half a font pixel, and returns the last mesh while the screen, the size
+  and the style are unchanged; the desktop's per-pixel runs (crisp at any
+  scale) cost the vitaGL game a frame's worth of vertices. Betaflight
+  redraws the OSD at most every 0.4 s on the Vita (betaflight patch 0026,
+  `SIMITL_OSD_MIN_INTERVAL_US`): the full redraw rate before D15b, which
+  the 12 Hz default brought back to a core with no time to spare.
+* **A touch overlay.** The front screen is the mouse, and ImGui would
+  drag the window with it. On the Vita a window moves only by its title
+  bar (`ConfigWindowsMoveFromTitleBarOnly`), and `Overlay::touchScroll`
+  turns a vertical drag into scrolling the window under the finger (or the
+  nearest one round it that scrolls), dropping the press it began with so
+  the button under it does not fire. A press on a window's empty space
+  holds its move handle, which claims every arrow key as a slider does
+  (`ActiveIdUsingNavDirMask`); the first version took it for one and
+  never scrolled. Sliders, drags, text fields and scrollbars keep their
+  drags, and the OSD layout grid places an element on release.
+  `fpv_overlay_wants_text()` (every platform) tells a game with an
+  on-screen keyboard when to show it.
+
+**Contacts: one gather for the whole drone.** On the console, flying low was slow motion: the 1 kHz thread kept real
+time in the open but fell to 45-75 % of it near the ground and under a
+bridge. A per-part timer of `Flight::step` (2000-step averages, 444 MHz)
+gave Betaflight and SimITL ~310 µs per 1 ms step, ground effect and wind
+10-70 µs, the rest ~50 µs, and contacts 0 µs in the open but 400-2100 µs
+near geometry. `resolveContacts` asked the collision world once per shape
+sphere (about 60, 48 of them the 4 mm duct and prop-tip spheres), each
+walking the static BVH from its root, at least twice a step (more with
+substeps). A level of large triangles makes those walks long: big boxes
+overlap a lot, and each overlapping leaf costs closest-point tests.
+
+Now each `resolveContacts` gathers the static triangles that may reach the
+box round every sphere once (`CollisionWorld::gatherStatic`), with each
+triangle's box and plane, and every sphere reads that list: the box test,
+then the plane's distance (a large slanted wall's box takes in much it
+doesn't), then `addTri` as before. The tree's leaves come in the same
+order for any smaller box inside the gather's, and both tests drop only
+triangles `addTri` would (each with a 1 mm margin above rounding), so the
+contacts, their order and the solver's result are unchanged: a scripted
+flight skimming the ground, through a bridge's span and wedged against
+its deck and pier gives bit-identical states before and after. On the
+console the gather alone brought contacts to ~100-700 µs and real time
+back except in short stretches by walls; the plane test came after
+(contacts in that flight cost nothing measurable on a desktop since).
+Objects and proxy planes keep their per-sphere path (cheap, and the
+console's game has neither).
+
+The motor synth's cost mattered here too: it evaluated about 30 double
+precision sines per stereo sample. It now runs in single precision on
+every platform, one `sin`/`cos` pair per motor and sample, the six
+blade-pass harmonics by the recurrence sin(kx) = 2 cos(x) sin((k-1)x) -
+sin((k-2)x), phases in turns in [0, 1), the wobble only for a damaged
+prop, and the reverb's ring buffers wrap by comparison (the Cortex-A9 has
+no integer divide). Against the double-precision synth, three scenarios
+(hover, rpm sweep with a damaged prop, pilot view with reverb) give the
+same RMS level per channel to four digits and spectra within 0.01 dB
+from 50 Hz to 16 kHz; it is 1.6 times faster on an Apple M-series CPU,
+more on CPUs with slow double-precision libm.
+
 ## Modes
 
 ### D21. Turtle mode (flip over after crash)

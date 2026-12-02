@@ -17,7 +17,7 @@
 #  endif
 #  include <windows.h>
 #  include <shlobj.h>
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(__vita__)
 #  include <dlfcn.h>
 #endif
 
@@ -60,6 +60,9 @@ std::string userConfigDir() {
 #elif defined(__APPLE__)
     std::string home = envUtf8("HOME");
     return home.empty() ? home : home + "/Library/Application Support";
+#elif defined(__vita__)
+    // every homebrew's data lives in ux0:data (shared data: ux0:data/libfpv)
+    return "ux0:data";
 #else
     std::string xdg = envUtf8("XDG_CONFIG_HOME"), home = envUtf8("HOME");
     return !xdg.empty() ? xdg : home.empty() ? home : home + "/.config";
@@ -69,7 +72,7 @@ std::string userConfigDir() {
 static std::atomic<bool> g_pinned{false};
 
 std::string libraryDirectory() {
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
     return "";
 #elif defined(_WIN32)
     HMODULE h = nullptr;
@@ -123,8 +126,9 @@ std::string splitBuildPath(const char *name, const char *runtimeName) {
 
 bool pinLibraryInMemory() {
     if (g_pinned) return true;
-#if defined(__EMSCRIPTEN__)
-    // linked statically into the page's module: nothing can unload it
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
+    // linked statically into the page's module or the executable: nothing
+    // can unload it
 #elif defined(_WIN32)
     HMODULE h = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,

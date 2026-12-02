@@ -59,7 +59,16 @@ SimServer::SimServer(ChannelSource &input, CollisionWorld *sharedWorld)
 SimServer::~SimServer() { m_runner.stop(); }
 
 std::string SimServer::eepromPathFor(const DronePreset &p) const {
+#if defined(__vita__)
+    // Betaflight's EEPROM is its parameter groups as they lie in memory: the
+    // Vita's compiler makes enums one byte (a desktop's are four), so a
+    // desktop EEPROM would be misread here (the modes, ARM on AUX1 among
+    // them, silently scrambled). Its own name keeps one copied from a PC from
+    // ever loading; configurations travel as `diff all` text (docs/VITA.md).
+    return pathToUtf8(pathFromUtf8(m_cfg.eepromDir) / (p.fileName + ".vita.eeprom"));
+#else
     return pathToUtf8(pathFromUtf8(m_cfg.eepromDir) / (p.fileName + ".eeprom"));
+#endif
 }
 
 std::string SimServer::cliRun(const std::string &script) {
@@ -87,6 +96,25 @@ void SimServer::applyFirstRunConfig(const DronePreset &p) {
         if (game.rfind(reset, 0) == 0) game.erase(0, reset.size());
         script += game;
     }
+#if defined(__vita__)
+    // a configuration brought from a desktop as text: <quad>.diff.txt next to
+    // the EEPROMs, imported like Import & CLI does when the quad's EEPROM is
+    // made, then renamed so it is not imported again (docs/VITA.md)
+    {
+        fs::path diffFile = pathFromUtf8(m_cfg.eepromDir) / (p.fileName + ".diff.txt");
+        std::string text;
+        if (readTextFile(diffFile, text) && !text.empty()) {
+            DiffImport imp = buildDiffImport(text, presetNtsc(p));
+            if (!imp.applied.empty()) {
+                script = imp.script;
+                FPV_LOGI("importing %s: %zu lines applied, %zu skipped", pathToUtf8(diffFile).c_str(),
+                         imp.applied.size(), imp.skipped.size());
+            }
+            std::error_code ec;
+            fs::rename(diffFile, pathFromUtf8(pathToUtf8(diffFile) + ".imported"), ec);
+        }
+    }
+#endif
     script += "save noreboot\n";
     cliRun(script);
     writeFileAtomic(upgradeMarker(eepromPathFor(p)), kEepromUpgrade);

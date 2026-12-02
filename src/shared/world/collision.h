@@ -133,6 +133,21 @@ public:
     // --- reader side (simulation thread) ------------------------------
     // Collects contacts for a sphere at time simTime. Returns count added.
     size_t sphereContacts(Vec3 centre, float radius, double simTime, std::vector<Contact> &out) const;
+    // The same for many spheres in one place (the drone's shape): the static
+    // triangles that may reach the box lo..hi are gathered once, and each
+    // sphere then reads the short list instead of walking the tree from its
+    // root. Same contacts in the same order as sphereContacts. Under a
+    // level's large triangles, whose boxes overlap a lot, the ~60 walks a
+    // step cost more than the rest of the step on a slow core (D44).
+    struct StaticCandidate {
+        const Triangle *tri;
+        Vec3 lo, hi;
+        Vec3 normal;  // unit; NaN for a degenerate triangle (never skipped)
+        float offset;  // dot(normal, a)
+    };
+    void gatherStatic(Vec3 lo, Vec3 hi, std::vector<StaticCandidate> &out) const;
+    size_t sphereContacts(Vec3 centre, float radius, double simTime, const std::vector<StaticCandidate> &statics,
+                          std::vector<Contact> &out) const;
     bool raycast(Vec3 origin, Vec3 dir, float maxDist, double simTime, float &outT, Vec3 &outNormal,
                  uint8_t &outMat, uint32_t &outObject, bool forVideo = false) const;
     Material material(uint8_t id) const { return m_materials[id]; }
@@ -154,6 +169,8 @@ public:
     size_t staticTriangleCount() const { return m_static ? m_static->size() : 0; }
 
 private:
+    size_t sphereContacts(Vec3 centre, float radius, double simTime, const std::vector<StaticCandidate> *statics,
+                          std::vector<Contact> &out) const;
     // The host's moves, newest last: when each came and the pose it gave.
     struct MoveSample {
         double t, tAlt;  // when it is for: by `lead`, by `leadAlt`

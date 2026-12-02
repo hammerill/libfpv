@@ -3,7 +3,8 @@
 The full hook sequence is shown in `examples/standalone/main.cpp` (the
 comment at the top lists every call in order). This file holds the details
 that need more than a comment. For a game compiled to run in a web browser,
-read [WEB.md](WEB.md) as well. To release the mod or get it onto mod
+read [WEB.md](WEB.md) as well; for a PS Vita homebrew game, [PS Vita
+homebrew games](#ps-vita-homebrew-games) below and [VITA.md](VITA.md). To release the mod or get it onto mod
 repositories ("prepare for publishing on mod repos"), follow
 [PUBLISHING.md](PUBLISHING.md).
 
@@ -1381,6 +1382,78 @@ the game's walls and move with its platforms.
 - `LIBFPV_COLLISION_VIEW=solid` (or `xray`) in the environment starts the
   game with it on.
 
+## PS Vita homebrew games
+
+A game whose source builds for the PS Vita with VitaSDK (a homebrew port,
+usually SDL2 with vitaGL) can link libfpv and fly the drone on the
+console. The calls are the desktop ones, in the same order; what changes
+is the build, the console's limits and its input. [VITA.md](VITA.md)
+explains what libfpv does differently there and why.
+
+1. **Build libfpv for the console.** VitaSDK's toolchain file makes the
+   static build: `cmake -S . -B build/vita
+   -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake`, then
+   `cmake --build build/vita`. The result is `build/vita/libfpv.a`, one
+   object with Betaflight inside and only libfpv's API global. The inner
+   loop runs at 4 kHz there; leave `LIBFPV_SIM_LOOP_HZ` alone.
+2. **Link it into the executable.** Put `libfpv.a` before the libraries it
+   calls, link with the C++ driver, and add `-lSceCtrl_stub
+   -lSceKernelThreadMgr_stub` and pthread as a whole archive, once
+   (`-Wl,--whole-archive -lpthread -Wl,--no-whole-archive`). A plain
+   `-lpthread` builds, then crashes on the simulation thread's first wait.
+   `arm-vita-eabi-nm game.elf | grep " w "` must list only toolchain hooks
+   ([VITA.md](VITA.md#building)). Compile the game's own libfpv code with
+   the same `LIBFPV_*` defines as the library.
+3. **Give the CPU to the drone.** Set the clocks to their highest at
+   start (`scePowerSetArmClockFrequency(444)`, bus and GPU 222, GPU
+   crossbar 166). libfpv's simulation thread pins itself to application
+   core 1 at high priority, so keep the game's own heavy threads off that
+   core. Run the game at 30 fps unless it has CPU to spare, mix audio at
+   32 kHz or less (`fpv_audio_read` runs in the game's audio callback),
+   and give the C heap room for libfpv (`_newlib_heap_size_user`;
+   sm64ex-fpv uses 192 MB with a level's collision mesh).
+4. **Init as on a desktop.** `cfg.data_dir = fpv_shared_data_dir()` gives
+   `ux0:data/libfpv`, the threaded timing is the right one, and the
+   Configurator and the video feed are off whatever the flags say. A
+   first-run Betaflight `diff all` can ship inside the VPK (`app0:`) and
+   go through `fpv_import_betaflight_diff` as on a desktop.
+5. **Collision.** Load the level's collision as a static mesh
+   (`fpv_static_surfaces_load`) when you have it. It is the cheapest world
+   for the console's core: a raycast callback calls into the game from
+   the simulation thread. Check the cost by flying low, along walls and
+   under things, not only in the open (step 9).
+6. **Input.** The console's sticks and buttons are a gamepad named "PS
+   Vita" in the overlay; the player sets up the sticks and switches there
+   as for any gamepad, and the game keeps reading the controller too.
+   There is no F8: give the overlay a gesture or a button
+   (`fpv_overlay_set_open`; sm64ex-fpv uses a second finger on the front
+   screen). Pass the front touch screen as the mouse: position first, then
+   button 0 (`fpv_overlay_mouse_move`, `fpv_overlay_mouse_button`).
+   libfpv handles touch scrolling and title-bar moves itself.
+7. **Text.** While `fpv_overlay_wants_text()` is non-zero, a tap shows
+   the system keyboard (SDL2's `SDL_StartTextInput` opens the IME). Pass
+   what it returns with `fpv_overlay_text`, then `FPV_KEY_ENTER` for a CLI
+   line. Don't reopen it for a moment after it closes: the field still
+   has the focus.
+8. **Rendering.** Render the scene into a framebuffer object and run the
+   lens on its texture, not on a copy of the back buffer
+   (`glCopyTexSubImage2D` is a read-back under vitaGL). Use only the lens
+   in the shader: no video feed, so no noise. Leave `fpv_video_gl2.h` out
+   of the build. Draw `fpv_osd_draw_data` and `fpv_overlay_render` as on
+   a desktop. vitaGL compiles GLSL at run time with `libshacccg.suprx`,
+   which the player extracts from the system once; check for it at start
+   and say so if it is missing.
+9. **Check real time on the console.** Log how far `fpv_frame.sim_time`
+   advances per 10 s of wall time while flying. Under ~98 % the
+   simulation does not fit its core, and the drone flies in slow motion
+   (it feels like a headwind near the ground). Measure before you tune
+   anything else.
+10. **Settings from a desktop.** Betaflight EEPROMs don't carry over (the
+   Vita's enums are one byte), so the Vita keeps its own
+   (`<quad>.vita.eeprom`). The pilot's `settings.json`, radio mappings and
+   presets copy as they are, and a quad's tune comes over as
+   `eeprom/<quad>.diff.txt` ([VITA.md](VITA.md#moving-a-configuration-from-a-desktop)).
+
 ## Lessons from real integrations
 
 These notes come from integrating libfpv into GTA IV
@@ -2218,3 +2291,13 @@ scrapes don't play a sound on every contact frame).
 | Effects | Ragdoll and `APPLY_DAMAGE_TO_PED` with Arthur as the attacker; forces on wagons and props. The bump is an invisible light prop dropped onto the surface at the impact point, so the game's physics plays that surface's collision sound. |
 | Drawing | D3D11On12 on the game's DX12 queue, or a D3D11 device sharing textures and a fence with Vulkan. The drone is `_DRAW_MARKER` boxes and cylinders (no model streaming). |
 | Streaming | Arthur himself at the drone (invisible, frozen, without collision), a clone at home in the pose or in the saddle. On a mission only the focus moves (`SET_FOCUS_POS_AND_VEL`). |
+
+### Case study: Super Mario 64 on the PS Vita (sm64ex-fpv)
+
+| Hook | How sm64ex-fpv's `vita` build does it |
+|---|---|
+| Build | The game's Makefile (`TARGET_VITA=1 FPV_DRONE=1`) links `libfpv.a` from `build/vita` with whole-archive pthread, and packs a VPK with the first-run Betaflight diff as `app0:bf_config.txt`. |
+| CPU | Clocks at 444/222/222/166 MHz, the game at 30 fps (its interpolation off), audio at 32 kHz, a 192 MB C heap. The simulation thread has core 1. |
+| Collision | The level's collision triangles as one static mesh, reloaded on each area change. Flying low cost 2 ms per simulated ms until libfpv gathered triangles once per step (D44); the game's 30 fps never dropped, the simulation did. |
+| Input | The console's controls as libfpv's "PS Vita" gamepad. The game's own controls stay on SDL's gamepad. Two fingers open the overlay; one finger is its mouse. The IME opens on a tap in a text field. |
+| Drawing | vitaGL. The scene goes to a framebuffer object, the lens reads its texture, and the OSD and overlay draw over it. The first version copied the back buffer and stuttered in the FPV view only. |

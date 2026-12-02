@@ -613,10 +613,18 @@ void Flight::resolveContacts(float dt) {
     };
     std::vector<Item> items;
     Mat3 rot = toMat3(m_rot);
+    // the level's triangles near the whole shape, gathered once (D44)
+    Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    for (const Sphere &s : m_shape) {
+        Vec3 centre = m_pos + rot * s.local;
+        lo = {std::min(lo.x, centre.x - s.radius), std::min(lo.y, centre.y - s.radius), std::min(lo.z, centre.z - s.radius)};
+        hi = {std::max(hi.x, centre.x + s.radius), std::max(hi.y, centre.y + s.radius), std::max(hi.z, centre.z + s.radius)};
+    }
+    m_world->gatherStatic(lo, hi, m_staticCandidates);
     for (const Sphere &s : m_shape) {
         m_contacts.clear();
         Vec3 centre = m_pos + rot * s.local;
-        m_world->sphereContacts(centre, s.radius, m_contactTime, m_contacts);
+        m_world->sphereContacts(centre, s.radius, m_contactTime, m_staticCandidates, m_contacts);
         dropPortalHoleContacts(0);
         for (const Contact &c : m_contacts) {
             // a detail sphere sits on the outside: a surface can only push

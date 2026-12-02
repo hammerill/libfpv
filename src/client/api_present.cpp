@@ -316,6 +316,10 @@ FPV_API int fpv_overlay_wants_input(void) {
     std::lock_guard<std::recursive_mutex> lock(lib().mutex);
     return overlay().isOpen() ? 1 : 0;
 }
+FPV_API int fpv_overlay_wants_text(void) {
+    std::lock_guard<std::recursive_mutex> lock(lib().mutex);
+    return overlay().wantsText() ? 1 : 0;
+}
 FPV_API void fpv_overlay_set_toggle_key(int key) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);

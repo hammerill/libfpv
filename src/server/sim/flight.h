@@ -179,6 +179,7 @@ private:
 
     StateInput m_input{};
     std::vector<Contact> m_contacts;
+    std::vector<CollisionWorld::StaticCandidate> m_staticCandidates;  // resolveContacts' gather
     std::vector<ImpactEvent> m_impacts;
     FlightSnapshot m_snap;
     std::mutex m_portalMutex;

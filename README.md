@@ -75,6 +75,12 @@ engine or mod loader.
   web page. The game and libfpv compile to WebAssembly, and players fly from
   a link with nothing to install. Radio, keys, overlay, OSD, sound and saved
   settings all work in the browser ([docs/WEB.md](docs/WEB.md)).
+- **PS Vita.** A homebrew game built with VitaSDK links libfpv statically
+  and flies the drone on the handheld: the same Betaflight (its inner loop
+  at 4 kHz), physics, OSD, overlay (touch-friendly), sound and saved
+  settings, with the console's sticks and buttons as the radio. There is
+  no video feed and no Betaflight Configurator there
+  ([docs/VITA.md](docs/VITA.md)).
 
 ## Building
 
@@ -146,6 +152,19 @@ This makes `libfpv.a` for the game's WebAssembly module, and
 `index.js`, `index.wasm`) that any static web host can serve. See
 [docs/WEB.md](docs/WEB.md) for porting a mod and for what differs in a
 browser.
+
+### PS Vita
+
+With [VitaSDK](https://vitasdk.org) (and its `vitaGL` package):
+
+```sh
+cmake -S . -B build/vita -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake
+cmake --build build/vita -j
+```
+
+This makes `libfpv.a` for a homebrew game's executable, and
+`build/vita/examples/fpv_vita_bench.vpk`, a benchmark of libfpv's CPU use
+on the console. See [docs/VITA.md](docs/VITA.md).
 
 ### Running the tests offline
 
@@ -294,6 +313,7 @@ fpv_global_terminate();                       // on unload / exit
 - `examples/standalone/main.cpp`: a complete integration, with a comment at
   the top listing every hook in order.
 - `docs/WEB.md`: compiling a game and its mod into a web page.
+- `docs/VITA.md`: libfpv in a PS Vita homebrew game.
 - `docs/PUBLISHING.md`: releasing a finished mod so players only download
   one ZIP or open one link (automatic builds, the install page, licensing).
 - `docs/DECISIONS.md`: why things are the way they are.

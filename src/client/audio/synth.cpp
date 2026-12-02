@@ -9,6 +9,7 @@ namespace fpv {
 
 namespace {
 constexpr double kTwoPi = 6.283185307179586;
+constexpr float kTwoPiF = 6.2831853f;
 constexpr int kHarmonics = 6;
 constexpr float kPolePairs = 7.0f;  // typical 12N14P FPV motor
 constexpr float kBuzzerHz = 2700;   // Betaflight's piezo buzzer
@@ -37,6 +38,12 @@ constexpr float kBehindLoss = 0.2f;    // level lost, drone behind
 
 float onePole(float cutoff, uint32_t rate) {
     return 1.0f - std::exp(-(float)kTwoPi * std::min(cutoff, rate * 0.45f) / rate);
+}
+
+// A phase in turns, kept in [0, 1).
+inline void advancePhase(float &phase, float step) {
+    phase += step;
+    phase -= (float)(int)phase;  // >= 0: truncation is floor
 }
 }  // namespace
 
@@ -111,6 +118,8 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
         beepVolume = m_beepVolume;
     }
     const double dt = 1.0 / rate;
+    const float dtf = (float)dt;
+    const float harmonicLimit = rate * 0.45f;  // harmonics above it would alias
     // parameters glide over ~15 ms so host frame updates do not click, and
     // the hearing over ~60 ms (it changes a few times a second)
     const float glide = 1.0f - std::exp(-(float)frames / (rate * 0.015f));
@@ -188,30 +197,36 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
             float load = from.load[m] + (cur.load[m] - from.load[m]) * t;
             float spin = std::clamp(std::fabs(rpm) / std::max(1000.0f, cur.maxRpm), 0.0f, 1.2f);
             if (spin < 0.002f) continue;
-            double rev = std::fabs(rpm) / 60.0;
-            double bpf = rev * cur.blades;  // blade-pass frequency
-            m_phase[m] += bpf * dt;
-            m_phase[m] -= std::floor(m_phase[m]);
-            m_whine[m] += rev * kPolePairs * dt;
-            m_whine[m] -= std::floor(m_whine[m]);
-            m_wobble[m] += rev * dt;
-            m_wobble[m] -= std::floor(m_wobble[m]);
+            // Single precision throughout, and one sine and cosine per motor
+            // and sample: the harmonics come from them by the recurrence
+            // sin(kx) = 2 cos(x) sin((k-1)x) - sin((k-2)x). Phases in
+            // [0, 1) keep float's 24 bits for the fraction.
+            float rev = std::fabs(rpm) / 60.0f;
+            float bpf = rev * cur.blades;  // blade-pass frequency
+            advancePhase(m_phase[m], bpf * dtf);
+            advancePhase(m_whine[m], rev * kPolePairs * dtf);
+            advancePhase(m_wobble[m], rev * dtf);
 
             // blade-pass buzz: band-limited saw, harmonics above Nyquist dropped
-            float buzz = 0;
+            float x = kTwoPiF * m_phase[m];
+            float s1 = std::sin(x), c2 = 2.0f * std::cos(x);
+            float buzz = 0, sPrev = 0, sK = s1;
             for (int k = 1; k <= kHarmonics; k++) {
-                if (bpf * k >= rate * 0.45) break;
-                buzz += (float)std::sin(kTwoPi * m_phase[m] * k) / (float)k;
+                if (bpf * k >= harmonicLimit) break;
+                buzz += sK / (float)k;
+                float next = c2 * sK - sPrev;
+                sPrev = sK;
+                sK = next;
             }
-            float whine = (rev * kPolePairs < rate * 0.45) ? (float)std::sin(kTwoPi * m_whine[m]) : 0.0f;
+            float whine = (rev * kPolePairs < harmonicLimit) ? std::sin(kTwoPiF * m_whine[m]) : 0.0f;
             // air noise, low-passed with a cutoff that follows the rpm
             m_seed = m_seed * 1664525u + 1013904223u;
             float white = (float)(int32_t)m_seed / 2147483648.0f;
-            float a = (float)std::min(0.9, kTwoPi * bpf * 2.0 * dt);
+            float a = std::min(0.9f, kTwoPiF * bpf * 2.0f * dtf);
             m_noiseLp[m] += (white - m_noiseLp[m]) * a;
 
             float dmg = cur.damage[m];
-            float wobble = 1.0f + dmg * 0.6f * (float)std::sin(kTwoPi * m_wobble[m]);
+            float wobble = dmg > 0 ? 1.0f + dmg * 0.6f * std::sin(kTwoPiF * m_wobble[m]) : 1.0f;
             float amp = spin * spin * (0.35f + 0.65f * load);
             float s = (buzz * 0.55f + whine * 0.08f * (0.3f + load) + m_noiseLp[m] * (0.6f + dmg * 1.5f)) * amp * wobble;
             // onboard the ear is the drone's own camera, between the motors:
@@ -304,7 +319,7 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
                 float y = cell;
                 m_combLp[i] = y * (1 - kCombDamp) + m_combLp[i] * kCombDamp;
                 cell = in + m_combLp[i] * combFb[i];
-                m_combPos[i] = (m_combPos[i] + 1) % m_combLen[i];
+                if (++m_combPos[i] >= m_combLen[i]) m_combPos[i] = 0;
                 sum[0] += (i & 1) ? -y : y;
                 sum[1] += (i & 2) ? -y : y;
             }
@@ -316,7 +331,7 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
                     float b = cell;
                     cell = y + b * kAllpassFb;
                     y = b - y;
-                    m_allpassPos[c][i] = (m_allpassPos[c][i] + 1) % m_allpassLen[c][i];
+                    if (++m_allpassPos[c][i] >= m_allpassLen[c][i]) m_allpassPos[c][i] = 0;
                 }
                 wet[c] = y;
             }
