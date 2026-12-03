@@ -1842,7 +1842,47 @@ hit. What worked in GTA IV:
   (0, 0, 0) for a moment. This should be fixed in libfpv.
 - **Spawn on the ground in front of the character**, facing the
   character's heading (the frame's bottom rests at `position`). Then
-  freeze the character and switch to the script camera.
+  freeze the character and switch to the script camera. gtasa-fpv,
+  reVC-mac-fpv and rdr2-fpv do it right, and sm64ex-fpv now does it the
+  same way:
+  - **2 m ahead** along the heading on foot, 3.5 to 4 m from a vehicle or
+    a mount (from its own position and heading).
+  - **One ray straight down from about 2 m above the feet, reaching 4 m
+    below them.** In the GTAs and RDR2 that is 1 m above the ped's root,
+    which sits about 1 m above its feet. Leave the character itself out of
+    the hits. Put `position` at the hit point.
+  - **Take whatever the ray hits, at any height in that range.** Don't
+    reject ground because it is far from the character's height, and don't
+    ask the game for a "floor" that leaves out steep surfaces. On a slope,
+    a step or a hillside the ground 2 m ahead can be a metre or two above or
+    below the feet. sm64ex-fpv used to accept only ground within 0.6 m of
+    Mario's height, 0.7 m ahead, and anywhere else dropped the drone from
+    over his head, which went wrong on steep ground.
+  - **Upright, yaw only**, even on a slope: `rotation` from the heading
+    alone. libfpv pushes the frame out of the ground and lets it rest or
+    slide on the slope as friction allows. None of them tilts it to the
+    slope's normal.
+  - **A miss starts it at the feet's height** in front (a drop, the void):
+    it falls from there.
+  - Use **the same function for the launch and every respawn** that puts
+    the drone in front of the character (R after the pilot view), so they
+    agree.
+  - Where the game's ray can start inside or under something, cap it.
+    sm64ex-fpv also shortens the 2 m when a wall is in the way (so the
+    drone never starts behind it, out of sight), and starts the ray down
+    just under any ceiling above the spot (so it never lands on a bridge
+    or platform the character stands under). Worth copying wherever the
+    character can stand close to a wall or under something low.
+- **Spawning in water is allowed.** A drone flies under water (slowly, see
+  [Water and other liquids](#damage)) and survives it when the player has
+  turned damage off, so don't refuse a launch because the character swims.
+  Put the drone on the bottom under the spot in front (however deep; where
+  the character is if there is no bottom), and leave the character to the
+  game's own swimming: no piloting pose, and if it floats, sinks or
+  drowns, that is the game's. End the flight when drowning hurts it badly or
+  kills it, as for any other harm. The stand-in works from the water as
+  well. Only the moments the character is in no state to set a drone down
+  still refuse the launch (in the air, hanging, climbing, riding).
 - **Streaming follows the player, not the camera.** In an open world the
   terrain, buildings, LODs, peds and cars around a drone far from the
   character stop loading. GTA IV has no single function to redirect
