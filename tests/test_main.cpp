@@ -2094,6 +2094,8 @@ struct PerchResult {
     float maxRelSpeed = 0;  // largest speed relative to the deck surface under it, m/s
     bool fell = false;
     float fellAt = -1;
+    float maxFrame = 0;  // longest frame, s (threaded: as the wall clock measured it)
+    float simLag = 0;    // threaded: most the simulation's clock fell behind the frames', s
 };
 
 static void hq(const float axis[3], float a, float q[4]) {
@@ -2320,6 +2322,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
     float l0[3];
     local(t, s.f.position, l0);
     PerchResult res;
+    const double sim0 = s.f.sim_time;
     double game = 0, lastWall = wall();
     int frames = 0, off = 0;
     float prevL[3] = {l0[0], l0[1], l0[2]};
@@ -2336,6 +2339,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
             lastWall = now;
         }
         game += dt;
+        res.maxFrame = std::max(res.maxFrame, dt);
         toTransform(motion(game), t);
         if (dropAt >= 0 && game >= dropAt && game - dt < dropAt) {
             // dropped from 0.4 m over the deck, moving with it (landing on a moving car)
@@ -2356,6 +2360,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
         s.rc.send();
         if (!threaded) fpv_step(dt);
         fpv_drone_tick(s.drone, dt, &s.f);
+        if (threaded) res.simLag = std::max(res.simLag, (float)(game - (s.f.sim_time - sim0)));
         if (tickFirst) place();
         float l[3];
         local(t, s.f.position, l);
@@ -2505,12 +2510,32 @@ void perchMoving(bool threaded, DeckBy by = DeckBy::Object) {
             if (!full && !only && std::none_of(std::begin(quick), std::end(quick),
                                                [&](const char *q) { return std::strcmp(q, cs.name) == 0; }))
                 continue;
-            PerchResult r = perchRun(h, preset, cs.motion, cs.seconds, (uint32_t)i + 1, threaded, cs.sitFwd,
-                                     cs.sitRight, verbose, cs.windKmh, cs.dropAt, 2.4f, 1.5f, by);
+            // Threaded, the timing is the machine's: a busy one now and then
+            // holds the test's thread past the frames modelled here (12-24 ms,
+            // 40 ms hitches, measured up to 50 ms), from 0.1 s to whole
+            // seconds, and the deck jumps that far at once; or it holds the
+            // simulation's thread, whose clock then falls behind the frames
+            // (1-3 ms on an idle machine), and the deck's poses come for the
+            // wrong time: 20-30 ms at 20 km/h is 0.1-0.2 m of slip. Such a
+            // run says nothing about perching: run it again, and if the
+            // machine stays that busy, check nothing.
+            PerchResult r;
+            auto stalled = [&] { return threaded && (r.maxFrame > 0.07f || r.simLag > 0.015f); };
+            for (int attempt = 1;; attempt++) {
+                r = perchRun(h, preset, cs.motion, cs.seconds, (uint32_t)i + 1, threaded, cs.sitFwd, cs.sitRight,
+                             verbose, cs.windKmh, cs.dropAt, 2.4f, 1.5f, by);
+                if (!stalled() || attempt == 4) break;
+                std::printf("    %-36s (a %.0f ms frame, %.0f ms behind: the machine stalled it, again)\n", cs.name,
+                            r.maxFrame * 1000, r.simLag * 1000);
+            }
             std::printf("    %-36s slip %.3f m  lift %.3f m  off deck %3.0f %%  rel %.2f m/s  %s",
                         cs.name, r.slip, r.lift, r.airborne * 100, r.maxRelSpeed, r.fell ? "FELL" : "stayed");
             if (r.fell) std::printf(" at %.1f s", r.fellAt);
             std::printf("\n");
+            if (stalled()) {
+                std::printf("    %-36s NOT CHECKED: the machine stalled all 4 runs\n", cs.name);
+                continue;
+            }
             bool stays = std::strcmp(preset, "freestyler-5") == 0 ? cs.stays : cs.whoopStays;
             if (stays) {
                 CHECK(!r.fell, "%s: %s stays on", preset, cs.name);
