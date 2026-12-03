@@ -40,11 +40,32 @@ if(EMSCRIPTEN)
 endif()
 # Static builds: libfpv and the core as one object the game links statically
 # (browsers, and the PS Vita: homebrew is one statically linked executable).
-# No libwebsockets (no Configurator server); Betaflight's UARTs work without
-# one (src/server/core/serial_ws_web.c).
+# No libwebsockets: no Configurator server on the web (Betaflight's UARTs work
+# without one, src/server/core/serial_ws_web.c), one on plain sockets on the
+# PS Vita (LIBFPV_CONFIGURATOR_ON_DEMAND below).
 set(LIBFPV_STATIC_BUILD OFF)
 if(EMSCRIPTEN OR VITA)
   set(LIBFPV_STATIC_BUILD ON)
+endif()
+# The Configurator's port opened from the overlay on the local network, on
+# plain sockets (src/server/core/serial_ws_lan.c) instead of libwebsockets on
+# loopback: builds that can accept connections but have no libwebsockets
+# (the PS Vita). Turn it on in a Linux or macOS build only to test it there.
+if(VITA)
+  set(_on_demand_default ON)
+else()
+  set(_on_demand_default OFF)
+endif()
+option(LIBFPV_CONFIGURATOR_ON_DEMAND "Configurator port opened from the overlay, on the local network" ${_on_demand_default})
+if(LIBFPV_CONFIGURATOR_ON_DEMAND AND (EMSCRIPTEN OR WIN32))
+  message(FATAL_ERROR "LIBFPV_CONFIGURATOR_ON_DEMAND needs BSD sockets and pthreads: not on the web or Windows")
+endif()
+# libwebsockets: the desktop's Configurator server
+set(LIBFPV_WITH_LWS OFF)
+set(LIBFPV_LWS_LIB "")
+if(NOT LIBFPV_STATIC_BUILD AND NOT LIBFPV_CONFIGURATOR_ON_DEMAND)
+  set(LIBFPV_WITH_LWS ON)
+  set(LIBFPV_LWS_LIB websockets)
 endif()
 if(VITA)
   # PS Vita (docs/VITA.md): the controls through SceCtrl, no SDL; the tests
@@ -103,6 +124,9 @@ endif()
 # Build options every part compiles with.
 add_library(fpv_options INTERFACE)
 target_compile_definitions(fpv_options INTERFACE LIBFPV_BUILD FMT_HEADER_ONLY=1)
+if(LIBFPV_CONFIGURATOR_ON_DEMAND)
+  target_compile_definitions(fpv_options INTERFACE LIBFPV_CONFIGURATOR_ON_DEMAND=1)
+endif()
 target_include_directories(fpv_options INTERFACE
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/shared)
 if(LIBFPV_KAMIKAZE)
@@ -317,10 +341,10 @@ if(EMSCRIPTEN OR VITA)
     # std::call_once), which pulls nothing from a static library, and the
     # calls would go to address 0
     target_link_libraries(fpv INTERFACE -Wl,--whole-archive pthread -Wl,--no-whole-archive
-      SceCtrl_stub SceKernelThreadMgr_stub)
+      SceCtrl_stub SceKernelThreadMgr_stub SceNet_stub SceNetCtl_stub SceSysmodule_stub)
   endif()
 elseif(NOT LIBFPV_SPLIT_PROCESS)
-  target_link_libraries(fpv PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,simitl_core>" websockets)
+  target_link_libraries(fpv PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,simitl_core>" ${LIBFPV_LWS_LIB})
 endif()
 
 # Betaflight's parameter groups need SimITL's linker script, wherever the
@@ -374,7 +398,7 @@ if(LIBFPV_SPLIT_PROCESS)
     set(_fpv_dir ${CMAKE_CURRENT_BINARY_DIR})
   endif()
   set_target_properties(libfpv-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${_fpv_dir})
-  target_link_libraries(libfpv-server PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,simitl_core>" websockets)
+  target_link_libraries(libfpv-server PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,simitl_core>" ${LIBFPV_LWS_LIB})
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(libfpv-server PRIVATE -T${SIMITL_LINKER_SCRIPT})
     target_link_libraries(libfpv-server PRIVATE pthread dl m)

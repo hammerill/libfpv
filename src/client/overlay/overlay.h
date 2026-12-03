@@ -17,6 +17,8 @@ struct ImGuiWindow;
 
 namespace fpv {
 
+struct ConfiguratorLan;
+
 class Overlay {
 public:
     Overlay();
@@ -63,6 +65,7 @@ private:
     void tabCamera();
     void tabControls();
     void tabConfigurator();
+    void tabConfiguratorLan(const fpv_configurator_info &info, const ConfiguratorLan &lan);
     void tabAbout();
 #if defined(LIBFPV_KAMIKAZE)
     void tabKamikaze();

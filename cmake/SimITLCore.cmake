@@ -75,9 +75,9 @@ libfpv_apply_patches(${SIMITL_DIR} ${PROJECT_SOURCE_DIR}/patches/simitl)
 libfpv_apply_patches(${BF_DIR} ${PROJECT_SOURCE_DIR}/patches/betaflight)
 
 # --- libwebsockets (static, no TLS, no test apps) ----------------------------
-# Not in static builds: a web page cannot run the Configurator's server, and
-# the PS Vita build has none.
-if(NOT LIBFPV_STATIC_BUILD)
+# Not in static builds (a web page cannot run the Configurator's server) nor
+# with LIBFPV_CONFIGURATOR_ON_DEMAND (its own server on plain sockets).
+if(LIBFPV_WITH_LWS)
 set(LWS_WITH_MINIMAL_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LWS_WITHOUT_TESTAPPS ON CACHE BOOL "" FORCE)
 set(LWS_WITHOUT_TEST_SERVER ON CACHE BOOL "" FORCE)
@@ -164,7 +164,10 @@ list(APPEND BFEXT_SOURCES
   "${BFEXT_DIR}/src/main/drivers/sound_beeper.c"
   "${BF_DIR}/lib/main/google/olc/olc.c"
 )
-if(LIBFPV_STATIC_BUILD)
+if(LIBFPV_CONFIGURATOR_ON_DEMAND)
+  # UARTs served on the local network when the player opens the port
+  list(APPEND BFEXT_SOURCES "${PROJECT_SOURCE_DIR}/src/server/core/serial_ws_lan.c")
+elseif(LIBFPV_STATIC_BUILD)
   # UARTs without a server (src/server/core/serial_ws_web.c)
   list(APPEND BFEXT_SOURCES "${PROJECT_SOURCE_DIR}/src/server/core/serial_ws_web.c")
 else()
@@ -239,7 +242,10 @@ if(EMSCRIPTEN)
   target_compile_options(simitl_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>)
 elseif(VITA)
   set_target_properties(simitl_core PROPERTIES POSITION_INDEPENDENT_CODE OFF)
-else()
+endif()
+if(LIBFPV_CONFIGURATOR_ON_DEMAND)
+  target_compile_definitions(simitl_core PRIVATE LIBFPV_CONFIGURATOR_ON_DEMAND=1)
+elseif(LIBFPV_WITH_LWS)
   target_link_libraries(simitl_core PRIVATE websockets)
   target_include_directories(simitl_core PRIVATE ${LWS_DIR}/include ${CMAKE_BINARY_DIR}/third_party/libwebsockets/include)
 endif()

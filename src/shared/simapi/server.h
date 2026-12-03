@@ -48,6 +48,16 @@ struct ConfiguratorStatus {
     int clientCount = 0;
 };
 
+// The Configurator's port opened on demand on the local network, from the
+// overlay (LIBFPV_CONFIGURATOR_ON_DEMAND builds: the PS Vita). Other builds
+// serve it on loopback from init and leave it unavailable.
+struct ConfiguratorLan {
+    bool available = false;
+    bool open = false;
+    std::string host;   // this device's address on the network, "" when none
+    std::string error;  // why the last open failed
+};
+
 // What the client tells the simulation about the game's own raycast (frame.cpp):
 // the video and RC links' obstruction, dB lost; < 0 = none (no host raycast).
 struct HostObstruction {
@@ -91,6 +101,13 @@ public:
     // Betaflight's names of the arming disable flags, by bit.
     virtual std::vector<std::string> armingDisableFlagNames() = 0;
     virtual ConfiguratorStatus configurator() = 0;
+    virtual ConfiguratorLan configuratorLan() { return {}; }
+    // Opens or closes it; false (with the reason in configuratorLan().error)
+    // when it cannot open.
+    virtual bool setConfiguratorLan(bool open) {
+        (void)open;
+        return false;
+    }
 
     // --- the drone ------------------------------------------------------------------
     // Spawns `preset` resting on its lowest point at pos (internal frame).

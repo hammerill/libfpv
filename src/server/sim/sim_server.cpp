@@ -412,6 +412,48 @@ ConfiguratorStatus SimServer::configurator() {
     return s;
 }
 
+ConfiguratorLan SimServer::configuratorLan() {
+    ConfiguratorLan l;
+    l.available = bfb_ws_lan_available() != 0;
+    if (!l.available) return l;
+    l.open = bfb_ws_lan_is_open() != 0;
+    if (l.open) {  // (asked of the system: not every frame while closed)
+        char host[64];
+        bfb_ws_lan_host(host, sizeof host);
+        l.host = host;
+    }
+    l.error = m_lanError;
+    return l;
+}
+
+bool SimServer::setConfiguratorLan(bool open) {
+    if (!bfb_ws_lan_available()) {
+        m_lanError = "This build cannot open the Configurator's port.";
+        return false;
+    }
+    if (!open) {
+        bfb_ws_lan_close();
+        m_lanError.clear();
+        FPV_LOGI("configurator: closed the port on the local network");
+        return true;
+    }
+    if (!m_cfg.configurator) {
+        m_lanError = "The game turned the Configurator connection off.";
+        return false;
+    }
+    char error[160] = "";
+    if (bfb_ws_lan_open(error, sizeof error) != 0) {
+        m_lanError = error;
+        FPV_LOGW("configurator: could not open the port on the local network: %s", error);
+        return false;
+    }
+    m_lanError.clear();
+    char host[64];
+    bfb_ws_lan_host(host, sizeof host);
+    FPV_LOGI("configurator: listening on the local network at ws://%s:%d", host, bfb_ws_base_port() + 1);
+    return true;
+}
+
 // --- the drone --------------------------------------------------------------------------
 
 void SimServer::spawn(const DronePreset &preset, Vec3 pos, Quat rot, Vec3 pilot) {

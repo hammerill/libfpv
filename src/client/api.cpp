@@ -565,8 +565,9 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
         return setError(FPV_ERROR_INVALID_ARGUMENT, "coords: right/up/forward must name three different axes and units_per_meter > 0");
     if (cfg.sim_rate_hz <= 0) cfg.sim_rate_hz = 1000.0f;
     if (cfg.configurator_port <= 0) cfg.configurator_port = 5761;
-#if defined(__EMSCRIPTEN__) || defined(__vita__)
-    // a web page cannot accept connections; the PS Vita build has no server
+#if defined(__EMSCRIPTEN__) || (defined(__vita__) && !defined(LIBFPV_CONFIGURATOR_ON_DEMAND))
+    // a web page cannot accept connections, and a PS Vita build without the
+    // on-demand port has no server
     cfg.flags |= FPV_INIT_NO_CONFIGURATOR;
 #endif
 #if defined(__vita__)
@@ -664,7 +665,9 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     L.everInitialized = true;
     FPV_LOGI("libfpv %s ready (preset \"%s\", %s timing, configurator %s)", LIBFPV_VERSION_STRING,
              currentPreset().name.c_str(), sc.threaded ? "threaded" : "manual",
-             sc.configurator ? ("ws://localhost:" + std::to_string(L.server->configurator().port)).c_str() : "off");
+             !sc.configurator                     ? "off"
+             : L.server->configuratorLan().available ? "opened from the overlay"
+                                                     : ("ws://localhost:" + std::to_string(L.server->configurator().port)).c_str());
     return FPV_OK;
 }
 
@@ -1422,7 +1425,13 @@ FPV_API fpv_result fpv_configurator_get_info(fpv_configurator_info *info) {
     ConfiguratorStatus st = L.server->configurator();
     out.port = st.port;
     out.client_count = st.clientCount;
-    snprintf(out.url, sizeof(out.url), "ws://localhost:%d", out.port);
+    ConfiguratorLan lan = L.server->configuratorLan();
+    if (!lan.available) {
+        snprintf(out.url, sizeof(out.url), "ws://localhost:%d", out.port);
+    } else if (lan.open) {
+        // opened from the overlay, on the local network
+        snprintf(out.url, sizeof(out.url), "ws://%s:%d", lan.host.empty() ? "?" : lan.host.c_str(), out.port);
+    }  // else closed: no address yet
     uint32_t size = info->struct_size ? info->struct_size : sizeof(out);
     memcpy(info, &out, std::min<size_t>(size, sizeof(out)));
     return FPV_OK;

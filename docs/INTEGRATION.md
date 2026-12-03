@@ -1398,7 +1398,9 @@ explains what libfpv does differently there and why.
    loop runs at 4 kHz there; leave `LIBFPV_SIM_LOOP_HZ` alone.
 2. **Link it into the executable.** Put `libfpv.a` before the libraries it
    calls, link with the C++ driver, and add `-lSceCtrl_stub
-   -lSceKernelThreadMgr_stub` and pthread as a whole archive, once
+   -lSceKernelThreadMgr_stub -lSceNet_stub -lSceNetCtl_stub
+   -lSceSysmodule_stub` (CMake's `libfpv::fpv` adds them) and pthread as a
+   whole archive, once
    (`-Wl,--whole-archive -lpthread -Wl,--no-whole-archive`). A plain
    `-lpthread` builds, then crashes on the simulation thread's first wait.
    `arm-vita-eabi-nm game.elf | grep " w "` must list only toolchain hooks
@@ -1414,7 +1416,10 @@ explains what libfpv does differently there and why.
    sm64ex-fpv uses 192 MB with a level's collision mesh).
 4. **Init as on a desktop.** `cfg.data_dir = fpv_shared_data_dir()` gives
    `ux0:data/libfpv`, the threaded timing is the right one, and the
-   Configurator and the video feed are off whatever the flags say. A
+   video feed is off whatever the flags say. The Configurator's port is
+   closed until the player opens it on the local network from the
+   overlay's Configurator tab ([VITA.md](VITA.md#betaflight-configurator));
+   `FPV_INIT_NO_CONFIGURATOR` takes the button away. A
    first-run Betaflight `diff all` can ship inside the VPK (`app0:`) and
    go through `fpv_import_betaflight_diff` as on a desktop.
 5. **Collision.** Load the level's collision as a static mesh

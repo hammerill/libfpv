@@ -1542,7 +1542,10 @@ typedef struct fpv_configurator_info {
     int enabled;
     int port;
     int client_count;
-    char url[64];           /* "ws://localhost:5761" */
+    char url[64];           /* "ws://localhost:5761"; on the PS Vita the player
+                               opens the port from the overlay, on the local
+                               network ("ws://192.168.1.20:5761"), and url is
+                               "" until then */
 } fpv_configurator_info;
 
 FPV_API fpv_result fpv_configurator_get_info(fpv_configurator_info *info);

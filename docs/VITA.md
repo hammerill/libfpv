@@ -58,7 +58,7 @@ Nothing in the game's link has to name them.
 | Inner loop (gyro, PID, physics) | 8 kHz | 4 kHz (`LIBFPV_SIM_LOOP_HZ`) |
 | Radios and gamepads | embedded SDL3 | the console's own sticks and buttons (SceCtrl), as one gamepad |
 | Shared data folder | per-user config folder | `ux0:data/libfpv` |
-| Betaflight Configurator | `ws://localhost:5761` | not available |
+| Betaflight Configurator | `ws://localhost:5761` | `ws://<console's IP>:5761`, opened from the overlay |
 | Video feed (noise, resolution) | with `FPV_INIT_VIDEO_FEED` | not available |
 
 ### The CPU
@@ -158,6 +158,83 @@ translated to Cg at run time, which needs the runtime shader compiler
 (`ur0:data/external/libshacccg.suprx`), extracted once from the console
 as for every vitaGL game.
 
+## Betaflight Configurator
+
+The console serves the Configurator over Wi-Fi, only while the player
+wants it:
+
+1. Connect the Vita to Wi-Fi, on the same network as the computer.
+2. In the game, open libfpv's overlay, go to the **Configurator** tab and
+   press **Open the port on the local network**. The tab shows the address
+   to connect to, `ws://<console's IP>:5761`, and whether a Configurator
+   is connected.
+3. Connect Betaflight Configurator from the computer (below).
+4. Press **Close the port** when done. `fpv_global_terminate` and quitting
+   the game close it too, and it is never open at start: while it is open,
+   anyone on the network can change the quad's setup.
+
+The port is `configurator_port` (5761 by default). A game that passes
+`FPV_INIT_NO_CONFIGURATOR` has no button.
+
+### Connecting from a computer
+
+Betaflight Configurator is a web app (app.betaflight.com; there is no
+desktop app any more). It is an HTTPS page, and browsers let a secure page
+open `ws://` connections only to its own computer (mixed content), never
+to the console's address. So run a relay on the computer, from
+`ws://localhost:5761` to the console, and connect the page to localhost.
+[websocat](https://github.com/vi/websocat) is one (a single binary from its
+releases page):
+
+```sh
+websocat -E -b ws-l:127.0.0.1:5761 ws://<console's IP>:5761
+```
+
+`-b` passes the binary frames through, and `-E` closes the console's side
+whenever the Configurator's side closes. Without `-E` websocat warns that
+serving several clients "is prone to socket leak": a Configurator tab that
+goes away abruptly can leave a connection to the console open. The relay
+keeps running between connections; stop it with Ctrl+C.
+
+On Windows the relay can run in WSL: WSL 2 forwards `localhost` to Windows,
+so the browser on Windows reaches it at `ws://localhost:5761`, and WSL
+reaches the console on the local network.
+
+Then in the Configurator: Options, enable "manual connection mode", choose
+"Manual Selection" as the port, enter `ws://localhost:5761` and press
+Connect.
+
+Everything changed there is the same configuration as the overlay's tabs.
+Keep the motor protocol on PWM and ARM on AUX1, as on a desktop.
+
+### Troubleshooting
+
+- **"Not connected to a network"** in the tab: the console's Wi-Fi is off
+  or not connected yet.
+- **The Configurator says "Failed to connect to the selected port"**:
+  find out how far the connection gets. Run the relay with `-v`: it logs
+  `Incoming TCP connection` for every attempt. With no such line the
+  browser never opened the connection: allow the page to reach localhost
+  (the site's permissions in the address bar, such as Chrome's "Local
+  network access"), and look at the page's console (F12) for the reason.
+  With the line there, the relay is reached and the console is next.
+- **The relay cannot reach the console**: the computer must reach the
+  console's address (same network, no client isolation on the Wi-Fi). A
+  second Configurator takes the port over from the first; reconnect the
+  one you want.
+- **"MSP" in the arming flags** while connected is normal: Betaflight
+  blocks arming while the Configurator is connected, as on a real quad.
+
+### How it works
+
+The server is libfpv's own (`src/server/core/serial_ws_lan.c`, the CMake
+option `LIBFPV_CONFIGURATOR_ON_DEMAND`, on for the Vita; DECISIONS D44):
+plain sockets and one thread off the simulation's core. MSP round trips
+measured 7-12 ms median over Wi-Fi on a Vita (50-80 ms at worst),
+directly and through the relay. Betaflight still answers the Configurator's
+requests on the simulation thread, so check real time (see The CPU) with
+the Configurator connected.
+
 ## Moving a configuration from a desktop
 
 Betaflight keeps each quad's settings in its EEPROM file as the parameter
@@ -179,6 +256,4 @@ CLI does, and renames it to `.diff.txt.imported`. To import again, delete
 
 - The CPU leaves little to spare (see The CPU): heavy collision, or
   other work on the simulation's core, still slows the flight.
-- No Betaflight Configurator: the overlay's tabs, the Betaflight CLI and
-  `diff all` imports in Import & CLI cover the settings.
 - No USB radios on the handheld. A PS TV's USB host port is untested.

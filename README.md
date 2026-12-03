@@ -78,9 +78,9 @@ engine or mod loader.
 - **PS Vita.** A homebrew game built with VitaSDK links libfpv statically
   and flies the drone on the handheld: the same Betaflight (its inner loop
   at 4 kHz), physics, OSD, overlay (touch-friendly), sound and saved
-  settings, with the console's sticks and buttons as the radio. There is
-  no video feed and no Betaflight Configurator there
-  ([docs/VITA.md](docs/VITA.md)).
+  settings, with the console's sticks and buttons as the radio. Betaflight
+  Configurator connects over Wi-Fi once the player opens the port from the
+  overlay. There is no video feed there ([docs/VITA.md](docs/VITA.md)).
 
 ## Building
 

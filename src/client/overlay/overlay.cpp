@@ -1703,11 +1703,16 @@ void Overlay::tabConfigurator() {
             "a `diff all` in Import & CLI, or the desktop version of this game for the Configurator.");
 #elif defined(__vita__)
         ImGui::TextWrapped(
-            "Betaflight Configurator cannot connect to this build. Every setting is still Betaflight's own: use the "
+            "Betaflight Configurator cannot connect to this game. Every setting is still Betaflight's own: use the "
             "other tabs, the Betaflight CLI or a `diff all` in Import & CLI.");
 #else
         ImGui::TextWrapped("The Configurator connection is disabled by the game.");
 #endif
+        return;
+    }
+    ConfiguratorLan lan = lib().server->configuratorLan();
+    if (lan.available) {
+        tabConfiguratorLan(info, lan);
         return;
     }
     ImGui::Text("Address: %s", info.url);
@@ -1715,9 +1720,41 @@ void Overlay::tabConfigurator() {
     if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(info.url);
     ImGui::Text("Connected: %s", info.client_count > 0 ? "yes" : "no");
     sectionTitle("Connect Betaflight Configurator");
-    ImGui::TextWrapped("1. Open Betaflight Configurator (app.betaflight.com or the desktop app).");
+    ImGui::TextWrapped("1. Open Betaflight Configurator (app.betaflight.com).");
     ImGui::TextWrapped("2. In Options, enable \"manual connection mode\".");
     ImGui::TextWrapped("3. Choose \"Manual Selection\", enter %s as the port and press Connect.", info.url);
+    ImGui::TextWrapped("Everything you change there is the same configuration as this overlay. Keep the motor "
+                       "protocol on PWM and ARM on AUX1.");
+    if (ImGui::Button("Reboot Betaflight")) {
+        lib().server->reboot();
+    }
+}
+
+// The port opened on demand on the local network (the PS Vita): the
+// Configurator runs on a computer on the same network.
+void Overlay::tabConfiguratorLan(const fpv_configurator_info &info, const ConfiguratorLan &lan) {
+    if (!lan.open) {
+        ImGui::TextWrapped("Connect Betaflight Configurator from a computer on the same Wi-Fi network: open "
+                           "Betaflight's port on the local network, then connect to the address shown here.");
+        ImGui::TextWrapped("While it is open, anyone on that network can change this quad's setup. It closes "
+                           "when the game quits.");
+        if (ImGui::Button("Open the port on the local network")) lib().server->setConfiguratorLan(true);
+        if (!lan.error.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", lan.error.c_str());
+        return;
+    }
+    ImGui::Text("Address: %s", info.url);
+    ImGui::Text("Connected: %s", info.client_count > 0 ? "yes" : "no");
+    if (ImGui::Button("Close the port")) lib().server->setConfiguratorLan(false);
+    sectionTitle("Connect Betaflight Configurator");
+    ImGui::TextWrapped("On a computer on the same network:");
+    ImGui::TextWrapped("1. Run a relay from that computer's localhost to this address (app.betaflight.com is a "
+                       "secure page, which may only connect to its own computer), such as websocat:");
+    ImGui::Indent();
+    ImGui::TextWrapped("websocat -E -b ws-l:127.0.0.1:%d %s", info.port, info.url);
+    ImGui::Unindent();
+    ImGui::TextWrapped("2. Open app.betaflight.com. In Options, enable \"manual connection mode\", choose \"Manual "
+                       "Selection\" and enter ws://localhost:%d as the port.", info.port);
+    ImGui::TextWrapped("3. Press Connect.");
     ImGui::TextWrapped("Everything you change there is the same configuration as this overlay. Keep the motor "
                        "protocol on PWM and ARM on AUX1.");
     if (ImGui::Button("Reboot Betaflight")) {

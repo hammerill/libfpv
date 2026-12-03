@@ -2075,10 +2075,30 @@ path as the web (`LIBFPV_STATIC_BUILD`), with these differences:
   "PS Vita", buttons renumbered to SDL's layout like the web backend's, so
   mappings and the radio wizard work unchanged. Peek, not read: it never
   blocks and never takes samples from the game.
-* **No Configurator** (no libwebsockets, `serial_ws_web.c`,
-  `FPV_INIT_NO_CONFIGURATOR` forced; SimITL patch 0027 skips its server
-  thread as on the web), and ImGui's default shell functions are disabled
-  (they fork a process).
+* **The Configurator on demand, on the local network**
+  (`LIBFPV_CONFIGURATOR_ON_DEMAND`, `src/server/core/serial_ws_lan.c`).
+  libwebsockets has no Vita port, so the Vita first had no Configurator
+  (the web's `serial_ws_web.c`). A pilot sets the console's quad up from a
+  computer, though, and the console has BSD sockets (newlib starts SceNet
+  on the first `socket()`), so libfpv serves the UARTs itself: the
+  WebSocket handshake (SHA-1, base64), binary frames, ping and close, one
+  client per port (the newest wins, as on a desktop), on one pthread
+  pinned off core 1 that polls Betaflight's replies every 2 ms while a
+  client is connected (MSP round trips ~2 ms on a desktop over loopback,
+  7-12 ms median over Wi-Fi on a Vita). The
+  UART rings are single-producer, single-consumer with acquire/release
+  indices, so the simulation thread never waits on the network. Unlike
+  the desktop's loopback-only server (simitl patch 0026), this one listens
+  on every interface, so it opens only when the player presses the
+  overlay's button and closes on terminate. SimITL's own server thread
+  stays off on the Vita (simitl patch 0027). Browsers block `ws://` from
+  app.betaflight.com to any host but localhost (mixed content), so the
+  Configurator is web-only now, so the overlay tells the player to run a
+  relay on the computer (`websocat -E -b`; docs/VITA.md) and connect the
+  page to `ws://localhost:5761`. The
+  game links SceNet, SceNetCtl (the console's IP for the address) and
+  SceSysmodule. ImGui's default shell functions are disabled (they fork a
+  process).
 * **Paths.** The shared data folder is `ux0:data/libfpv`, where homebrew
   keeps its files; there is no library directory (no `dladdr`) and
   nothing to pin.
