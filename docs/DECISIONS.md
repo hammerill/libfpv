@@ -1664,6 +1664,14 @@ things the first version got wrong. The goggles' look follows the Cobra X.
   peak (110 %), so the strokes clip to white as the DVR's do. No renderer draws the
   in-signal OSD with the host's OSD renderer any more: they build it from
   `frame.osd` and `fpv_texture_get(FPV_TEXTURE_OSD_FONT)`.
+
+  *The OSD's aspect with the resolution off (2026-12).* With "Camera
+  resolution and aspect" off the picture fills the screen, and the OSD
+  (`fpv_osd_draw_data`, and the renderers' in-signal grid under noise
+  alone) stayed 4:3: on the Air65 II it looked thin next to the 3:2 one it
+  has with the option on. It now takes the camera's display aspect
+  (`osdAspect()`, the shaders' `osdAspect`), so the OSD keeps the same
+  proportions either way; a digital link's analog-style OSD stays 4:3.
 - *Coloured glyphs.* In the DVR some glyphs come out a solid colour that
   flips to its complement every field: a green "4" then a magenta one, a
   magenta "mA" then a green one, while wide glyphs ("0", "8") stay white.

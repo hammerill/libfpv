@@ -1468,8 +1468,11 @@ typedef enum fpv_osd_style {
 
 /* Quads for the current OSD grid, textured with FPV_TEXTURE_OSD_FONT (a
  * quad per run of font pixels, each one texel's colour, so nearest and
- * bilinear filtering draw the font pixel for pixel alike) and scaled to fill a viewport of width x height pixels at 4:3 (analog) or 16:9
- * (HD), centred. Draw it with the overlay renderer. */
+ * bilinear filtering draw the font pixel for pixel alike) and scaled to fill a viewport of width x height pixels at 16:9
+ * (HD) or, analog, the aspect the goggles show the camera's signal at
+ * (fpv_video_feed.display_aspect: 4:3, or 3:2 for a 4:3 camera shown as a
+ * 720 x 480 DVR does), centred, so the OSD keeps the proportions it has
+ * inside the video feed. Draw it with the overlay renderer. */
 FPV_API const fpv_draw_data *fpv_osd_draw_data(const fpv_frame *frame, float width, float height,
                                               fpv_osd_style style);
 /* Alternatively, rasterises the OSD into an RGBA buffer (CPU). */

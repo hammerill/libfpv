@@ -268,6 +268,9 @@ const DronePreset &currentPreset();
 int osdVisibleRows();
 // The current quad has an analog NTSC camera: 240 lines a field.
 bool osdNtscLines();
+// The analog OSD's box, width / height: the aspect the goggles show an analog
+// camera's signal at (its display aspect), 4:3 on digital links.
+float osdAspect();
 fpv_result selectPreset(const std::string &nameOrFile, bool applyToFlight);
 // Erases the current quad's Betaflight EEPROM and restores its shipped preset
 // files, so it flies on libfpv's own configuration again. Disarm first.

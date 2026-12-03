@@ -131,6 +131,7 @@ bool Runner::callWithTimeout(std::function<void()> fn, double timeoutSec) {
             fn();
             done->set_value();
         });
+        m_jobsPending.store(true, std::memory_order_release);
     }
     m_jobCv.notify_one();
     return fut.wait_for(std::chrono::duration<double>(timeoutSec)) == std::future_status::ready;
@@ -141,6 +142,7 @@ void Runner::runJobs() {
     {
         std::lock_guard<std::mutex> lock(m_jobMutex);
         jobs.swap(m_jobs);
+        m_jobsPending.store(false, std::memory_order_relaxed);
     }
     for (auto &j : jobs) j();
 }
@@ -201,6 +203,9 @@ void Runner::advance() {
         // never try to catch up more than 50 ms (host hitch, debugger)
         m_acc = std::min(m_acc, 0.05);
         while (m_acc >= period && !m_stop) {
+            // a host call waits for one step, not for a whole catch-up pass
+            // (up to 50 ms of steps when they cost more than they simulate)
+            if (m_jobsPending.load(std::memory_order_acquire)) runJobs();
             m_acc -= period;
             // each step gets the wall time it represents, for interpolation
             stepOnce(now - m_acc / scale);

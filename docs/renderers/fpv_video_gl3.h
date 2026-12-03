@@ -52,7 +52,7 @@ typedef struct fpv_video_gl3 {
     unsigned int lines_tex;
     uint32_t field, flags;
     int have;                     /* a signal was drawn */
-    int sl[4][32], pl[8];         /* uniform locations */
+    int sl[4][40], pl[8];         /* uniform locations */
 } fpv_video_gl3;
 
 int fpv_video_gl3_init(fpv_video_gl3 *v);
@@ -101,7 +101,7 @@ static const char *fpv_video_gl3__signal_fs =
     "uniform float parity, roll, seed, activeLines, totalLines, ntsc;\n"
     "uniform vec4 interf;\n"
     "uniform vec2 digital; uniform float blocks, softness;\n"
-    "uniform float osdLines; uniform vec4 upset;  // upset: chroma boost, tint I, Q, hue sweep (turns)\n"
+    "uniform float osdLines, osdAspect; uniform vec4 upset;  // upset: chroma boost, tint I, Q, hue sweep (turns)\n"
     "const float PI = 3.14159265;\n"
     /* Dave Hoskins' hash without sine: the same on every GPU */
     "float h13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }\n"
@@ -127,12 +127,13 @@ static const char *fpv_video_gl3__signal_fs =
     "// own frame line (interlaced, as the chip writes it) between the four nearest font\n"
     "// pixels, each step kept to about a sample or a line, so every glyph row stays and the\n"
     "// edges crisp. x 0..1 across the line, line from the top. Over a picture of another\n"
-    "// aspect (resolution off) the grid stays 4:3.\n"
+    "// aspect (resolution off) the grid keeps the aspect the goggles show the signal at\n"
+    "// (osdAspect: 4:3, or 3:2 for a 4:3 camera on a 720 x 480 DVR), as with it on.\n"
     "vec4 osdTexel(float i, float ln) {\n"
     "  return (i < 0.0 || i >= 360.0 || ln < 0.0 || ln >= osdLines) ? vec4(0.0) : texelFetch(osd, ivec2(int(i), int(ln)), 0);\n"
     "}\n"
     "vec4 osdChip(float x, float line) {\n"
-    "  if (res < 0.5) x = (x - 0.5) * picAspect / (4.0 / 3.0) + 0.5;\n"
+    "  if (res < 0.5) x = (x - 0.5) * picAspect / osdAspect + 0.5;\n"
     "  if (osdIn < 0.5) return vec4(0.0);\n"
     "  // the grid's scale across and down, column 0 (samples) and row 0 (frame lines)\n"
     "  vec2 S = vec2(1.0, 1.0); float left = 9.0, top = activeLines < 288.0 ? -4.0 : activeLines - osdLines;\n"
@@ -433,13 +434,14 @@ static unsigned int fpv_video_gl3__program(const char *define, const char *fs, c
 static const char *fpv_video_gl3__signal_uniforms[] = {
     "scene", "osd", "lines", "history", "raster", "noise", "res", "osdIn", "picAspect", "sceneAspect",
     "k", "zoom", "sceneTexel", "lumaCycles", "chromaCycles", "subcarrier", "sharpen", "parity", "roll", "seed",
-    "activeLines", "totalLines", "ntsc", "interf", "digital", "blocks", "softness", "direct", "osdLines", "upset", NULL};
+    "activeLines", "totalLines", "ntsc", "interf", "digital", "blocks", "softness", "direct", "osdLines", "upset",
+    "osdAspect", NULL};
 enum {
     FPV_VU_SCENE, FPV_VU_OSD, FPV_VU_LINES, FPV_VU_HISTORY, FPV_VU_RASTER, FPV_VU_NOISE, FPV_VU_RES,
     FPV_VU_OSDIN, FPV_VU_PICASPECT, FPV_VU_SCENEASPECT, FPV_VU_K, FPV_VU_ZOOM, FPV_VU_SCENETEXEL, FPV_VU_LUMA,
     FPV_VU_CHROMA, FPV_VU_SUBC, FPV_VU_SHARPEN, FPV_VU_PARITY, FPV_VU_ROLL, FPV_VU_SEED, FPV_VU_ACTIVE,
     FPV_VU_TOTAL, FPV_VU_NTSC, FPV_VU_INTERF, FPV_VU_DIGITAL, FPV_VU_BLOCKS, FPV_VU_SOFTNESS, FPV_VU_DIRECT, FPV_VU_OSDLINES,
-    FPV_VU_UPSET
+    FPV_VU_UPSET, FPV_VU_OSDASPECT
 };
 
 static void fpv_video_gl3__texparams(int filter) {
@@ -537,9 +539,12 @@ void fpv_video_gl3_draw(fpv_video_gl3 *v, fpv_gl3 *ui, const fpv_frame *f, unsig
     /* the picture on the screen: the camera's aspect with black bars, or all of it */
     float rx = 0, ry = 0, rw = (float)fb_w, rh = (float)fb_h;
     float pic_aspect = (float)fb_w / (float)fb_h;
+    /* the aspect the goggles (or a DVR) show the signal at, and the OSD chip's grid in it
+       at the same proportions whether the picture is or not (resolution off: the screen's) */
+    float shown = has_shown && vf->display_aspect > 0.1f ? vf->display_aspect
+                  : vf->picture_aspect > 0.1f ? vf->picture_aspect : 4.0f / 3.0f;
     if (res && vf->picture_aspect > 0.1f) {
         /* shown at the goggles' (or DVR's) aspect: the camera's picture stretched, not cropped */
-        float shown = has_shown && vf->display_aspect > 0.1f ? vf->display_aspect : vf->picture_aspect;
         pic_aspect = vf->picture_aspect;
         if (rw / rh > shown) rw = rh * shown, rx = (fb_w - rw) * 0.5f;
         else rh = rw / shown, ry = (fb_h - rh) * 0.5f;
@@ -654,6 +659,7 @@ void fpv_video_gl3_draw(fpv_video_gl3 *v, fpv_gl3 *ui, const fpv_frame *f, unsig
         glUniform1f(L[FPV_VU_OSDIN], (float)osd_in);
         glUniform1f(L[FPV_VU_DIRECT], (float)sensor);  /* the sensor: the lens is done */
         glUniform1f(L[FPV_VU_PICASPECT], pic_aspect);
+        glUniform1f(L[FPV_VU_OSDASPECT], shown);
         glUniform1f(L[FPV_VU_SCENEASPECT], scene_aspect);
         glUniform2f(L[FPV_VU_K], f->camera.distortion_k1, f->camera.distortion_k2);
         glUniform1f(L[FPV_VU_ZOOM], f->camera.distortion_zoom > 0 ? f->camera.distortion_zoom : 1.0f);

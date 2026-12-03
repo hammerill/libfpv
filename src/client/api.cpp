@@ -220,6 +220,14 @@ bool osdNtscLines() {
     return !p.vtx.digital && p.camera.system == FPV_VIDEO_NTSC;
 }
 
+float osdAspect() {
+    const DronePreset &p = currentPreset();
+    if (p.vtx.digital) return 4.0f / 3.0f;
+    // as videoSpec(): the signal is shown at the display aspect, the OSD in it too
+    float a = p.camera.displayAspect > 0.5f ? p.camera.displayAspect : p.camera.aspect;
+    return a > 0.5f ? a : 4.0f / 3.0f;
+}
+
 fpv_result selectPreset(const std::string &key, bool applyToFlight) {
     Lib &L = lib();
     int idx = key.empty() ? L.presetIndex : findPreset(key);
@@ -743,7 +751,7 @@ FPV_API fpv_result fpv_static_surfaces_load(const fpv_mesh *meshes, uint32_t cou
     double t0 = wallSeconds();
     L.server->worldLoadStatic(tris);
     L.world.loadStatic(std::move(tris));
-    FPV_LOGI("static collision: %zu triangles (%.0f ms)", n, (wallSeconds() - t0) * 1000.0);
+    FPV_LOGI("static collision: %lu triangles (%.0f ms)", (unsigned long)n, (wallSeconds() - t0) * 1000.0);
     return FPV_OK;
 }
 
@@ -1387,7 +1395,8 @@ FPV_API fpv_result fpv_import_betaflight_diff(const char *diff, char **outReport
     if (rc == CliResult::Busy) return setError(FPV_ERROR_BUSY, "the Betaflight Configurator is using the CLI");
     L.server->finishImport(currentPreset());
     std::string report = formatImportReport(imp, cliOut);
-    FPV_LOGI("imported Betaflight diff: %zu applied, %zu skipped", imp.applied.size(), imp.skipped.size());
+    FPV_LOGI("imported Betaflight diff: %lu applied, %lu skipped", (unsigned long)imp.applied.size(),
+             (unsigned long)imp.skipped.size());
     if (outReport) *outReport = dupString(report);
     return rc == CliResult::Ok ? FPV_OK : setError(FPV_ERROR_INTERNAL, "CLI session failed");
 }

@@ -658,7 +658,7 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
     if (m_showRawAxes) {
         for (size_t i = 0; i < dev->axes.size(); i++) {
             char lbl[16];
-            snprintf(lbl, sizeof lbl, "axis %zu", i + 1);
+            snprintf(lbl, sizeof lbl, "axis %lu", (unsigned long)(i + 1));
             ImGui::ProgressBar((dev->axes[i] + 1) * 0.5f, ImVec2(ImGui::GetFontSize() * 10, 0), lbl);
         }
     }

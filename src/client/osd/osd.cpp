@@ -96,8 +96,10 @@ OsdRenderer::OsdRenderer() {
 #endif
 }
 
-void OsdRenderer::viewport(float width, float height, int style, float &x, float &y, float &w, float &h) {
-    float aspect = style == FPV_OSD_STYLE_HD ? 16.0f / 9.0f : 4.0f / 3.0f;
+void OsdRenderer::viewport(float width, float height, int style, float aspect, float &x, float &y, float &w,
+                           float &h) {
+    if (style == FPV_OSD_STYLE_HD) aspect = 16.0f / 9.0f;
+    else if (!(aspect > 0.5f && aspect < 4.0f)) aspect = kAnalogAspect;
     w = width;
     h = width / aspect;
     if (h > height) {
@@ -111,12 +113,12 @@ void OsdRenderer::viewport(float width, float height, int style, float &x, float
 static bool blank(uint8_t c) { return c == 0 || c == ' '; }
 
 const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, float height, int style, int rows,
-                                           bool ntscLines, bool runs) {
+                                           bool ntscLines, float aspect, bool runs) {
     rows = std::clamp(rows, 1, FPV_OSD_ROWS);
 #if defined(__vita__)
     const bool glyphs = !runs;
     if (glyphs && m_glyphData && m_glyphKey.width == width && m_glyphKey.height == height &&
-        m_glyphKey.style == style && m_glyphKey.rows == rows && m_glyphKey.ntscLines == ntscLines &&
+        m_glyphKey.aspect == aspect && m_glyphKey.style == style && m_glyphKey.rows == rows && m_glyphKey.ntscLines == ntscLines &&
         std::memcmp(m_glyphKey.osd, osd, sizeof(m_glyphKey.osd)) == 0)
         return m_glyphData;
     m_glyphData = nullptr;
@@ -126,7 +128,7 @@ const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, floa
 #endif
     m_buffer.clear();
     float vx, vy, vw, vh;
-    viewport(width, height, style, vx, vy, vw, vh);
+    viewport(width, height, style, aspect, vx, vy, vw, vh);
     // Analog: the OSD chip's own grid as the analog renderers draw it, cells
     // of 24 of the line's 720 samples by 18 field lines, column 0 nine
     // samples in (column 29 is cut at the right edge); NTSC's 13 rows start
@@ -212,6 +214,7 @@ const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, floa
         std::memcpy(m_glyphKey.osd, osd, sizeof(m_glyphKey.osd));
         m_glyphKey.width = width;
         m_glyphKey.height = height;
+        m_glyphKey.aspect = aspect;
         m_glyphKey.style = style;
         m_glyphKey.rows = rows;
         m_glyphKey.ntscLines = ntscLines;
@@ -222,9 +225,9 @@ const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, floa
 }
 
 void OsdRenderer::rasterize(const uint8_t *osd, uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride,
-                            int style, int rows, bool ntscLines) {
+                            int style, int rows, bool ntscLines, float aspect) {
     for (uint32_t y = 0; y < height; y++) std::memset(rgba + (size_t)y * stride, 0, (size_t)width * 4);
-    const fpv_draw_data *dd = drawData(osd, (float)width, (float)height, style, rows, ntscLines, true);
+    const fpv_draw_data *dd = drawData(osd, (float)width, (float)height, style, rows, ntscLines, aspect, true);
     if (!dd->list_count) return;
     const fpv_draw_list &l = dd->lists[0];
     // every run of font pixels is an axis-aligned quad (4 vertices) of one

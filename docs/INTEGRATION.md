@@ -189,7 +189,10 @@ in four steps (the first only for analog with the resolution effect):
    line (column 29 is cut at the right edge), 13 rows starting 4 frame
    lines above the picture's top, PAL's 16 rows filling its 576 frame
    lines. 16 rows on NTSC (288 lines in 240) are scaled to fit 0.95 of the
-   picture across and down, centred. Look it
+   picture across and down, centred. With `FPV_VIDEO_FEED_RESOLUTION` off
+   the picture fills the screen, but the grid keeps the proportions it has
+   with it on: centred, as wide as the screen's height times
+   `display_aspect` (or `picture_aspect`). Look it
    up at the line's (shifted) sample and the field's own frame line
    (`2 × line + field_parity`) between the four nearest font pixels, each
    step kept to about a sample or a line. Switch the luma to it (white at
@@ -206,7 +209,8 @@ in four steps (the first only for analog with the resolution effect):
    pixels stay crisp. For an analog field, move it
    down half a line when `field_parity` is 1 (bob).
 4. **The OSD on top**, digital or with the effects off, in the player's
-   `osd_style`.
+   `osd_style`. `fpv_osd_draw_data` already gives an analog camera's OSD
+   the aspect its signal is shown at (`display_aspect`), as in step 2.
 
 `fpv_video_gl3.h`'s GLSL is the reference for every step. HLSL needs only
 renames: `texelFetch` → `Load`, `fract` → `frac`, `mix` → `lerp`. Its hash

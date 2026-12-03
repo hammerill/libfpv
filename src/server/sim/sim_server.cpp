@@ -107,8 +107,8 @@ void SimServer::applyFirstRunConfig(const DronePreset &p) {
             DiffImport imp = buildDiffImport(text, presetNtsc(p));
             if (!imp.applied.empty()) {
                 script = imp.script;
-                FPV_LOGI("importing %s: %zu lines applied, %zu skipped", pathToUtf8(diffFile).c_str(),
-                         imp.applied.size(), imp.skipped.size());
+                FPV_LOGI("importing %s: %lu lines applied, %lu skipped", pathToUtf8(diffFile).c_str(),
+                         (unsigned long)imp.applied.size(), (unsigned long)imp.skipped.size());
             }
             std::error_code ec;
             fs::rename(diffFile, pathFromUtf8(pathToUtf8(diffFile) + ".imported"), ec);
@@ -481,15 +481,15 @@ void SimServer::repair() {
 }
 
 void SimServer::damageProps(int motor, float amount) {
-    m_runner.call([&] { m_flight.damageProps(motor, amount); });
+    m_runner.post([this, motor, amount] { m_flight.damageProps(motor, amount); });
 }
 
 void SimServer::setPilotPosition(Vec3 pos) {
-    m_runner.call([&] { m_flight.setPilotPosition(pos); });
+    m_runner.post([this, pos] { m_flight.setPilotPosition(pos); });
 }
 
 void SimServer::push(Vec3 velocity, bool replace) {
-    m_runner.call([&] { m_flight.push(velocity, replace); });
+    m_runner.post([this, velocity, replace] { m_flight.push(velocity, replace); });
 }
 
 void SimServer::setCargo(const Cargo &cargo) {

@@ -55,6 +55,14 @@ public:
     auto call(F &&fn) -> decltype(fn());
     // Like call() but gives up waiting after timeoutSec (the job still runs).
     bool callWithTimeout(std::function<void()> fn, double timeoutSec);
+    // Runs fn on the simulation thread without waiting for it (inline when
+    // the thread is not running or when called from the simulation thread).
+    // For the host's per-frame commands (push, prop damage, the pilot's
+    // position): jobs run in order, so a later call() finds it done, and the
+    // host never waits for a step while the simulation catches up. fn must
+    // own what it uses (capture by value).
+    template <typename F>
+    void post(F &&fn);
 
     // Manual mode: advances the simulation by `seconds` on the caller thread.
     void stepManual(float seconds);
@@ -95,6 +103,7 @@ private:
     std::mutex m_jobMutex;
     std::condition_variable m_jobCv;
     std::deque<std::function<void()>> m_jobs;
+    std::atomic<bool> m_jobsPending{false};  // m_jobs is not empty: run them between steps
 
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_autoPaused{false};
@@ -119,9 +128,24 @@ auto Runner::call(F &&fn) -> decltype(fn()) {
     {
         std::lock_guard<std::mutex> lock(m_jobMutex);
         m_jobs.push_back([task] { (*task)(); });
+        m_jobsPending.store(true, std::memory_order_release);
     }
     m_jobCv.notify_one();
     return fut.get();
+}
+
+template <typename F>
+void Runner::post(F &&fn) {
+    if (!m_thread.joinable() || std::this_thread::get_id() == m_simThreadId) {
+        fn();
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_jobMutex);
+        m_jobs.emplace_back(std::forward<F>(fn));
+        m_jobsPending.store(true, std::memory_order_release);
+    }
+    m_jobCv.notify_one();
 }
 
 }  // namespace fpv

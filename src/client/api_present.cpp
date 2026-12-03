@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <string>
 
 #include "audio/synth.h"
 #include "lib.h"
@@ -198,7 +199,7 @@ FPV_API fpv_result fpv_texture_get(uint64_t id, fpv_texture *out) {
         Overlay &o = overlay();
         return o.fontTexture(*out) ? FPV_OK : setError(FPV_ERROR_INTERNAL, "overlay font unavailable");
     }
-    return setError(FPV_ERROR_NOT_FOUND, "unknown texture id %llu", (unsigned long long)id);
+    return setError(FPV_ERROR_NOT_FOUND, "unknown texture id %s", std::to_string(id).c_str());
 }
 
 FPV_API float fpv_camera_get_fov(void) {
@@ -227,7 +228,8 @@ FPV_API const fpv_draw_data *fpv_osd_draw_data(const fpv_frame *frame, float wid
         return nullptr;
     }
     return osdRenderer().drawData(frame->osd, width, height, style,
-                                  style == FPV_OSD_STYLE_HD ? FPV_OSD_ROWS : osdVisibleRows(), osdNtscLines());
+                                  style == FPV_OSD_STYLE_HD ? FPV_OSD_ROWS : osdVisibleRows(), osdNtscLines(),
+                                  osdAspect());
 }
 
 FPV_API fpv_result fpv_osd_render_rgba(const fpv_frame *frame, uint8_t *rgba, uint32_t width, uint32_t height,
@@ -238,7 +240,7 @@ FPV_API fpv_result fpv_osd_render_rgba(const fpv_frame *frame, uint8_t *rgba, ui
     if (stride == 0) stride = width * 4;
     if (stride < width * 4) return setError(FPV_ERROR_INVALID_ARGUMENT, "stride smaller than width * 4");
     osdRenderer().rasterize(frame->osd, rgba, width, height, stride, style,
-                            style == FPV_OSD_STYLE_HD ? FPV_OSD_ROWS : osdVisibleRows(), osdNtscLines());
+                            style == FPV_OSD_STYLE_HD ? FPV_OSD_ROWS : osdVisibleRows(), osdNtscLines(), osdAspect());
     return FPV_OK;
 }
 

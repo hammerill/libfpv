@@ -150,6 +150,7 @@ float4 uiRect : register(c22);      // the picture in the UI's screen: x, y, wid
 float osdLines : register(c23);     // rows of the OSD chip's picture
 float4 upset : register(c24);       // chroma boost, tint I, Q, hue sweep (turns)
 float direct : register(c25);       // scene is the camera sensor's picture: no lens, edges clamped
+float osdAspect : register(c26);    // the aspect the signal (and the OSD in it) is shown at
 
 static const float PI = 3.14159265;
 // Dave Hoskins' hash without sine: the same on every GPU
@@ -192,13 +193,14 @@ float3 tap(float2 p) { return withUi(lensTap(p), p); }
 // own frame line (interlaced, as the chip writes it) between the four nearest font
 // pixels, each step kept to about a sample or a line, so every glyph row stays and the
 // edges crisp. x 0..1 across the line, line from the top. Over a picture of another
-// aspect (resolution off) the grid stays 4:3.
+// aspect (resolution off) the grid keeps the aspect the goggles show the signal at
+// (osdAspect: 4:3, or 3:2 for a 4:3 camera on a 720 x 480 DVR), as with it on.
 float4 osdTexel(float i, float ln) {
   return (i < 0.0 || i >= 360.0 || ln < 0.0 || ln >= osdLines) ? float4(0.0, 0.0, 0.0, 0.0)
                                  : tex2Dlod(osd, float4((i + 0.5) / 360.0, (ln + 0.5) / osdLines, 0.0, 0.0));
 }
 float4 osdChip(float x, float fieldLine) {
-  if (res < 0.5) x = (x - 0.5) * picAspect / (4.0 / 3.0) + 0.5;
+  if (res < 0.5) x = (x - 0.5) * picAspect / osdAspect + 0.5;
   if (osdIn < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
   // the grid's scale across and down, column 0 (samples) and row 0 (frame lines)
   float2 S = float2(1.0, 1.0); float left = 9.0, top = activeLines < 288.0 ? -4.0 : activeLines - osdLines;
@@ -668,9 +670,12 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     /* the picture on the screen: the camera's aspect with black bars, or all of it */
     float rx = 0, ry = 0, rw = (float)fb_w, rh = (float)fb_h;
     float pic_aspect = rw / rh;
+    /* the aspect the goggles (or a DVR) show the signal at, and the OSD chip's grid in it
+       at the same proportions whether the picture is or not (resolution off: the screen's) */
+    float shown = has_shown && vf->display_aspect > 0.1f ? vf->display_aspect
+                  : vf->picture_aspect > 0.1f ? vf->picture_aspect : 4.0f / 3.0f;
     if (res && vf->picture_aspect > 0.1f) {
         /* shown at the goggles' (or DVR's) aspect: the camera's picture stretched, not cropped */
-        float shown = has_shown && vf->display_aspect > 0.1f ? vf->display_aspect : vf->picture_aspect;
         pic_aspect = vf->picture_aspect;
         if (rw / rh > shown) rw = rh * shown, rx = ((float)fb_w - rw) * 0.5f;
         else rh = rw / shown, ry = ((float)fb_h - rh) * 0.5f;
@@ -726,9 +731,10 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     int ok = 1;
     if (fresh && !hold) {
         if (noise && mode == 1) fpv_video_d3d9__upload_lines(v, vf);
-        float c[26][4];
+        float c[27][4];
         memset(c, 0, sizeof c);
         c[4][0] = pic_aspect;
+        c[26][0] = shown;
         c[5][0] = (float)scene_w / (float)scene_h;
         c[6][0] = f->camera.distortion_k1, c[6][1] = f->camera.distortion_k2;
         c[7][0] = f->camera.distortion_zoom > 0 ? f->camera.distortion_zoom : 1.0f;
@@ -745,7 +751,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
                 fpv_video_d3d9__sampler(dev, 0, scene, 1);
                 fpv_video_d3d9__sampler(dev, 4, ui, 1);
                 c[0][0] = (float)sw, c[0][1] = (float)sh;
-                dev->SetPixelShaderConstantF(0, &c[0][0], 26);
+                dev->SetPixelShaderConstantF(0, &c[0][0], 27);
                 fpv_video_d3d9__quad(v, dev, v->ps[4]);
                 /* reading it: the lens and the UI are done */
                 c[25][0] = 1.0f;
@@ -783,7 +789,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
             if (has_upset && noise)
                 c[24][0] = vf->chroma_boost, c[24][1] = vf->chroma_tint[0], c[24][2] = vf->chroma_tint[1],
                 c[24][3] = vf->hue_sweep;
-            dev->SetPixelShaderConstantF(0, &c[0][0], 26);
+            dev->SetPixelShaderConstantF(0, &c[0][0], 27);
             fpv_video_d3d9__quad(v, dev, v->ps[mode]);
             v->cur = next;
             v->have = 1;
