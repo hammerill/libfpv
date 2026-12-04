@@ -126,6 +126,9 @@ public:
     virtual void setWind(const WindState &state) = 0;
     virtual void addBlast(Vec3 pos, float radius) = 0;
     virtual void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) = 0;
+    // Betaflight's boot logo on every spawn, as a real quad at power-up (off:
+    // the warm-up's simulated seconds use it up before the drone appears).
+    virtual void setBootLogoOnSpawn(bool on) = 0;
     virtual void setHostObstruction(const HostObstruction &o) = 0;
 
     // --- the collision world ------------------------------------------------------------

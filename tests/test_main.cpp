@@ -3046,6 +3046,42 @@ void testOsdRefresh() {
     s.destroy();
 }
 
+// Betaflight's boot logo on every spawn (opt-in, the overlay's Configurator
+// tab): on, a new drone shows the logo (glyphs 160..255) for 4 s, as a real
+// quad at power-up; off (the default), the warm-up's simulated seconds have
+// used it up before the drone appears.
+void testBootLogoOnSpawn() {
+    auto setBootLogo = [](bool on) {
+        fpv_global_terminate();
+        std::ofstream(std::filesystem::path(g_dataDir) / "settings.json")
+            << "{\"bootLogoOnSpawn\": " << (on ? "true" : "false") << "}";
+        init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    };
+    auto logo = [](const fpv_frame &f) {
+        int n = 0;
+        for (uint8_t c : f.osd) n += c >= 160;
+        return n;
+    };
+    for (bool on : {true, false}) {
+        setBootLogo(on);
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p);
+        s.run(0.5f);
+        const int first = logo(s.f);
+        s.run(4.5f);
+        const int later = logo(s.f);
+        std::printf("    boot logo %s: %d logo characters 0.5 s after the spawn, %d at 5 s\n", on ? "on" : "off", first,
+                    later);
+        if (on)
+            CHECK(first >= 50, "boot logo after the spawn (%d logo characters)", first);
+        else
+            CHECK(first < 50, "no boot logo by default (%d logo characters)", first);
+        CHECK(later < 50, "boot logo %s: gone after its 4 s (%d logo characters)", on ? "on" : "off", later);
+        s.destroy();
+    }
+}
+
 void testOsdAudioOverlay() {
     Session s;
     float p[3] = {0, 0, 0};
@@ -4550,6 +4586,7 @@ int main(int argc, char **argv) {
         {"gps_elements_after_reboot", testGpsElementsAfterReboot},
         {"osd_profiles", testOsdProfiles},
         {"osd_audio_overlay", testOsdAudioOverlay},
+        {"boot_logo_on_spawn", testBootLogoOnSpawn},
         {"osd_refresh", testOsdRefresh},
         {"sim_options", testSimOptions},
         {"pilot_config", testPilotConfig},

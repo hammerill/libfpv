@@ -93,6 +93,7 @@ void loadSettings() {
         s.windStrength = std::clamp(j.value("windStrength", s.windStrength), 0.0f, 2.0f);
         s.batteryDrain = j.value("batteryDrain", s.batteryDrain);
         s.damage = j.value("damage", s.damage);
+        s.bootLogoOnSpawn = j.value("bootLogoOnSpawn", s.bootLogoOnSpawn);
         s.rcLink = j.value("rcLink", s.rcLink);
         s.rcLinkMode = std::clamp(j.value("rcLinkMode", s.rcLinkMode), 0, FPV_RC_LINK_MODE_COUNT - 1);
         s.rcLinkMaxPowerMw = std::clamp(j.value("rcLinkMaxPowerMw", s.rcLinkMaxPowerMw), 10, 1000);
@@ -166,6 +167,7 @@ void saveSettings() {
               {"windStrength", s.windStrength},
               {"batteryDrain", s.batteryDrain},
               {"damage", s.damage},
+              {"bootLogoOnSpawn", s.bootLogoOnSpawn},
               {"rcLink", s.rcLink},
               {"rcLinkMode", s.rcLinkMode},
               {"rcLinkMaxPowerMw", s.rcLinkMaxPowerMw},
@@ -353,6 +355,7 @@ void applySimOptions() {
     rc.maxPowerMw = L.settings.rcLinkMaxPowerMw;
     rc.dynamicPower = L.settings.rcLinkDynamic;
     L.server->setSimOptions(L.settings.batteryDrain, L.settings.damage, rc);
+    L.server->setBootLogoOnSpawn(L.settings.bootLogoOnSpawn);
 }
 
 fpv_result resetCurrentPreset() {

@@ -66,6 +66,7 @@ enum Op : uint16_t {
     kSetWind,
     kAddBlast,
     kSetSimOptions,
+    kSetBootLogoOnSpawn,
     kSetHostObstruction,
     // the collision world
     kWorldSetMaterial,

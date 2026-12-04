@@ -276,6 +276,7 @@ public:
     void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) override {
         post(wire::kSetSimOptions, batteryDrain, damage, rcLink);
     }
+    void setBootLogoOnSpawn(bool on) override { post(wire::kSetBootLogoOnSpawn, on); }
     void setHostObstruction(const HostObstruction &o) override { post(wire::kSetHostObstruction, o); }
 
     // --- the collision world: libfpv-server keeps its own copy ------------------------------
