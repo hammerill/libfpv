@@ -38,6 +38,49 @@ if(EMSCRIPTEN)
   # Browser builds read radios and gamepads through the Gamepad API (docs/WEB.md)
   set(LIBFPV_WITH_SDL OFF)
 endif()
+# Static builds: libfpv and the core as one object the game links statically
+# (browsers, and the PS Vita: homebrew is one statically linked executable).
+# No libwebsockets: no Configurator server on the web (Betaflight's UARTs work
+# without one, src/server/core/serial_ws_web.c), one on plain sockets on the
+# PS Vita (LIBFPV_CONFIGURATOR_ON_DEMAND below).
+set(LIBFPV_STATIC_BUILD OFF)
+if(EMSCRIPTEN OR VITA)
+  set(LIBFPV_STATIC_BUILD ON)
+endif()
+# The Configurator's port opened from the overlay on the local network, on
+# plain sockets (src/server/core/serial_ws_lan.c) instead of libwebsockets on
+# loopback: builds that can accept connections but have no libwebsockets
+# (the PS Vita). Turn it on in a Linux or macOS build only to test it there.
+if(VITA)
+  set(_on_demand_default ON)
+else()
+  set(_on_demand_default OFF)
+endif()
+option(LIBFPV_CONFIGURATOR_ON_DEMAND "Configurator port opened from the overlay, on the local network" ${_on_demand_default})
+if(LIBFPV_CONFIGURATOR_ON_DEMAND AND (EMSCRIPTEN OR WIN32))
+  message(FATAL_ERROR "LIBFPV_CONFIGURATOR_ON_DEMAND needs BSD sockets and pthreads: not on the web or Windows")
+endif()
+# libwebsockets: the desktop's Configurator server
+set(LIBFPV_WITH_LWS OFF)
+set(LIBFPV_LWS_LIB "")
+if(NOT LIBFPV_STATIC_BUILD AND NOT LIBFPV_CONFIGURATOR_ON_DEMAND)
+  set(LIBFPV_WITH_LWS ON)
+  set(LIBFPV_LWS_LIB websockets)
+endif()
+if(VITA)
+  # PS Vita (docs/VITA.md): the controls through SceCtrl, no SDL; the tests
+  # run on the host
+  set(LIBFPV_WITH_SDL OFF)
+  set(LIBFPV_BUILD_TESTS OFF)
+endif()
+# The simulation's inner loop (gyro, Betaflight, physics) in Hz; empty keeps
+# the core's 8000. Slow CPUs run 4000, the rate of many real F4 boards.
+if(VITA)
+  set(_loop_hz_default 4000)
+else()
+  set(_loop_hz_default "")
+endif()
+set(LIBFPV_SIM_LOOP_HZ "${_loop_hz_default}" CACHE STRING "Simulation inner loop rate in Hz (empty: 8000)")
 if(LIBFPV_SPLIT_PROCESS)
   if(EMSCRIPTEN)
     message(FATAL_ERROR "LIBFPV_SPLIT_PROCESS: a web page cannot start libfpv-server; build without it")
@@ -81,6 +124,9 @@ endif()
 # Build options every part compiles with.
 add_library(fpv_options INTERFACE)
 target_compile_definitions(fpv_options INTERFACE LIBFPV_BUILD FMT_HEADER_ONLY=1)
+if(LIBFPV_CONFIGURATOR_ON_DEMAND)
+  target_compile_definitions(fpv_options INTERFACE LIBFPV_CONFIGURATOR_ON_DEMAND=1)
+endif()
 target_include_directories(fpv_options INTERFACE
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/shared)
 if(LIBFPV_KAMIKAZE)
@@ -99,7 +145,7 @@ function(libfpv_part target)
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
     POSITION_INDEPENDENT_CODE ON)
-  if(EMSCRIPTEN)
+  if(EMSCRIPTEN OR VITA)
     set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE OFF)
   endif()
   target_link_libraries(${target} PRIVATE fpv_options)
@@ -145,6 +191,7 @@ set(LIBFPV_CLIENT_SOURCES
   src/client/input/input.cpp
   src/client/input/sdl_backend.cpp
   src/client/input/web_backend.cpp
+  src/client/input/vita_backend.cpp
   src/client/osd/osd.cpp
   src/client/audio/synth.cpp
   src/client/util/platform.cpp
@@ -177,8 +224,8 @@ if(LIBFPV_SPLIT_PROCESS)
 else()
   set(LIBFPV_PART_OBJECTS $<TARGET_OBJECTS:fpv_shared> $<TARGET_OBJECTS:fpv_server>)
 endif()
-if(EMSCRIPTEN)
-  # linked statically into the game's WebAssembly module
+if(LIBFPV_STATIC_BUILD)
+  # linked statically into the game's WebAssembly module or executable
   add_library(fpv STATIC ${LIBFPV_CLIENT_SOURCES} ${LIBFPV_PART_OBJECTS})
 else()
   add_library(fpv SHARED ${LIBFPV_CLIENT_SOURCES} ${LIBFPV_PART_OBJECTS})
@@ -243,7 +290,7 @@ endif()
 
 # Betaflight registers its parameter groups in a linker section that nothing
 # references by name: link every object of the core.
-if(EMSCRIPTEN)
+if(EMSCRIPTEN OR VITA)
   # libfpv.a becomes one object holding libfpv and the whole core, so the
   # game links it like any static library: whatever it calls pulls in every
   # parameter group, with no --whole-archive in the game's build. Its hidden
@@ -258,14 +305,25 @@ if(EMSCRIPTEN)
     COMMAND ${CMAKE_COMMAND} -E touch ${_core_stamp}
     DEPENDS $<TARGET_FILE:simitl_core>)
   target_sources(fpv PRIVATE ${_core_stamp})
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
   set(_fpv_all ${CMAKE_CURRENT_BINARY_DIR}/libfpv-all.o)
+  if(EMSCRIPTEN)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(_fpv_link_r ${CMAKE_C_COMPILER} -r -Wl,--fatal-warnings)
+    set(_fpv_localize ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/wasm-localize-hidden.py ${_fpv_all}.tmp ${_fpv_all})
+  else()
+    # (ELF: binutils does it, weak symbols kept global as on the web; and
+    # Betaflight's parameter groups stay in their own sections, which the
+    # game's link gives start and stop symbols: betaflight patch 0024)
+    set(_fpv_link_r ${CMAKE_C_COMPILER} -r -nostdlib)
+    set(_fpv_localize ${CMAKE_COMMAND} -DREADELF=${CMAKE_READELF} -DOBJCOPY=${CMAKE_OBJCOPY}
+      -DOBJ_IN=${_fpv_all}.tmp -DOBJ_OUT=${_fpv_all} -P ${PROJECT_SOURCE_DIR}/cmake/LocalizeHiddenElf.cmake)
+  endif()
   add_custom_command(TARGET fpv POST_BUILD
-    # (warnings are fatal: a call through a mismatched signature, like an
-    # implicitly declared function, would trap at run time)
-    COMMAND ${CMAKE_C_COMPILER} -r -Wl,--fatal-warnings -Wl,--whole-archive $<TARGET_FILE:fpv>
+    # (warnings are fatal on the web: a call through a mismatched signature,
+    # like an implicitly declared function, would trap at run time)
+    COMMAND ${_fpv_link_r} -Wl,--whole-archive $<TARGET_FILE:fpv>
             $<TARGET_FILE:simitl_core> -Wl,--no-whole-archive -o ${_fpv_all}.tmp
-    COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/wasm-localize-hidden.py ${_fpv_all}.tmp ${_fpv_all}
+    COMMAND ${_fpv_localize}
     COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE:fpv> ${_fpv_all}.tmp
     COMMAND ${CMAKE_AR} qc $<TARGET_FILE:fpv> ${_fpv_all}
     COMMAND ${CMAKE_RANLIB} $<TARGET_FILE:fpv>
@@ -274,10 +332,19 @@ if(EMSCRIPTEN)
   # fastest kind; libfpv's JSON parsing catches them; fpv_options compiles
   # with them), the IndexedDB file system and libfpv's browser runtime
   # (docs/WEB.md).
-  target_link_options(fpv INTERFACE -fwasm-exceptions -lidbfs.js
-    "SHELL:--js-library ${PROJECT_SOURCE_DIR}/src/web/libfpv_web.js")
+  if(EMSCRIPTEN)
+    target_link_options(fpv INTERFACE -fwasm-exceptions -lidbfs.js
+      "SHELL:--js-library ${PROJECT_SOURCE_DIR}/src/web/libfpv_web.js")
+  else()
+    # what libfpv calls on the PS Vita, for a game that links it. pthread
+    # whole: libstdc++ only refers to it weakly (std::condition_variable,
+    # std::call_once), which pulls nothing from a static library, and the
+    # calls would go to address 0
+    target_link_libraries(fpv INTERFACE -Wl,--whole-archive pthread -Wl,--no-whole-archive
+      SceCtrl_stub SceKernelThreadMgr_stub SceNet_stub SceNetCtl_stub SceSysmodule_stub)
+  endif()
 elseif(NOT LIBFPV_SPLIT_PROCESS)
-  target_link_libraries(fpv PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,simitl_core>" websockets)
+  target_link_libraries(fpv PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,simitl_core>" ${LIBFPV_LWS_LIB})
 endif()
 
 # Betaflight's parameter groups need SimITL's linker script, wherever the
@@ -331,7 +398,7 @@ if(LIBFPV_SPLIT_PROCESS)
     set(_fpv_dir ${CMAKE_CURRENT_BINARY_DIR})
   endif()
   set_target_properties(libfpv-server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${_fpv_dir})
-  target_link_libraries(libfpv-server PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,simitl_core>" websockets)
+  target_link_libraries(libfpv-server PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,simitl_core>" ${LIBFPV_LWS_LIB})
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(libfpv-server PRIVATE -T${SIMITL_LINKER_SCRIPT})
     target_link_libraries(libfpv-server PRIVATE pthread dl m)
@@ -354,6 +421,10 @@ if(LIBFPV_WITH_OVERLAY)
   # 32-bit indices: the collision view draws far more than 65536 vertices
   # in one list, and fpv_draw_cmd indices are 32-bit anyway
   target_compile_definitions(fpv PRIVATE "ImDrawIdx=unsigned int")
+  if(VITA)
+    # no processes to open links with (ImGui's default forks one)
+    target_compile_definitions(fpv PRIVATE IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
+  endif()
 else()
   target_sources(fpv PRIVATE src/client/overlay/overlay_stub.cpp)
 endif()

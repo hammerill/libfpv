@@ -40,6 +40,27 @@ has the same name, two links never change:
   folders. Ship all four. Without the server the drone can't start, and
   without the folders the OSD is blank and only one quad is left. List them
   in the release page's folder tree and uninstall list too.
+- **Where executables are refused** (CurseForge rejects any `.exe`, and
+  some mod.io games filter them), ship a Windows split build without the
+  server: only `libfpv.dll` and your mod's files. Use the
+  `libfpv.dll` from libfpv's release
+  (`libfpv-<version>-win64-split.zip` or `-win32-split.zip`) rather than
+  your own build, and link against it (`libfpv.def` gives MSVC an import
+  library). Players then install the libfpv runtime once
+  (`libfpv-runtime-<version>-setup.exe`, same release page), which holds
+  the server, fonts and presets for every libfpv version. Make it the
+  first install step, with the link, and say the newest runtime is always
+  fine. Proton players install it into the game's prefix (the runtime's
+  README says how). Nexus Mods, Thunderstore, Steam Workshop and GitHub
+  accept the server: bundle it there as above, so players have nothing
+  else to install. Such a mod is always built from a libfpv release's tag
+  (see [The workflow](#the-workflow)). In the install guide, write "the
+  libfpv runtime X.Y.Z or newer" with the mod's version; on mod
+  repository pages it's the standard requirement line (see
+  [Requirements and links](#mod-repositories-nexus-mods-steam-workshop-thunderstore-modio)).
+  A mod that used to bundle the server also tells players to delete the
+  old `libfpv-server.exe`, `libfpv-fonts/` and `libfpv-presets/`, which
+  would win over the runtime.
 - **Ship libfpv's license** as `libfpv.LICENSE.txt` (see
   [Licensing](#licensing)).
 - **Don't bundle other people's tools** (ASI loaders, script hooks, mod
@@ -174,6 +195,33 @@ Notes:
   stored as a secret. A libfpv change can break a mod, so only do this when
   you trust libfpv's `main`, or pin libfpv to a tag with the checkout's
   `ref:` and bump it on purpose.
+- **A mod that relies on the libfpv runtime** (a split build that doesn't
+  bundle the server) **must build libfpv's latest release, never `main`.**
+  The runtime only has released versions, and libfpv only uses the one it
+  was built as. Look up the latest release's tag first and check it has the
+  runtime installer (releases from before the runtime don't):
+
+  ```yaml
+      - id: libfpv
+        run: |
+          tag=$(gh release view --repo hammerill/libfpv --json tagName,assets \
+            --jq 'select(any(.assets[]; .name | test("^libfpv-runtime-.*-setup\\.exe$"))) | .tagName')
+          [ -n "$tag" ] || { echo "the latest libfpv release has no runtime" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/checkout@v4
+        with:
+          repository: hammerill/libfpv
+          ref: ${{ steps.libfpv.outputs.tag }}
+          path: libfpv
+          submodules: true
+  ```
+
+  Have the package step refuse a libfpv checkout that isn't at the tag
+  `v<version>` (`git -C libfpv tag --points-at HEAD`), so a local release
+  can't ship a version without a runtime either. Run the workflow by hand
+  after each libfpv release. rdr2-fpv's `.gitea/workflows/release.yml` and
+  `tools/package.sh` do this (with `curl` and the GitHub API, on Gitea).
 
 ## Web releases
 
@@ -259,16 +307,21 @@ requirements, new builds), so there is still one set of instructions to
 maintain. Use the same names and wording on every repository, so libfpv
 mods read as one family.
 
-**Title.** `FPV Drone via libfpv`. When the repository needs the game's
-name in the title (a site that lists mods of all games together, or a
-moderator who asks for it), use `FPV Drone via libfpv for <game>` with the
-game's full name: `FPV Drone via libfpv for Red Dead Redemption 2`. Leave
-out "via libfpv" only when the user asks for it, for example when the game
-is new and this is its first FPV mod: `FPV Drone for GTA 6`. Where the name
-can only have letters, digits and underscores (Thunderstore), use
-`FPV_Drone_via_libfpv`; the site shows the underscores as spaces. Inside
+**Title.** `FPV Drone in <game> - libfpv`, with the game's short name:
+the abbreviation players use for it (`FPV Drone in RDR2 - libfpv`,
+`FPV Drone in GTA V - libfpv`), or the full name when the game has no
+common one. Leave out ` - libfpv` only when the user asks for it, for
+example when the game is new and this is its first FPV mod: `FPV Drone in
+GTA 6`. Where the name can only have letters, digits and underscores
+(Thunderstore), use `FPV_Drone_in_<game>_libfpv` (`FPV_Drone_in_RDR2_libfpv`);
+the site shows the underscores as spaces. Inside
 the game the mod is still `libfpv` (INTEGRATION.md, "Label the mod
 `libfpv` inside the game") and F8 > About still says `libfpv for <game>`.
+
+**Tagline** (where a repository has a field for one, shorter than the
+summary): `Real Betaflight firmware flying across <game>.`, with the game's
+full name, for example `Real Betaflight firmware flying across Red Dead
+Redemption 2.`
 
 **Summary** (the one-line description lists show; keep it under 250
 characters, the limit of Thunderstore and mod.io). Start with libfpv.com's
@@ -321,7 +374,15 @@ repository becomes the build players get.
 
 **Requirements and links.** Put each prerequisite (an ASI loader, a script
 hook, a recompilation) in the repository's requirements field, with a
-link, so its tools warn players who miss one. Put the mod's libfpv.com
+link, so its tools warn players who miss one. A mod that relies on the
+libfpv runtime (a Windows split build without the server) lists it there,
+and where the repository has no such field, at the top of the description,
+in this wording:
+
+> Requires [libfpv runtime](https://github.com/hammerill/libfpv/releases/latest) by Hammerill (not included)
+
+The link goes to the latest release, not the mod's version: the newest
+runtime holds every released version. Put the mod's libfpv.com
 page in the links or homepage field. Bug reports go wherever that page
 says, with the log and F8 > About > "Copy build info" attached.
 
@@ -369,13 +430,13 @@ forms, so filling them in is copy and paste:
    user hasn't given any footage, do everything else and ask for it at the
    end; don't make or generate any.
 4. **Reply with:**
-   - a table of the short fields, one row per field (title, title with
-     the game's name, Thunderstore name, version, file name, file
+   - a table of the short fields, one row per field (title,
+     Thunderstore name, version, file name, file
      description, category, tags, requirements, links, author, AI level),
      with a column per repository where they differ;
    - every field that is a sentence or longer, or may need more than one
      line, outside the table, each in its own code block under its field's
-     name: the summary (with its length), the short credits, the AI
+     name: the tagline, the summary (with its length), the short credits, the AI
      answer above, and
      anything else of that kind. Text in a table cell wraps across cells
      and can't be copied cleanly from a terminal (Claude Code's CLI, for
@@ -419,6 +480,11 @@ that the option is there. The GPL parts still ship, so:
   "This build" section does;
 - ship `LICENSE-MIT` (as `libfpv.LICENSE-MIT.txt`) for the library, since
   the MIT terms ask for the notice to go with it.
+
+A mod that relies on the libfpv runtime ships none of the GPL parts
+itself: the runtime brings them, with their license and a source tarball
+on libfpv's release. Still ship `libfpv.LICENSE-MIT.txt` with the
+library.
 
 ## Before you send the link
 
