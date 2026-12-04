@@ -48,6 +48,8 @@ void InputManager::setBackend(std::unique_ptr<DeviceBackend> b) {
 bool InputManager::startDevices(std::string &error) {
 #if defined(__EMSCRIPTEN__)
     auto backend = createWebBackend();
+#elif defined(__vita__)
+    auto backend = createVitaBackend();
 #else
     auto backend = createSdlBackend();
 #endif

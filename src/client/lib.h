@@ -40,6 +40,7 @@ struct Settings {
     int overlayToggleKey = FPV_KEY_F8;
     float audioVolume = 0.1f;  // the motors, with the beeper switch's beeps (DShot beacon)
     float beepVolume = 0.1f;   // Betaflight's other beeps
+    float windNoiseVolume = 0.1f;  // the air over the onboard camera's mic
     HearFrom hearFrom = HearFrom::Auto;
     int osdStyle = FPV_OSD_STYLE_ANALOG;
     // camera overrides (< 0 = use the preset's value)
@@ -268,6 +269,9 @@ const DronePreset &currentPreset();
 int osdVisibleRows();
 // The current quad has an analog NTSC camera: 240 lines a field.
 bool osdNtscLines();
+// The analog OSD's box, width / height: the aspect the goggles show an analog
+// camera's signal at (its display aspect), 4:3 on digital links.
+float osdAspect();
 fpv_result selectPreset(const std::string &nameOrFile, bool applyToFlight);
 // Erases the current quad's Betaflight EEPROM and restores its shipped preset
 // files, so it flies on libfpv's own configuration again. Disarm first.

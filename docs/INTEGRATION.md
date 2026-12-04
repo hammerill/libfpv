@@ -3,7 +3,8 @@
 The full hook sequence is shown in `examples/standalone/main.cpp` (the
 comment at the top lists every call in order). This file holds the details
 that need more than a comment. For a game compiled to run in a web browser,
-read [WEB.md](WEB.md) as well. To release the mod or get it onto mod
+read [WEB.md](WEB.md) as well; for a PS Vita homebrew game, [PS Vita
+homebrew games](#ps-vita-homebrew-games) below and [VITA.md](VITA.md). To release the mod or get it onto mod
 repositories ("prepare for publishing on mod repos"), follow
 [PUBLISHING.md](PUBLISHING.md).
 
@@ -134,9 +135,19 @@ Render the scene with `fov_y_degrees` as the vertical FOV at the screen's
 aspect, as usual. When the picture is 4:3, its middle is used. With the
 resolution effect on, the lens works on the camera's own aspect
 (`aspect_hint`), so the FOV is exact. A host with another renderer ports it
-in three steps:
+in four steps (the first only for analog with the resolution effect):
 
-1. **The signal.** Draw a full-screen pass into a texture of `raster_width`
+1. **The camera's sensor** (analog with the resolution effect). First draw
+   the scene through the lens (the formula above, with the picture's
+   aspect) into a texture of the camera's own pixels: `raster_width` × 4/3
+   by the frame's lines (960 × 480 NTSC, 960 × 576 PAL), linear filtering.
+   Each of its pixels is the average of 4 × 4 lens samples spread over its
+   area, the light the sensor's pixel gathers, so an edge crossing it gives
+   a value in between. The scene is at the screen's resolution, several of
+   its pixels to one of the sensor's, and one sample a pixel would snap
+   edges to whole lines (hard stair steps that crawl). Redraw it with the
+   signal.
+2. **The signal.** Draw a full-screen pass into a texture of `raster_width`
    × an analog field's lines (240 NTSC, 288 PAL) with the resolution effect
    on, or into a texture of the picture's size with it off. Redraw it only
    when `field` changes: the feed runs at 59.94 or 50 fields a second (the
@@ -149,8 +160,11 @@ in three steps:
      shift the sample by its horizontal shift. A sample shifted past the
      line's end shows a short black porch (0.035 of the line), then the
      line's start.
-   - Sample the scene through the lens. The lens is the formula above, with
-     the picture's aspect.
+   - Sample the camera's picture: with the resolution effect on analog, the
+     sensor texture as it is (edges clamped, no lens again), at the field's
+     two frame lines, `2 × line + field_parity` and the next, read between
+     them so the filter takes half of each (the camera's field integration);
+     otherwise the scene through the lens.
    - With the resolution effect, low-pass the luma across the line to
      `luma_cycles` (about -6 dB there) and the colour (YIQ) to
      `chroma_cycles`, then sharpen the luma a little (`sharpening`: faint
@@ -175,26 +189,28 @@ in three steps:
    line (column 29 is cut at the right edge), 13 rows starting 4 frame
    lines above the picture's top, PAL's 16 rows filling its 576 frame
    lines. 16 rows on NTSC (288 lines in 240) are scaled to fit 0.95 of the
-   picture across and down, centred. Look it
+   picture across and down, centred. With `FPV_VIDEO_FEED_RESOLUTION` off
+   the picture fills the screen, but the grid keeps the proportions it has
+   with it on: centred, as wide as the screen's height times
+   `display_aspect` (or `picture_aspect`). Look it
    up at the line's (shifted) sample and the field's own frame line
    (`2 × line + field_parity`) between the four nearest font pixels, each
    step kept to about a sample or a line. Switch the luma to it (white at
    110 %) after the camera's filters, the colour off under it, and add its
    cross-colour: its luma demodulated against the
    subcarrier near a glyph (strokes a pixel wide turn a solid hue that
-   flips every field). Write alpha 1 where the OSD covers a sample (0
-   elsewhere) for the goggles' scaler.
-2. **The goggles.** Draw that texture with bilinear filtering into the
+   flips every field).
+3. **The goggles.** Draw that texture with bilinear filtering into the
    picture's rectangle: `display_aspect` (or `picture_aspect` when it is 0)
    fitted to the screen, black around it. The camera's picture keeps
    `picture_aspect` for the lens and stretches to fill that rectangle
-   (a 720 × 480 DVR shows a 4:3 NTSC camera at 3:2). The picture is plain
-   bilinear (soft); where the signal's alpha marks an analog OSD sample,
-   each step between two samples is kept to about a screen pixel ("sharp
-   bilinear") so the OSD's pixels stay crisp. For an analog field, move it
+   (a 720 × 480 DVR shows a 4:3 NTSC camera at 3:2), each step between two
+   samples kept to about a screen pixel ("sharp bilinear") so the OSD's
+   pixels stay crisp. For an analog field, move it
    down half a line when `field_parity` is 1 (bob).
-3. **The OSD on top**, digital or with the effects off, in the player's
-   `osd_style`.
+4. **The OSD on top**, digital or with the effects off, in the player's
+   `osd_style`. `fpv_osd_draw_data` already gives an analog camera's OSD
+   the aspect its signal is shown at (`display_aspect`), as in step 2.
 
 `fpv_video_gl3.h`'s GLSL is the reference for every step. HLSL needs only
 renames: `texelFetch` → `Load`, `fract` → `frac`, `mix` → `lerp`. Its hash
@@ -784,11 +800,25 @@ is fixed when the game is compiled. Instead:
   for `fpv_kamikaze_poll_detonation` and compare it with the game's build
   option, as gtaiv-fpv's and gtasa-fpv's `deploy.sh` do.
 
-`-DLIBFPV_KAMIKAZE_PROMOTE=ON` keeps the plain build (no warhead, no
-kamikaze API) but still shows the overlay's Kamikaze tab, filled with a
-note about the Kamikaze version on Patreon, an "Open Patreon" button and a
-QR code to the page. Both fill the same tab, so CMake refuses to configure
-with both options on.
+### Split builds and the libfpv runtime
+
+From 1.2.1 the libfpv runtime (Split builds) also holds the kamikaze
+server, as `libfpv-server-k.exe` next to the plain one.
+
+```
+%LOCALAPPDATA%\Programs\libfpv\1.2.1\
+    libfpv-server.exe       the plain server
+    libfpv-server-k.exe     the kamikaze server
+    libfpv-fonts\  libfpv-presets\
+```
+
+A kamikaze `libfpv.dll` looks for `LIBFPV_SERVER`, then
+`libfpv-server.exe` next to itself, then `libfpv-server-k.exe` in its
+version's runtime folder. It uses the runtime's fonts and presets, which
+are the same for both. So a kamikaze mod that relies on the runtime ships
+only its DLLs, like a plain one, and the game needs no code for it. A plain
+`libfpv-server.exe` left next to a kamikaze `libfpv.dll` still wins and is
+refused (the protocol id differs), so delete it.
 
 The kamikaze build in short:
 
@@ -1264,12 +1294,59 @@ If your layout needs them elsewhere, the environment variables
 `LIBFPV_SERVER` (the program's path), `LIBFPV_FONT_DIR` and
 `LIBFPV_SHIPPED_PRESET_DIR` point libfpv to them.
 
+**On Windows, the server can come from the libfpv runtime instead.** Some
+mod platforms refuse uploads that hold an `.exe` (CurseForge, and some
+mod.io games). For those, ship only `libfpv.dll` and ask players to
+install the libfpv runtime (`libfpv-runtime-<version>-setup.exe` on
+libfpv's GitHub releases). It installs every released version's
+`libfpv-server.exe`, `libfpv-fonts\` and `libfpv-presets\` under
+`%LOCALAPPDATA%\Programs\libfpv\<version>\`, without administrator rights.
+libfpv looks for each of the three in this order:
+
+1. its environment variable, above;
+2. next to the library;
+3. the runtime's folder for the libfpv version the mod was built with.
+
+So a mod that bundles the server behaves exactly as before, and the
+runtime is only used when nothing is bundled. Its version must be the
+mod's libfpv version exactly: the newest runtime installer holds all of
+them. 32-bit games use the same 64-bit server. On Linux and macOS there is
+no runtime: ship the server next to the library.
+
+**A mod that relies on the runtime is built from a libfpv release.** The
+runtime only holds released versions, and libfpv looks only in the folder
+for its own exact version. So build the shipped `libfpv.dll` (or take it
+from the release) from the tag `vX.Y.Z` of a release that has the runtime
+installer, never from `main` or another commit. Once `main` has moved on to
+the next version, a mod built from it asks for a runtime nobody can install
+yet. In practice:
+
+- **CI builds the latest release's tag.** PUBLISHING.md, "The workflow",
+  has the step.
+- **The packaging refuses anything else.** Check that the libfpv checkout
+  is at the tag `v` + `LIBFPV_VERSION_STRING`.
+- **The install guide names that version:** "the libfpv runtime X.Y.Z or
+  newer".
+- **Delete what an earlier build bundled.** A mod that used to bundle the
+  server and moves to the runtime must have players (and its own deploy
+  script) delete the old `libfpv-server.exe`, `libfpv-fonts/` and
+  `libfpv-presets/` from the library's folder. Next to the library wins,
+  so stale copies from an older libfpv would be used instead of the
+  runtime's.
+
+rdr2-fpv moved to the runtime this way with libfpv 1.2.0, the first release
+with one (its `.gitea/workflows/release.yml`, `tools/package.sh`,
+`deploy.sh` and `docs/INSTALL.md`).
+
 What changes for the game:
 
 - **`fpv_global_init` can fail to start the simulation.** With
   `libfpv-server` missing, or from another libfpv build, it returns
   `FPV_ERROR_IO`, and `fpv_last_error()` says why. Show that to the player:
-  it means a file is missing from the install. A missing `libfpv-fonts/`
+  it means a file is missing from the install. On Windows, when the server
+  is neither bundled nor installed, the text is "this mod needs the libfpv
+  runtime X.Y.Z: install it from https://github.com/hammerill/libfpv/releases
+  (...)", meant for the player as it is. A missing `libfpv-fonts/`
   leaves the OSD blank, and a missing `libfpv-presets/` leaves only the
   built-in 5" quad. Both are logged as errors.
 - **One more process.** `libfpv-server` runs as long as the game does, and
@@ -1308,6 +1385,83 @@ the game's walls and move with its platforms.
   x-ray won't line up exactly.
 - `LIBFPV_COLLISION_VIEW=solid` (or `xray`) in the environment starts the
   game with it on.
+
+## PS Vita homebrew games
+
+A game whose source builds for the PS Vita with VitaSDK (a homebrew port,
+usually SDL2 with vitaGL) can link libfpv and fly the drone on the
+console. The calls are the desktop ones, in the same order; what changes
+is the build, the console's limits and its input. [VITA.md](VITA.md)
+explains what libfpv does differently there and why.
+
+1. **Build libfpv for the console.** VitaSDK's toolchain file makes the
+   static build: `cmake -S . -B build/vita
+   -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake`, then
+   `cmake --build build/vita`. The result is `build/vita/libfpv.a`, one
+   object with Betaflight inside and only libfpv's API global. The inner
+   loop runs at 4 kHz there; leave `LIBFPV_SIM_LOOP_HZ` alone.
+2. **Link it into the executable.** Put `libfpv.a` before the libraries it
+   calls, link with the C++ driver, and add `-lSceCtrl_stub
+   -lSceKernelThreadMgr_stub -lSceNet_stub -lSceNetCtl_stub
+   -lSceSysmodule_stub` (CMake's `libfpv::fpv` adds them) and pthread as a
+   whole archive, once
+   (`-Wl,--whole-archive -lpthread -Wl,--no-whole-archive`). A plain
+   `-lpthread` builds, then crashes on the simulation thread's first wait.
+   `arm-vita-eabi-nm game.elf | grep " w "` must list only toolchain hooks
+   ([VITA.md](VITA.md#building)). Compile the game's own libfpv code with
+   the same `LIBFPV_*` defines as the library.
+3. **Give the CPU to the drone.** Set the clocks to their highest at
+   start (`scePowerSetArmClockFrequency(444)`, bus and GPU 222, GPU
+   crossbar 166). libfpv's simulation thread pins itself to application
+   core 1 at high priority, so keep the game's own heavy threads off that
+   core. Run the game at 30 fps unless it has CPU to spare, mix audio at
+   32 kHz or less (`fpv_audio_read` runs in the game's audio callback),
+   and give the C heap room for libfpv (`_newlib_heap_size_user`;
+   sm64ex-fpv uses 192 MB with a level's collision mesh).
+4. **Init as on a desktop.** `cfg.data_dir = fpv_shared_data_dir()` gives
+   `ux0:data/libfpv`, the threaded timing is the right one, and the
+   video feed is off whatever the flags say. The Configurator's port is
+   closed until the player opens it on the local network from the
+   overlay's Configurator tab ([VITA.md](VITA.md#betaflight-configurator));
+   `FPV_INIT_NO_CONFIGURATOR` takes the button away. A
+   first-run Betaflight `diff all` can ship inside the VPK (`app0:`) and
+   go through `fpv_import_betaflight_diff` as on a desktop.
+5. **Collision.** Load the level's collision as a static mesh
+   (`fpv_static_surfaces_load`) when you have it. It is the cheapest world
+   for the console's core: a raycast callback calls into the game from
+   the simulation thread. Check the cost by flying low, along walls and
+   under things, not only in the open (step 9).
+6. **Input.** The console's sticks and buttons are a gamepad named "PS
+   Vita" in the overlay; the player sets up the sticks and switches there
+   as for any gamepad, and the game keeps reading the controller too.
+   There is no F8: give the overlay a gesture or a button
+   (`fpv_overlay_set_open`; sm64ex-fpv uses a second finger on the front
+   screen). Pass the front touch screen as the mouse: position first, then
+   button 0 (`fpv_overlay_mouse_move`, `fpv_overlay_mouse_button`).
+   libfpv handles touch scrolling and title-bar moves itself.
+7. **Text.** While `fpv_overlay_wants_text()` is non-zero, a tap shows
+   the system keyboard (SDL2's `SDL_StartTextInput` opens the IME). Pass
+   what it returns with `fpv_overlay_text`, then `FPV_KEY_ENTER` for a CLI
+   line. Don't reopen it for a moment after it closes: the field still
+   has the focus.
+8. **Rendering.** Render the scene into a framebuffer object and run the
+   lens on its texture, not on a copy of the back buffer
+   (`glCopyTexSubImage2D` is a read-back under vitaGL). Use only the lens
+   in the shader: no video feed, so no noise. Leave `fpv_video_gl2.h` out
+   of the build. Draw `fpv_osd_draw_data` and `fpv_overlay_render` as on
+   a desktop. vitaGL compiles GLSL at run time with `libshacccg.suprx`,
+   which the player extracts from the system once; check for it at start
+   and say so if it is missing.
+9. **Check real time on the console.** Log how far `fpv_frame.sim_time`
+   advances per 10 s of wall time while flying. Under ~98 % the
+   simulation does not fit its core, and the drone flies in slow motion
+   (it feels like a headwind near the ground). Measure before you tune
+   anything else.
+10. **Settings from a desktop.** Betaflight EEPROMs don't carry over (the
+   Vita's enums are one byte), so the Vita keeps its own
+   (`<quad>.vita.eeprom`). The pilot's `settings.json`, radio mappings and
+   presets copy as they are, and a quad's tune comes over as
+   `eeprom/<quad>.diff.txt` ([VITA.md](VITA.md#moving-a-configuration-from-a-desktop)).
 
 ## Lessons from real integrations
 
@@ -1462,9 +1616,23 @@ move (see "Moving surfaces").
   only a ped's torso and head, and a drone 0.45 m up flew between a ped's
   legs. That's acceptable for flying, but don't expect hits on arms or
   legs.
-- **Give rough ground its friction.** `fpv_material.friction` is 0.3 by
-  default, a smooth floor (wood, laminate, tiles). Concrete, asphalt,
-  gravel and grass are about 0.6: set it on their materials.
+- **Give each surface its friction.** `fpv_material.friction` is 0.55 by
+  default: a quad's frame on concrete or asphalt. Where the game knows its
+  surfaces, map them onto materials with these values (a plastic or
+  carbon frame, dry; about a third less when wet):
+
+  | Surface | Friction |
+  |---|---|
+  | Ice | 0.05 |
+  | Snow | 0.15 |
+  | Glass, polished stone, glossy tiles | 0.25 |
+  | Indoor floors: laminate, varnished wood, vinyl | 0.3 |
+  | Metal, plastic | 0.35 |
+  | Grass | 0.45 |
+  | Rough wood, car paint | 0.5 |
+  | Concrete, asphalt, pavement (the default) | 0.55 |
+  | Carpet, dirt, sand, gravel | 0.6 |
+  | Rubber, rough stone, rock | 0.7 |
 
 ### Moving surfaces: cars, lifts, platforms
 
@@ -1483,8 +1651,8 @@ ship's deck) and ride along, as on the real thing.
   about 1 m (or 30°) off its path is a teleport: the object is put there
   with no velocity, and nothing riding on it is thrown.
 - **Give vehicles their friction.** A car's paint under a quad's frame is
-  about 0.5. On the default 0.3 a quad slides about on a car that only
-  speeds up a little.
+  about 0.5. On a smooth one (0.3 or less) a quad slides about on a car
+  that only speeds up a little.
 - **Expect the airspeed to win.** The quad feels the air it moves through:
   a 5" stays on a roof at 50 km/h and blows off at 130, a 30 g whoop goes
   at 40 km/h.
@@ -1635,6 +1803,9 @@ hit. What worked in GTA IV:
   Move Niko here; Super Mario 64: Mario under the recalled drone), put it
   on **Y**, so the same key does it in every libfpv game. Like the game's
   other own keys, it can follow the label (the key marked Y on any layout).
+  Where there is no character to move (a replay, a frozen world), Y moves
+  the simulated pilot instead ([Flights in a replay or a frozen
+  world](#spawning-flights-and-the-world-around-the-drone)).
 - Back to the pilot with the drone left in the world is **F**, and F7 goes
   back to that drone ([The F key](#the-f-key-back-to-the-pilot-the-drone-left-flying)).
 - **Return control only after the key is released.** F is also SA's "get
@@ -1657,6 +1828,20 @@ hit. What worked in GTA IV:
   lock. Watch for side effects, too. SA's replay stops on any frame in
   which player controls are disabled, so leave them alone during a
   replay.
+- **Keep the radio out of the game's own joystick input.** libfpv reads
+  the radio itself, but a radio in USB joystick mode is also a joystick to
+  the OS, and to whatever input layer the game uses. Check each one the
+  game has, not only SDL or XInput. Look closely at less common frameworks
+  (SFML, GLFW, Allegro, raw DirectInput or evdev), which often merge every
+  joystick into one state and have no "is this a gamepad" query. In Marble
+  Marcher (SFML) the radio's sticks moved the marble and the camera, even
+  with no drone out, and its switches hit the game's restart and pause
+  buttons. Drop every event from a radio by device id. Tell radios from
+  gamepads the way libfpv does (`nameLooksLikeRadio`, and 4 or more sticks
+  on a device that isn't a gamepad; with no gamepad query, "no D-pad hat"
+  stands in). Also match the name in `fpv_input_get_status().device_name`
+  while its `source` is the radio. Check it again on every event, because
+  the player may map the radio after the device was first seen.
 - The radio mapping (`radio_mappings.json`) is per data folder. A player
   who already set up the radio for another libfpv game can copy that file
   into the new game's data folder.
@@ -1671,7 +1856,47 @@ hit. What worked in GTA IV:
   (0, 0, 0) for a moment. This should be fixed in libfpv.
 - **Spawn on the ground in front of the character**, facing the
   character's heading (the frame's bottom rests at `position`). Then
-  freeze the character and switch to the script camera.
+  freeze the character and switch to the script camera. gtasa-fpv,
+  reVC-mac-fpv and rdr2-fpv do it right, and sm64ex-fpv now does it the
+  same way:
+  - **2 m ahead** along the heading on foot, 3.5 to 4 m from a vehicle or
+    a mount (from its own position and heading).
+  - **One ray straight down from about 2 m above the feet, reaching 4 m
+    below them.** In the GTAs and RDR2 that is 1 m above the ped's root,
+    which sits about 1 m above its feet. Leave the character itself out of
+    the hits. Put `position` at the hit point.
+  - **Take whatever the ray hits, at any height in that range.** Don't
+    reject ground because it is far from the character's height, and don't
+    ask the game for a "floor" that leaves out steep surfaces. On a slope,
+    a step or a hillside the ground 2 m ahead can be a metre or two above or
+    below the feet. sm64ex-fpv used to accept only ground within 0.6 m of
+    Mario's height, 0.7 m ahead, and anywhere else dropped the drone from
+    over his head, which went wrong on steep ground.
+  - **Upright, yaw only**, even on a slope: `rotation` from the heading
+    alone. libfpv pushes the frame out of the ground and lets it rest or
+    slide on the slope as friction allows. None of them tilts it to the
+    slope's normal.
+  - **A miss starts it at the feet's height** in front (a drop, the void):
+    it falls from there.
+  - Use **the same function for the launch and every respawn** that puts
+    the drone in front of the character (R after the pilot view), so they
+    agree.
+  - Where the game's ray can start inside or under something, cap it.
+    sm64ex-fpv also shortens the 2 m when a wall is in the way (so the
+    drone never starts behind it, out of sight), and starts the ray down
+    just under any ceiling above the spot (so it never lands on a bridge
+    or platform the character stands under). Worth copying wherever the
+    character can stand close to a wall or under something low.
+- **Spawning in water is allowed.** A drone flies under water (slowly, see
+  [Water and other liquids](#damage)) and survives it when the player has
+  turned damage off, so don't refuse a launch because the character swims.
+  Put the drone on the bottom under the spot in front (however deep; where
+  the character is if there is no bottom), and leave the character to the
+  game's own swimming: no piloting pose, and if it floats, sinks or
+  drowns, that is the game's. End the flight when drowning hurts it badly or
+  kills it, as for any other harm. The stand-in works from the water as
+  well. Only the moments the character is in no state to set a drone down
+  still refuse the launch (in the air, hanging, climbing, riding).
 - **Streaming follows the player, not the camera.** In an open world the
   terrain, buildings, LODs, peds and cars around a drone far from the
   character stop loading. GTA IV has no single function to redirect
@@ -1711,6 +1936,15 @@ hit. What worked in GTA IV:
   when that scene does. Check the game's own state (its time scale, its
   user pause), not a particular mod. The game's clock stops or jumps
   there, so time anything during such a flight with real time.
+  The pilot of such a flight is simulated only: put its position on the
+  ground under the game's camera at launch (the game draws nobody there).
+  It still matters, because the video link, the radio link, the LOS view,
+  the ear and the home point all start from it. So **Y still works**:
+  with no character to move, it moves that simulated pilot to the ground
+  under the drone (`fpv_drone_set_pilot_position`, and the home point if
+  you set it to the pilot), and respawns the drone there at the pilot's
+  feet, facing the drone's heading (`fpv_drone_reset`). The flight goes
+  on, and later respawns (R) use that new spot.
 - Auto-pause (default 0.5 s) covers pause menus and loading screens. Loading
   a save while flying is not handled yet.
 
@@ -1987,10 +2221,17 @@ output device. Stop and join it before deleting the drone.
     world around it are heard far off, correctly). That is the price of the
     stand-in, not a reason to drop this: players who want a living world
     around the pilot turn the stand-in off (F8 > Fly > Pilot).
-- There are two volumes: the motors (`fpv_audio_set_volume`, with the
-  beeper switch's beeps, which come from the motors on a real quad) and
-  Betaflight's other beeps (`fpv_audio_set_beep_volume`). Players set both
-  in the overlay; a game only calls them to follow its own volume sliders.
+- There are three volumes: the motors (`fpv_audio_set_volume`, with the
+  beeper switch's beeps, which come from the motors on a real quad),
+  Betaflight's other beeps (`fpv_audio_set_beep_volume`) and the wind
+  noise (`fpv_audio_set_wind_noise_volume`: the air over the onboard
+  camera's microphone, heard onboard only). Players set them in the
+  overlay; a game only calls them to follow its own volume sliders.
+- The wind noise follows the drone's airspeed through the wind libfpv
+  simulates, so a game that passes its weather to `fpv_wind_set` (and its
+  helicopters to `fpv_wind_set_sources`) gets it right for free: a drone
+  hovering in a storm or under a helicopter hears the air, one flying with
+  the wind hears less. Nothing else to call.
 
 ### Sound effects for the game's reactions
 
@@ -2120,3 +2361,13 @@ scrapes don't play a sound on every contact frame).
 | Effects | Ragdoll and `APPLY_DAMAGE_TO_PED` with Arthur as the attacker; forces on wagons and props. The bump is an invisible light prop dropped onto the surface at the impact point, so the game's physics plays that surface's collision sound. |
 | Drawing | D3D11On12 on the game's DX12 queue, or a D3D11 device sharing textures and a fence with Vulkan. The drone is `_DRAW_MARKER` boxes and cylinders (no model streaming). |
 | Streaming | Arthur himself at the drone (invisible, frozen, without collision), a clone at home in the pose or in the saddle. On a mission only the focus moves (`SET_FOCUS_POS_AND_VEL`). |
+
+### Case study: Super Mario 64 on the PS Vita (sm64ex-fpv)
+
+| Hook | How sm64ex-fpv's `vita` build does it |
+|---|---|
+| Build | The game's Makefile (`TARGET_VITA=1 FPV_DRONE=1`) links `libfpv.a` from `build/vita` with whole-archive pthread, and packs a VPK with the first-run Betaflight diff as `app0:bf_config.txt`. |
+| CPU | Clocks at 444/222/222/166 MHz, the game at 30 fps (its interpolation off), audio at 32 kHz, a 192 MB C heap. The simulation thread has core 1. |
+| Collision | The level's collision triangles as one static mesh, reloaded on each area change. Flying low cost 2 ms per simulated ms until libfpv gathered triangles once per step (D44); the game's 30 fps never dropped, the simulation did. |
+| Input | The console's controls as libfpv's "PS Vita" gamepad. The game's own controls stay on SDL's gamepad. Two fingers open the overlay; one finger is its mouse. The IME opens on a tap in a text field. |
+| Drawing | vitaGL. The scene goes to a framebuffer object, the lens reads its texture, and the OSD and overlay draw over it. The first version copied the back buffer and stuttered in the FPV view only. |

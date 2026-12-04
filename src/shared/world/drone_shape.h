@@ -31,6 +31,9 @@ constexpr float kPropNutHeight = 0.006f;  // motor top above the prop disc
 // transmitter: the antenna bends, the connector cracks. 1/kVtxHitScale of
 // its health per m/s above it.
 constexpr float kVtxHitSpeed = 5.0f, kVtxHitScale = 40.0f;
+// A drone spawned or reset at a point is placed with its lowest sphere this
+// far above it (the point is the frame's bottom, on the host's ground).
+constexpr float kSpawnClearance = 0.002f;
 
 // The preset's own spheres (body, motors or ducts, prop tips, canopy) into
 // `out`, which is cleared first. The flight model adds what the drone

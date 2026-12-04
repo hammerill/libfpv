@@ -12,8 +12,15 @@ std::string protocolId() {
 #if defined(LIBFPV_KAMIKAZE)
     id += " k";
 #endif
-    // the structs that go as they are must have the same layout on both ends
-    id += " " + std::to_string(sizeof(void *)) + "/" + std::to_string(sizeof(FlightSnapshot)) + "/" +
+    // The structs that go as they are must have the same layout on both ends.
+    // On Windows a 32-bit game's libfpv talks to the 64-bit libfpv-server:
+    // the Windows ABI lays these structs out the same in both (D42). The
+    // System V i386 ABI aligns doubles to 4, so elsewhere bitness must match.
+    id += " ";
+#if !defined(_WIN32)
+    id += std::to_string(sizeof(void *)) + "/";
+#endif
+    id += std::to_string(sizeof(FlightSnapshot)) + "/" +
           std::to_string(sizeof(ImpactEvent)) + "/" + std::to_string(sizeof(PhysicsParams)) + "/" +
           std::to_string(sizeof(Triangle)) + "/" + std::to_string(sizeof(Material)) + "/" +
           std::to_string(sizeof(PortalLink)) + "/" + std::to_string(kChannelCount);
@@ -59,7 +66,8 @@ void get(Reader &r, VtxSettings &v) {
 void put(Writer &w, const DronePreset &p) {
     pack(w, p.name, p.fileName, p.description, p.physics, p.gyroBaseNoiseAmp, p.gyrobaseNoiseFreq, p.frameHarmonic1Amp,
          p.frameHarmonic1Freq, p.frameHarmonic2Amp, p.frameHarmonic2Freq, p.motorImbalance, p.maxGroundEffectDist,
-         p.soundMaxRpm, p.propBladeCount, p.camera, p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
+         p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.camera,
+         p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
 #if defined(LIBFPV_KAMIKAZE)
     pack(w, p.payloadMass, p.payloadDrop);
 #endif
@@ -67,7 +75,8 @@ void put(Writer &w, const DronePreset &p) {
 void get(Reader &r, DronePreset &p) {
     unpack(r, p.name, p.fileName, p.description, p.physics, p.gyroBaseNoiseAmp, p.gyrobaseNoiseFreq, p.frameHarmonic1Amp,
            p.frameHarmonic1Freq, p.frameHarmonic2Amp, p.frameHarmonic2Freq, p.motorImbalance, p.maxGroundEffectDist,
-           p.soundMaxRpm, p.propBladeCount, p.camera, p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
+           p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.camera,
+         p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
 #if defined(LIBFPV_KAMIKAZE)
     unpack(r, p.payloadMass, p.payloadDrop);
 #endif

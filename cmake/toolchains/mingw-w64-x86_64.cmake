@@ -18,3 +18,11 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 # libwinpthread-1.dll next to them (and fail to start silently otherwise).
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-static-libgcc -static-libstdc++ -static")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "-static-libgcc -static-libstdc++ -static")
+
+# Release builds are stripped: the static runtimes bring their DWARF debug
+# info along (half of libfpv-server.exe), and unstripped binaries with
+# .debug_* sections draw antivirus false positives. Exports are kept.
+set(CMAKE_EXE_LINKER_FLAGS_RELEASE_INIT "-s")
+set(CMAKE_SHARED_LINKER_FLAGS_RELEASE_INIT "-s")
+set(CMAKE_EXE_LINKER_FLAGS_MINSIZEREL_INIT "-s")
+set(CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL_INIT "-s")

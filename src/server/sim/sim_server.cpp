@@ -59,7 +59,16 @@ SimServer::SimServer(ChannelSource &input, CollisionWorld *sharedWorld)
 SimServer::~SimServer() { m_runner.stop(); }
 
 std::string SimServer::eepromPathFor(const DronePreset &p) const {
+#if defined(__vita__)
+    // Betaflight's EEPROM is its parameter groups as they lie in memory: the
+    // Vita's compiler makes enums one byte (a desktop's are four), so a
+    // desktop EEPROM would be misread here (the modes, ARM on AUX1 among
+    // them, silently scrambled). Its own name keeps one copied from a PC from
+    // ever loading; configurations travel as `diff all` text (docs/VITA.md).
+    return pathToUtf8(pathFromUtf8(m_cfg.eepromDir) / (p.fileName + ".vita.eeprom"));
+#else
     return pathToUtf8(pathFromUtf8(m_cfg.eepromDir) / (p.fileName + ".eeprom"));
+#endif
 }
 
 std::string SimServer::cliRun(const std::string &script) {
@@ -87,6 +96,25 @@ void SimServer::applyFirstRunConfig(const DronePreset &p) {
         if (game.rfind(reset, 0) == 0) game.erase(0, reset.size());
         script += game;
     }
+#if defined(__vita__)
+    // a configuration brought from a desktop as text: <quad>.diff.txt next to
+    // the EEPROMs, imported like Import & CLI does when the quad's EEPROM is
+    // made, then renamed so it is not imported again (docs/VITA.md)
+    {
+        fs::path diffFile = pathFromUtf8(m_cfg.eepromDir) / (p.fileName + ".diff.txt");
+        std::string text;
+        if (readTextFile(diffFile, text) && !text.empty()) {
+            DiffImport imp = buildDiffImport(text, presetNtsc(p));
+            if (!imp.applied.empty()) {
+                script = imp.script;
+                FPV_LOGI("importing %s: %lu lines applied, %lu skipped", pathToUtf8(diffFile).c_str(),
+                         (unsigned long)imp.applied.size(), (unsigned long)imp.skipped.size());
+            }
+            std::error_code ec;
+            fs::rename(diffFile, pathFromUtf8(pathToUtf8(diffFile) + ".imported"), ec);
+        }
+    }
+#endif
     script += "save noreboot\n";
     cliRun(script);
     writeFileAtomic(upgradeMarker(eepromPathFor(p)), kEepromUpgrade);
@@ -384,6 +412,48 @@ ConfiguratorStatus SimServer::configurator() {
     return s;
 }
 
+ConfiguratorLan SimServer::configuratorLan() {
+    ConfiguratorLan l;
+    l.available = bfb_ws_lan_available() != 0;
+    if (!l.available) return l;
+    l.open = bfb_ws_lan_is_open() != 0;
+    if (l.open) {  // (asked of the system: not every frame while closed)
+        char host[64];
+        bfb_ws_lan_host(host, sizeof host);
+        l.host = host;
+    }
+    l.error = m_lanError;
+    return l;
+}
+
+bool SimServer::setConfiguratorLan(bool open) {
+    if (!bfb_ws_lan_available()) {
+        m_lanError = "This build cannot open the Configurator's port.";
+        return false;
+    }
+    if (!open) {
+        bfb_ws_lan_close();
+        m_lanError.clear();
+        FPV_LOGI("configurator: closed the port on the local network");
+        return true;
+    }
+    if (!m_cfg.configurator) {
+        m_lanError = "The game turned the Configurator connection off.";
+        return false;
+    }
+    char error[160] = "";
+    if (bfb_ws_lan_open(error, sizeof error) != 0) {
+        m_lanError = error;
+        FPV_LOGW("configurator: could not open the port on the local network: %s", error);
+        return false;
+    }
+    m_lanError.clear();
+    char host[64];
+    bfb_ws_lan_host(host, sizeof host);
+    FPV_LOGI("configurator: listening on the local network at ws://%s:%d", host, bfb_ws_base_port() + 1);
+    return true;
+}
+
 // --- the drone --------------------------------------------------------------------------
 
 void SimServer::spawn(const DronePreset &preset, Vec3 pos, Quat rot, Vec3 pilot) {
@@ -391,7 +461,7 @@ void SimServer::spawn(const DronePreset &preset, Vec3 pos, Quat rot, Vec3 pilot)
         activateEepromFor(preset);
         m_flight.setCargo({});  // a new drone carries nothing
         m_flight.spawn(preset, {0, 0, 0}, rot, pilot);
-        m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + 0.002f, 0}), rot);
+        m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + kSpawnClearance, 0}), rot);
     });
 }
 
@@ -401,7 +471,7 @@ void SimServer::despawn() {
 
 void SimServer::reset(Vec3 pos, Quat rot) {
     m_runner.call([&] {
-        m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + 0.002f, 0}), rot);
+        m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + kSpawnClearance, 0}), rot);
         m_flight.resetFlightTime();  // a reset starts a new flight
     });
 }
@@ -410,16 +480,20 @@ void SimServer::repair() {
     m_runner.call([&] { m_flight.repair(); });
 }
 
+void SimServer::replaceProps() {
+    m_runner.call([&] { m_flight.replaceProps(); });
+}
+
 void SimServer::damageProps(int motor, float amount) {
-    m_runner.call([&] { m_flight.damageProps(motor, amount); });
+    m_runner.post([this, motor, amount] { m_flight.damageProps(motor, amount); });
 }
 
 void SimServer::setPilotPosition(Vec3 pos) {
-    m_runner.call([&] { m_flight.setPilotPosition(pos); });
+    m_runner.post([this, pos] { m_flight.setPilotPosition(pos); });
 }
 
 void SimServer::push(Vec3 velocity, bool replace) {
-    m_runner.call([&] { m_flight.push(velocity, replace); });
+    m_runner.post([this, velocity, replace] { m_flight.push(velocity, replace); });
 }
 
 void SimServer::setCargo(const Cargo &cargo) {

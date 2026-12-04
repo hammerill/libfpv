@@ -9,6 +9,7 @@ namespace fpv {
 
 namespace {
 constexpr double kTwoPi = 6.283185307179586;
+constexpr float kTwoPiF = 6.2831853f;
 constexpr int kHarmonics = 6;
 constexpr float kPolePairs = 7.0f;  // typical 12N14P FPV motor
 constexpr float kBuzzerHz = 2700;   // Betaflight's piezo buzzer
@@ -34,9 +35,27 @@ constexpr float kShadowHz = 2000.0f;
 constexpr float kShadowSide = 0.5f;    // the far ear's share of highs lost, drone to one side
 constexpr float kShadowBehind = 0.4f;  // both ears', drone behind
 constexpr float kBehindLoss = 0.2f;    // level lost, drone behind
+// Wind noise (docs/DECISIONS.md "Wind noise"): measured on an analog DVR
+// against the OSD's throttle and GPS speed, its amplitude grows with the
+// speed of the air over the mic (6 dB per doubling: no faster than the
+// motors' sound, which a steeper law would have outgrown on a fast dive).
+// kWindGain puts it, at kWindRefFlow and level 1, where the reference mic
+// (a 7" long-range quad's) had it against the motors at cruise (0.222),
+// then 50 % louder.
+constexpr float kWindRefFlow = 15.0f;  // m/s
+constexpr float kWindMaxFlow = 60.0f;
+constexpr float kWindGain = 0.333f;
+constexpr float kWindHighPass = 25.0f;  // Hz, below it a mic hears nothing
+constexpr float kBuffetHz = 5.0f;       // how fast the level wanders (the recordings: 5-11 Hz)
 
 float onePole(float cutoff, uint32_t rate) {
     return 1.0f - std::exp(-(float)kTwoPi * std::min(cutoff, rate * 0.45f) / rate);
+}
+
+// A phase in turns, kept in [0, 1).
+inline void advancePhase(float &phase, float step) {
+    phase += step;
+    phase -= (float)(int)phase;  // >= 0: truncation is floor
 }
 }  // namespace
 
@@ -72,10 +91,18 @@ void AudioSynth::setParams(const AudioParams &p) {
     m_target = p;
 }
 
-void AudioSynth::setVolume(float motors, float beeps) {
+void AudioSynth::silence() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (int m = 0; m < 4; m++) m_target.rpm[m] = m_target.load[m] = m_target.damage[m] = 0;
+    m_target.beeper = m_target.motorBeep = m_target.paused = false;
+    m_target.airflow = 0;
+}
+
+void AudioSynth::setVolume(float motors, float beeps, float wind) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_volume = std::clamp(motors, 0.0f, 2.0f);
     m_beepVolume = std::clamp(beeps, 0.0f, 2.0f);
+    m_windVolume = std::clamp(wind, 0.0f, 2.0f);
 }
 
 // Linear interpolation between the samples `delaySamples` ago.
@@ -101,7 +128,7 @@ float AudioSynth::earTap(float delaySamples) const {
 uint32_t AudioSynth::read(float *out, uint32_t frames) {
     AudioParams target;
     uint32_t rate, channels;
-    float volume, beepVolume;
+    float volume, beepVolume, windVolume;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         target = m_target;
@@ -109,8 +136,11 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
         channels = m_channels;
         volume = m_volume;
         beepVolume = m_beepVolume;
+        windVolume = m_windVolume;
     }
     const double dt = 1.0 / rate;
+    const float dtf = (float)dt;
+    const float harmonicLimit = rate * 0.45f;  // harmonics above it would alias
     // parameters glide over ~15 ms so host frame updates do not click, and
     // the hearing over ~60 ms (it changes a few times a second)
     const float glide = 1.0f - std::exp(-(float)frames / (rate * 0.015f));
@@ -179,6 +209,20 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
     for (int i = 0; i < kCombs; i++)
         combFb[i] = std::pow(10.0f, -3.0f * m_combLen[i] / (rate * std::max(0.1f, h.reverbTime)));
     constexpr float kCombDamp = 0.3f, kAllpassFb = 0.5f;
+    // wind noise: the level the flow asks for (it glides there per sample),
+    // the mic's filters, and the buffeting as a random walk in log level
+    // (Ornstein-Uhlenbeck: its standard deviation is the preset's dB; the
+    // -s^2 keeps the mean power where the flow put it)
+    const WindNoise &wn = target.windNoise;
+    const float flow = std::clamp(std::isfinite(target.airflow) ? target.airflow : 0.0f, 0.0f, kWindMaxFlow);
+    const float windTarget = kWindGain * std::max(0.0f, wn.level) * flow / kWindRefFlow * windVolume;
+    const float windRamp = 1.0f - std::exp(-(float)dt / 0.03f);
+    const float aWindHp = onePole(kWindHighPass, rate);
+    const float aWindLp = onePole(std::clamp(wn.cutoff, 100.0f, 16000.0f), rate);
+    const float buffetS = std::clamp(wn.buffet, 0.0f, 20.0f) / 8.6858896f;  // dB -> natural log of amplitude
+    const float buffetTheta = kTwoPiF * kBuffetHz * dtf;
+    const float buffetKick = std::sqrt(2.0f * buffetTheta) * 1.7320508f;  // uniform noise has variance 1/3
+    const float aBuffet = onePole(4.0f * kBuffetHz, rate);
 
     for (uint32_t f = 0; f < frames; f++) {
         float t = frames > 1 ? (float)f / (frames - 1) : 1.0f;
@@ -188,30 +232,36 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
             float load = from.load[m] + (cur.load[m] - from.load[m]) * t;
             float spin = std::clamp(std::fabs(rpm) / std::max(1000.0f, cur.maxRpm), 0.0f, 1.2f);
             if (spin < 0.002f) continue;
-            double rev = std::fabs(rpm) / 60.0;
-            double bpf = rev * cur.blades;  // blade-pass frequency
-            m_phase[m] += bpf * dt;
-            m_phase[m] -= std::floor(m_phase[m]);
-            m_whine[m] += rev * kPolePairs * dt;
-            m_whine[m] -= std::floor(m_whine[m]);
-            m_wobble[m] += rev * dt;
-            m_wobble[m] -= std::floor(m_wobble[m]);
+            // Single precision throughout, and one sine and cosine per motor
+            // and sample: the harmonics come from them by the recurrence
+            // sin(kx) = 2 cos(x) sin((k-1)x) - sin((k-2)x). Phases in
+            // [0, 1) keep float's 24 bits for the fraction.
+            float rev = std::fabs(rpm) / 60.0f;
+            float bpf = rev * cur.blades;  // blade-pass frequency
+            advancePhase(m_phase[m], bpf * dtf);
+            advancePhase(m_whine[m], rev * kPolePairs * dtf);
+            advancePhase(m_wobble[m], rev * dtf);
 
             // blade-pass buzz: band-limited saw, harmonics above Nyquist dropped
-            float buzz = 0;
+            float x = kTwoPiF * m_phase[m];
+            float s1 = std::sin(x), c2 = 2.0f * std::cos(x);
+            float buzz = 0, sPrev = 0, sK = s1;
             for (int k = 1; k <= kHarmonics; k++) {
-                if (bpf * k >= rate * 0.45) break;
-                buzz += (float)std::sin(kTwoPi * m_phase[m] * k) / (float)k;
+                if (bpf * k >= harmonicLimit) break;
+                buzz += sK / (float)k;
+                float next = c2 * sK - sPrev;
+                sPrev = sK;
+                sK = next;
             }
-            float whine = (rev * kPolePairs < rate * 0.45) ? (float)std::sin(kTwoPi * m_whine[m]) : 0.0f;
+            float whine = (rev * kPolePairs < harmonicLimit) ? std::sin(kTwoPiF * m_whine[m]) : 0.0f;
             // air noise, low-passed with a cutoff that follows the rpm
             m_seed = m_seed * 1664525u + 1013904223u;
             float white = (float)(int32_t)m_seed / 2147483648.0f;
-            float a = (float)std::min(0.9, kTwoPi * bpf * 2.0 * dt);
+            float a = std::min(0.9f, kTwoPiF * bpf * 2.0f * dtf);
             m_noiseLp[m] += (white - m_noiseLp[m]) * a;
 
             float dmg = cur.damage[m];
-            float wobble = 1.0f + dmg * 0.6f * (float)std::sin(kTwoPi * m_wobble[m]);
+            float wobble = dmg > 0 ? 1.0f + dmg * 0.6f * std::sin(kTwoPiF * m_wobble[m]) : 1.0f;
             float amp = spin * spin * (0.35f + 0.65f * load);
             float s = (buzz * 0.55f + whine * 0.08f * (0.3f + load) + m_noiseLp[m] * (0.6f + dmg * 1.5f)) * amp * wobble;
             // onboard the ear is the drone's own camera, between the motors:
@@ -244,6 +294,23 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
         float onL = (left + beacon) * volume + buzz * beepVolume;
         float onR = (right + beacon) * volume + buzz * beepVolume;
         float mono = 0.5f * (onL + onR);
+        // the mic's wind noise: onboard only (after `mono`, which is what
+        // the pilot hears), the same in both channels (one mic)
+        m_windAmp += (windTarget - m_windAmp) * windRamp;
+        if (m_windAmp > 1e-6f) {
+            m_windSeed = m_windSeed * 1664525u + 1013904223u;
+            float white = (float)(int32_t)m_windSeed / 2147483648.0f;
+            m_windHp += (white - m_windHp) * aWindHp;
+            m_windLp1 += (white - m_windHp - m_windLp1) * aWindLp;
+            m_windLp2 += (m_windLp1 - m_windLp2) * aWindLp;
+            m_windSeed = m_windSeed * 1664525u + 1013904223u;
+            float kick = (float)(int32_t)m_windSeed / 2147483648.0f;
+            m_buffet1 += -m_buffet1 * buffetTheta + kick * buffetKick;
+            m_buffet2 += (m_buffet1 - m_buffet2) * aBuffet;
+            float w = m_windLp2 * m_windAmp * std::exp(buffetS * m_buffet2 - buffetS * buffetS);
+            onL += w;
+            onR += w;
+        }
 
         // --- from the pilot ---------------------------------------------------
         m_line[m_write & (kLineSize - 1)] = mono;
@@ -304,7 +371,7 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
                 float y = cell;
                 m_combLp[i] = y * (1 - kCombDamp) + m_combLp[i] * kCombDamp;
                 cell = in + m_combLp[i] * combFb[i];
-                m_combPos[i] = (m_combPos[i] + 1) % m_combLen[i];
+                if (++m_combPos[i] >= m_combLen[i]) m_combPos[i] = 0;
                 sum[0] += (i & 1) ? -y : y;
                 sum[1] += (i & 2) ? -y : y;
             }
@@ -316,7 +383,7 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
                     float b = cell;
                     cell = y + b * kAllpassFb;
                     y = b - y;
-                    m_allpassPos[c][i] = (m_allpassPos[c][i] + 1) % m_allpassLen[c][i];
+                    if (++m_allpassPos[c][i] >= m_allpassLen[c][i]) m_allpassPos[c][i] = 0;
                 }
                 wet[c] = y;
             }

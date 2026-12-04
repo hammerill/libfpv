@@ -129,6 +129,13 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
     p.frameHarmonic2Freq = num(q, "frameHarmonic2Freq", 0.0f);
     p.maxGroundEffectDist = num(q, "maxGroundEffectDist", 0.25f);
     p.soundMaxRpm = num(q, "soundMaxRpm", 30000.0f);
+    if (q.contains("windNoise") && q["windNoise"].is_object()) {
+        const json &w = q["windNoise"];
+        const WindNoiseSettings d;
+        p.windNoise.level = std::clamp(num(w, "level", d.level), 0.0f, 4.0f);
+        p.windNoise.cutoffHz = std::clamp(num(w, "cutoffHz", d.cutoffHz), 100.0f, 16000.0f);
+        p.windNoise.buffetDb = std::clamp(num(w, "buffetDb", d.buffetDb), 0.0f, 20.0f);
+    }
     float variance[4] = {1, 1, 1, 1};
     if (q.contains("motorVariance") && q["motorVariance"].is_object()) {
         const json &v = q["motorVariance"];
