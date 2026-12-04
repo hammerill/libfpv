@@ -713,6 +713,34 @@ void testDefaultDiff() {
     fs::remove(eeprom / (std::string(tuned) + ".eeprom.upgrade"));
 }
 
+// libfpv's first-run setup: a new quad arms at any attitude (small_angle,
+// a drone in a game often lands on its side or upside down), and
+// Betaflight's FPV camera angle (FPV ANGLE MIX mode) follows the uptilt.
+void testFirstRunSmallAngleCameraAngle() {
+    namespace fs = std::filesystem;
+    auto activate = [](const char *preset) {
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p, preset);
+        s.run(0.05f);
+        s.destroy();
+    };
+    const char *fresh = "betafpv-air65-ii", *other = "freestyler-5";
+    fs::path eeprom = fs::path(g_dataDir) / "eeprom";
+    activate(other);
+    fs::remove(eeprom / (std::string(fresh) + ".eeprom"));
+    fs::remove(eeprom / (std::string(fresh) + ".eeprom.upgrade"));
+    activate(fresh);
+    char *o = nullptr;
+    CHECK(fpv_cli_exec("get small_angle\nget fpv_mix_degrees\n", &o) == FPV_OK, "get: %s", fpv_last_error());
+    std::string got = o ? o : "";
+    fpv_free(o);
+    CHECK(got.find("small_angle = 180") != std::string::npos, "arms at any attitude: %s", got.c_str());
+    size_t mix = got.find("fpv_mix_degrees = ");
+    CHECK(mix != std::string::npos && std::atoi(got.c_str() + mix + 18) > 0, "fpv_mix_degrees from the uptilt: %s",
+          got.c_str());
+}
+
 void testSecondDroneRejected() {
     Session a;
     float p[3] = {0, 0, 0};
@@ -4549,6 +4577,7 @@ int main(int argc, char **argv) {
         {"camera_clearance", testCameraClearance},
         {"eeprom_upgrade", testEepromUpgrade},
         {"default_diff", testDefaultDiff},
+        {"first_run_small_angle_camera_angle", testFirstRunSmallAngleCameraAngle},
         {"second_drone_rejected", testSecondDroneRejected},
         {"hover", testHover},
         {"keyboard_hover", testKeyboardHover},
