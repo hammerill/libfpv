@@ -2899,6 +2899,28 @@ void testOsdAudioOverlay() {
             CHECK(oneTexel, "OSD quads each one font texel (style %d)", style);
         }
     }
+    {
+        // kept while the grid stays the same (the OSD redraws at 12 Hz, the
+        // host at its frame rate); a changed character is drawn at once
+        fpv_frame g = s.f;
+        const fpv_draw_data *a = fpv_osd_draw_data(&g, 1280, 720, FPV_OSD_STYLE_ANALOG);
+        const uint32_t before = a ? a->total_vertex_count : 0;
+        const fpv_draw_data *b = fpv_osd_draw_data(&g, 1280, 720, FPV_OSD_STYLE_ANALOG);
+        CHECK(b && b->total_vertex_count == before, "OSD quads kept for the same grid");
+        int cell = -1;
+        for (int i = 0; i < FPV_OSD_ROWS * FPV_OSD_COLS && cell < 0; i++)
+            if (g.osd[i] == 0 || g.osd[i] == ' ') cell = i;
+        CHECK(cell >= 0, "a blank OSD cell");
+        if (cell >= 0) {
+            g.osd[cell] = '8';
+            const fpv_draw_data *c = fpv_osd_draw_data(&g, 1280, 720, FPV_OSD_STYLE_ANALOG);
+            CHECK(c && c->total_vertex_count > before, "OSD quads rebuilt for a new character (%u, was %u)",
+                  c ? c->total_vertex_count : 0, before);
+            g.osd[cell] = ' ';
+            const fpv_draw_data *d = fpv_osd_draw_data(&g, 1280, 720, FPV_OSD_STYLE_ANALOG);
+            CHECK(d && d->total_vertex_count == before, "OSD quads rebuilt when it goes");
+        }
+    }
     std::vector<uint8_t> img(640 * 480 * 4);
     CHECK(fpv_osd_render_rgba(&s.f, img.data(), 640, 480, 0, FPV_OSD_STYLE_ANALOG) == FPV_OK, "OSD raster");
     size_t opaque = 0;

@@ -25,10 +25,12 @@ public:
     // width / height, the aspect the goggles show the camera's signal at
     // (4:3, or 3:2 for a 4:3 camera on a 720 x 480 DVR), so the OSD keeps the
     // proportions it has drawn into the signal
-    // (On the PS Vita one quad per glyph, sampling its whole cell of the
-    // atlas, kept while the grid, size and style stay the same: the font
-    // pixel runs below are thousands of quads, rebuilt and drawn every
-    // frame, more than the console has to spare.)
+    // The result is kept while the grid, size and style stay the same:
+    // Betaflight redraws its OSD 12 times a second (osd_framerate_hz, as on
+    // the DVRs of real quads, D15), so a frame at the host's rate mostly
+    // gets the same thousands of quads back. (On the PS Vita one quad per
+    // glyph, sampling its whole cell of the atlas: the font pixel runs are
+    // more than the console has to draw.)
     const fpv_draw_data *drawData(const uint8_t *osd, float width, float height, int style, int rows = FPV_OSD_ROWS,
                                   bool ntscLines = false, float aspect = kAnalogAspect) {
         return drawData(osd, width, height, style, rows, ntscLines, aspect, false);
@@ -49,15 +51,13 @@ private:
     bool m_ok = false;
     std::vector<uint8_t> m_atlas;  // RGBA
     DrawBuffer m_buffer;
-#if defined(__vita__)
-    struct GlyphKey {
+    struct Key {
         uint8_t osd[FPV_OSD_ROWS * FPV_OSD_COLS];
         float width, height, aspect;
         int style, rows;
-        bool ntscLines;
-    } m_glyphKey{};
-    const fpv_draw_data *m_glyphData = nullptr;  // m_buffer holds it while non-null
-#endif
+        bool ntscLines, glyphs;
+    } m_key{};
+    const fpv_draw_data *m_data = nullptr;  // m_buffer holds it, built for m_key, while non-null
 };
 
 // Parses a MAX7456 .mcm font into 256 glyphs of 12x18 2-bit pixels written

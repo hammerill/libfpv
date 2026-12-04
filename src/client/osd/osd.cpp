@@ -117,15 +117,15 @@ const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, floa
     rows = std::clamp(rows, 1, FPV_OSD_ROWS);
 #if defined(__vita__)
     const bool glyphs = !runs;
-    if (glyphs && m_glyphData && m_glyphKey.width == width && m_glyphKey.height == height &&
-        m_glyphKey.aspect == aspect && m_glyphKey.style == style && m_glyphKey.rows == rows && m_glyphKey.ntscLines == ntscLines &&
-        std::memcmp(m_glyphKey.osd, osd, sizeof(m_glyphKey.osd)) == 0)
-        return m_glyphData;
-    m_glyphData = nullptr;
 #else
     const bool glyphs = false;
     (void)runs;
 #endif
+    if (m_data && m_key.width == width && m_key.height == height && m_key.aspect == aspect &&
+        m_key.style == style && m_key.rows == rows && m_key.ntscLines == ntscLines && m_key.glyphs == glyphs &&
+        std::memcmp(m_key.osd, osd, sizeof(m_key.osd)) == 0)
+        return m_data;
+    m_data = nullptr;
     m_buffer.clear();
     float vx, vy, vw, vh;
     viewport(width, height, style, aspect, vx, vy, vw, vh);
@@ -209,18 +209,15 @@ const fpv_draw_data *OsdRenderer::drawData(const uint8_t *osd, float width, floa
         l.commands.push_back(cmd);
     }
     const fpv_draw_data *dd = m_buffer.finish(width, height);
-#if defined(__vita__)
-    if (glyphs) {
-        std::memcpy(m_glyphKey.osd, osd, sizeof(m_glyphKey.osd));
-        m_glyphKey.width = width;
-        m_glyphKey.height = height;
-        m_glyphKey.aspect = aspect;
-        m_glyphKey.style = style;
-        m_glyphKey.rows = rows;
-        m_glyphKey.ntscLines = ntscLines;
-        m_glyphData = dd;
-    }
-#endif
+    std::memcpy(m_key.osd, osd, sizeof(m_key.osd));
+    m_key.width = width;
+    m_key.height = height;
+    m_key.aspect = aspect;
+    m_key.style = style;
+    m_key.rows = rows;
+    m_key.ntscLines = ntscLines;
+    m_key.glyphs = glyphs;
+    m_data = dd;
     return dd;
 }
 

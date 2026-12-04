@@ -1183,6 +1183,41 @@ system PAL, NTSC picture or not (`presetNtsc()`). The feed tells the
 renderers in `fpv_video_feed.osd_rows`; a renderer reading a libfpv older
 than it keeps 13 rows on NTSC.
 
+**How often each element changes, measured on DVRs (2026-12).** Three
+recordings of real Betaflight quads were stepped through frame by frame:
+an Air65 analog DVR (720 × 480, 60 fields a second), and two HD goggle
+recordings (30 fps), one of a 6S quad over a car park and one of a
+mountain flight with GPS coordinates on screen.
+
+- No element is refreshed on its own, slower schedule. Battery voltage
+  (per cell and total), current, throttle, RSSI dBm, LQ, altitude, GPS
+  speed and coordinates all change on one grid of OSD frames: every 5
+  fields at 60 fps and every 2 or 3 frames at 30 fps, which is 12 Hz,
+  Betaflight's `osd_framerate_hz`.
+- What looks slower comes from the value's source, not the OSD. GPS
+  values (speed, coordinates, distance) skip about one OSD frame in six,
+  as a 10 Hz GPS seen through a 12 Hz OSD does. The flight timer changes
+  once a second, and TX power, satellite count and temperature change
+  only when the value does.
+- On analog the elements of one frame land up to one field apart (the
+  throttle a field after voltage and current). The OSD chip shows a frame
+  as Betaflight draws it, an element at a time.
+
+libfpv already behaves this way: it runs Betaflight's own OSD task, so a
+headless flight shows the grid changing 12.0 times a second, every
+element in the same OSD frame, with a 10 Hz GPS (`bfb_gps_update`). It
+does not reproduce the analog stagger of a field. So nothing on the
+Betaflight side needed slowing down. The cost was on the client:
+`fpv_osd_draw_data` rebuilt its quads (about 5800 vertices of font
+pixel runs for a full layout) on every rendered frame, while the grid
+changes 12 times a second. It now keeps the last draw data while the
+grid, size, style, rows and aspect stay the same, on every platform. The
+console's glyph quads did this before. At 144 Hz this measured 12 µs a
+frame before and 1.5 µs after (Apple M-series, release build). A host
+that wants to skip re-uploading the mesh as well can compare
+`frame.osd_revision` (the analog video renderers already keep their OSD
+texture until the grid changes).
+
 ### D15b. RC packets at a link's rate; a fast Configurator (Betaflight patch `0011`, SimITL patch `0018`)
 
 SimITL's receiver used to answer "new frame" on every scheduler pass.
