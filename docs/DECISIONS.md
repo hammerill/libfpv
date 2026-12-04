@@ -750,33 +750,26 @@ A measured CT(J) table past zero thrust would replace this model.
 
 `high_speed_throttle_cut` flies the Freestyler in ACRO with air mode and
 cuts the throttle twice. The first cut is level and nose down at about
-120 km/h. The second is in a power dive, at about 134 km/h after 4 s of
-full throttle. In each case it then flicks full roll and full yaw for
-0.25 s:
+130 km/h. The second is in a power dive, at about 140 km/h. In each case
+it then flicks full roll and full yaw for 0.25 s. The checks ask for
+1.6 g level and 1.2 g in the dive.
 
-| | Without the patch | With the patch |
-|---|---|---|
-| Level, speed 1 s after the cut | 120 → 82 km/h (1.09 g) | 120 → 65 km/h (1.54 g) |
-| Level, uncommanded rates | 44 °/s | 7 °/s |
-| Dive, speed 1 s after the cut | 134 → 110 km/h (0.69 g) | 134 → 83 km/h (1.43 g) |
-| Dive, uncommanded rates | 191 °/s | 22 °/s |
-| Roll and yaw flick (both cases) | 549–611 °/s | 568–609 °/s |
+With the patch, on libfpv 1.2.4 with the 0.3 ms ESC latency (D46):
 
-Measured with Betaflight 2025.12 (this repository's submodule) and the
-SimITL series of libfpv 1.1.5 (patches up to `0026`). Without the patch,
-the test fails the two checks that the cut slows the quad, and in the dive
-also the check on uncommanded rates. The checks ask for 1.4 g level and
-1.2 g in the dive.
+| | With the patch |
+|---|---|
+| Level, speed 1 s after the cut | 131 → 66 km/h (1.85 g) |
+| Level, uncommanded rates | 3 °/s |
+| Dive, speed 1 s after the cut | 140 → 82 km/h (1.64 g) |
+| Dive, uncommanded rates | 8 °/s |
+| Roll and yaw flick (both cases) | 571–618 °/s |
 
-The first version of this test, on libfpv 1.0, cut at 130 and 140 km/h
-and asked for 1.6 g level (it measured 1.93 g with the patch, 1.42 g
-without). On libfpv 1.1.5 the Freestyler tops out near 125 km/h level
-(`flight_realism`). With the 0.3 ms ESC latency of D43 it reaches
-144 km/h again, so the cap comes from the 2 ms ESC latency now that
-Betaflight's RPM filter runs (SimITL `0021`, D38, D43). The cut is at
-120 km/h, so the test passes with either latency. The prop drag that
-brakes the quad grows with the square of the speed: 1.93 g at 136 km/h is
-about 1.5 g at 120 km/h, so the level check is now 1.4 g.
+Without the patch, measured on libfpv 1.1.5 with the cuts at 120 and
+134 km/h (the 2 ms ESC latency then capped the Freestyler near 125 km/h,
+D46): 1.09 g level and 0.69 g in the dive, uncommanded rates up to 44 and
+191 °/s. The test then fails both braking checks, and in the dive the
+check on uncommanded rates. The flicks pass either way (549–611 °/s), so
+they only show that the quad stays controllable.
 
 On libfpv 1.0's physics, in ACRO with air mode, the old model kept roll
 and yaw at 130 km/h: the inflow (about 37 m/s) was just under the
