@@ -909,14 +909,15 @@ and the damage to props and motors. Both are on by default.
   It goes through the same switch, so the game never has to check it.
 
 Reversing: drop the two checks; nothing else depends on them.
-### D43. ESC latency of 0.3 ms (patch `0028`)
+
+### D46. ESC latency of 0.3 ms (patch `0029`)
 
 SimITL modelled the ESC with a 2 ms delay and a 100 Hz low-pass on the
 motor voltage. At 35 Hz that is about 25 + 19 = 44 degrees of phase lag,
 on top of the motor's own spin-up lag. Real latency is much smaller: a
 DShot600 frame takes 27 us, and the ESC loop and one PWM period add a
 fraction of a millisecond. The winding's L/R of a 5-inch motor is about
-0.15 ms, a corner near 1 kHz. SimITL patch `0028-esc-latency.patch` sets
+0.15 ms, a corner near 1 kHz. SimITL patch `0029-esc-latency.patch` sets
 0.3 ms and 1 kHz.
 
 The delay and the filter alone, run at SimITL's 8 kHz step with a sine on
