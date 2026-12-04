@@ -281,6 +281,11 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         if (wire::unpack(r, drain, damage, rc)) server.setSimOptions(drain, damage, rc);
         return true;
     }
+    case wire::kSetBootLogoOnSpawn: {
+        bool on = false;
+        if (wire::unpack(r, on)) server.setBootLogoOnSpawn(on);
+        return true;
+    }
     case wire::kSetHostObstruction: {
         HostObstruction o;
         if (wire::unpack(r, o)) server.setHostObstruction(o);

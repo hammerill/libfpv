@@ -438,6 +438,12 @@ its default.
   later OSD setting (alarms, displayport device, canvas) of an EEPROM
   saved with one profile; appended, `pgLoad` keeps them all and the new
   names start empty.
+* `0027-osd-restart-public.patch`: `osdRestartStateMachine()` is public,
+  for the opt-in boot logo on every spawn (the overlay's Configurator
+  tab, `bootLogoOnSpawn` in settings.json, off by default). The server's
+  warm-up runs Betaflight forward a few simulated seconds before a drone
+  appears, which uses up the logo's 4 s; with the option on, `SimServer`
+  restarts the OSD after the warm-up and on every spawn.
 
 ### D7. One EEPROM per quad preset
 

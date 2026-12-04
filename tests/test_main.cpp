@@ -2865,7 +2865,7 @@ void testGpsElementsAfterReboot() {
                   "osd setup: %s", fpv_last_error());
             fpv_free(o);
         }
-        s.run(6.0f);  // past the boot logo (4 s) that every new drone shows
+        s.run(4.0f);  // the boot logo shows for 4 s after the reboot
         if (!sats(s.f)) {
             std::printf("    row 3:");
             for (int x = 0; x < 8; x++) std::printf(" %02x", s.f.osd[3 * FPV_OSD_COLS + x]);
@@ -2898,7 +2898,7 @@ void testGpsElementsAfterReboot() {
                                      "set osd_gps_sats_pos = 2145\nfeature -TELEMETRY\n", &rep) == FPV_OK,
           "diff import: %s", fpv_last_error());
     fpv_free(rep);
-    s.run(6.0f);  // the import reboots: past the boot logo again
+    s.run(2.0f);
     CHECK(sats(s.f), "GPS satellites shown after a diff import");
     s.destroy();
 }
@@ -3046,21 +3046,49 @@ void testOsdRefresh() {
     s.destroy();
 }
 
+// Betaflight's boot logo on every spawn (opt-in, the overlay's Configurator
+// tab): on, a new drone shows the logo (glyphs 160..255) for 4 s, as a real
+// quad at power-up; off (the default), the warm-up's simulated seconds have
+// used it up before the drone appears.
+void testBootLogoOnSpawn() {
+    auto setBootLogo = [](bool on) {
+        fpv_global_terminate();
+        std::ofstream(std::filesystem::path(g_dataDir) / "settings.json")
+            << "{\"bootLogoOnSpawn\": " << (on ? "true" : "false") << "}";
+        init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    };
+    auto logo = [](const fpv_frame &f) {
+        int n = 0;
+        for (uint8_t c : f.osd) n += c >= 160;
+        return n;
+    };
+    for (bool on : {true, false}) {
+        setBootLogo(on);
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p);
+        s.run(0.5f);
+        const int first = logo(s.f);
+        s.run(4.5f);
+        const int later = logo(s.f);
+        std::printf("    boot logo %s: %d logo characters 0.5 s after the spawn, %d at 5 s\n", on ? "on" : "off", first,
+                    later);
+        if (on)
+            CHECK(first >= 50, "boot logo after the spawn (%d logo characters)", first);
+        else
+            CHECK(first < 50, "no boot logo by default (%d logo characters)", first);
+        CHECK(later < 50, "boot logo %s: gone after its 4 s (%d logo characters)", on ? "on" : "off", later);
+        s.destroy();
+    }
+}
+
 void testOsdAudioOverlay() {
     Session s;
     float p[3] = {0, 0, 0};
     s.spawn(p);
-    s.run(0.5f);
-    // a new drone powers up: Betaflight's boot logo (glyphs 160..255) for 4 s
-    int logo = 0;
-    for (uint8_t c : s.f.osd) logo += c >= 160;
-    CHECK(logo >= 50, "boot logo after the spawn (%d logo characters)", logo);
-    // past the boot logo and the GPS coming alive, which adds the GPS
-    // elements: the counts below compare a settled OSD (5 s in all)
-    s.run(4.5f);
-    logo = 0;
-    for (uint8_t c : s.f.osd) logo += c >= 160;
-    CHECK(logo < 50, "boot logo gone after its 4 s (%d logo characters)", logo);
+    // past the boot logo (4 s after a reboot) and the GPS coming alive, which
+    // adds the GPS elements: the counts below compare a settled OSD
+    s.run(5.0f);
     int chars = 0;
     for (uint8_t c : s.f.osd) chars += (c != 0 && c != ' ');
     CHECK(chars > 10, "Betaflight OSD has content (%d characters)", chars);
@@ -3078,9 +3106,7 @@ void testOsdAudioOverlay() {
     s.rc.ch[9] = -1;
     s.run(0.5f);
     CHECK(!(s.f.flags & FPV_DRONE_OSD_DISABLED), "OSD disabled flag cleared");
-    // warnings come and go in the first seconds after the boot logo: the count may differ a little
-    CHECK(osdChars() > 10, "OSD back after the switch (%d characters, %d before)", osdChars(), chars);
-    chars = osdChars();
+    CHECK(osdChars() == chars, "OSD back after the switch (%d of %d characters)", osdChars(), chars);
     fpv_texture tex{};
     CHECK(fpv_texture_get(FPV_TEXTURE_OSD_FONT, &tex) == FPV_OK && tex.width > 0 && tex.rgba, "OSD font texture");
     {
@@ -4560,6 +4586,7 @@ int main(int argc, char **argv) {
         {"gps_elements_after_reboot", testGpsElementsAfterReboot},
         {"osd_profiles", testOsdProfiles},
         {"osd_audio_overlay", testOsdAudioOverlay},
+        {"boot_logo_on_spawn", testBootLogoOnSpawn},
         {"osd_refresh", testOsdRefresh},
         {"sim_options", testSimOptions},
         {"pilot_config", testPilotConfig},

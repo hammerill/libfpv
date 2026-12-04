@@ -65,6 +65,7 @@ private:
     void tabCamera();
     void tabControls();
     void tabConfigurator();
+    void configuratorConnection();
     void tabConfiguratorLan(const fpv_configurator_info &info, const ConfiguratorLan &lan);
     void tabAbout();
 #if defined(LIBFPV_KAMIKAZE)

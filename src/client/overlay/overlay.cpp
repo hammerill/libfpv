@@ -1696,6 +1696,18 @@ void Overlay::tabControls() {
 }
 
 void Overlay::tabConfigurator() {
+    configuratorConnection();
+    // libfpv's own, for every quad (settings.json): off by default
+    sectionTitle("Power-up");
+    Lib &L = lib();
+    if (ImGui::Checkbox("Boot logo on every spawn", &L.settings.bootLogoOnSpawn)) {
+        applySimOptions();
+        saveSettings();
+    }
+    ImGui::TextDisabled("Betaflight's logo for its first 4 seconds, as a real quad shows at power-up.");
+}
+
+void Overlay::configuratorConnection() {
     fpv_configurator_info info{};
     info.struct_size = sizeof(info);
     fpv_configurator_get_info(&info);

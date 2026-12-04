@@ -262,7 +262,8 @@ void SimServer::warmUpBetaflight() {
         steps++;
     }
     FPV_LOGD("Betaflight warm-up: %.2f s simulated in %.0f ms", steps * dt, (wallSeconds() - t0) * 1000.0);
-    bfb_osd_restart();  // the warm-up used up the boot logo's seconds: show it again
+    // the warm-up used up the boot logo's seconds: show it again
+    if (m_bootLogoOnSpawn) bfb_osd_restart();
 }
 
 // --- lifecycle ---------------------------------------------------------------------
@@ -463,7 +464,7 @@ void SimServer::spawn(const DronePreset &preset, Vec3 pos, Quat rot, Vec3 pilot)
         m_flight.setCargo({});  // a new drone carries nothing
         m_flight.spawn(preset, {0, 0, 0}, rot, pilot);
         m_flight.teleport(pos + rotate(rot, Vec3{0, m_flight.restHeight() + kSpawnClearance, 0}), rot);
-        bfb_osd_restart();  // a new drone powers up: the boot logo
+        if (m_bootLogoOnSpawn) bfb_osd_restart();  // a new drone powers up: the boot logo
     });
 }
 
@@ -514,6 +515,10 @@ void SimServer::setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig
     m_flight.setBatteryDrain(batteryDrain);
     m_flight.setDamage(damage);
     m_flight.setRcLinkConfig(rcLink);
+}
+
+void SimServer::setBootLogoOnSpawn(bool on) {
+    m_runner.call([&] { m_bootLogoOnSpawn = on; });
 }
 
 void SimServer::setHostObstruction(const HostObstruction &o) {
