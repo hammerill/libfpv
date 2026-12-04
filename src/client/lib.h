@@ -40,6 +40,7 @@ struct Settings {
     int overlayToggleKey = FPV_KEY_F8;
     float audioVolume = 0.1f;  // the motors, with the beeper switch's beeps (DShot beacon)
     float beepVolume = 0.1f;   // Betaflight's other beeps
+    float windNoiseVolume = 0.1f;  // the air over the onboard camera's mic
     HearFrom hearFrom = HearFrom::Auto;
     int osdStyle = FPV_OSD_STYLE_ANALOG;
     // camera overrides (< 0 = use the preset's value)
@@ -59,6 +60,7 @@ struct Settings {
     float windStrength = 1.0f;  // scales the weather's wind, 0..2
     bool batteryDrain = true;   // off: FPV_SIM_NO_BATTERY_DRAIN
     bool damage = true;         // off: FPV_SIM_NO_DAMAGE
+    bool bootLogoOnSpawn = false;  // Betaflight's boot logo on every spawn (Configurator tab)
     // the RC link (fpv_rc_link_*, D36): off = a perfect link
     bool rcLink = false;
     int rcLinkMode = FPV_RC_LINK_2G4_500HZ;
@@ -263,11 +265,17 @@ void saveSettings();
 
 // Preset handling, called with the API mutex held.
 const DronePreset &currentPreset();
+// Betaflight's fpv_mix_degrees from the camera uptilt setting (the CLI
+// through the server). Saving suspends RX briefly: disarm first.
+void syncBetaflightCameraAngle();
 // The OSD rows the current quad's video shows (13 when its camera preset asks
 // for NTSC's 13 rows, else FPV_OSD_ROWS).
 int osdVisibleRows();
 // The current quad has an analog NTSC camera: 240 lines a field.
 bool osdNtscLines();
+// The analog OSD's box, width / height: the aspect the goggles show an analog
+// camera's signal at (its display aspect), 4:3 on digital links.
+float osdAspect();
 fpv_result selectPreset(const std::string &nameOrFile, bool applyToFlight);
 // Erases the current quad's Betaflight EEPROM and restores its shipped preset
 // files, so it flies on libfpv's own configuration again. Disarm first.

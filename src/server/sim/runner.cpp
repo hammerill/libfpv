@@ -17,8 +17,24 @@
 #    define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #  endif
 #endif
+#if defined(__vita__)
+#  include <psp2/kernel/cpu.h>
+#  include <psp2/kernel/threadmgr.h>
+#endif
 
 namespace fpv {
+
+#if defined(__vita__)
+void SimThread::pinCurrent() {
+    // Core 1 of the three application cores: the game's main thread starts
+    // on core 0. High priority (user range 64-191, lower is more urgent): a
+    // late step makes the real-time loop catch up in bursts.
+    SceUID self = sceKernelGetThreadId();
+    if (sceKernelChangeThreadCpuAffinityMask(self, SCE_KERNEL_CPU_MASK_USER_1) < 0)
+        FPV_LOGW("could not pin the simulation thread to its own core");
+    sceKernelChangeThreadPriority(self, 72);
+}
+#endif
 
 namespace {
 // Sleeps until an absolute wall time with sub-millisecond precision where
@@ -85,7 +101,7 @@ void Runner::start() {
         FPV_LOGI("simulation running at %.0f Hz, stepped from the host's frames", m_cfg.simRateHz);
         return;
     }
-    m_thread = std::thread([this] { threadMain(); });
+    m_thread = SimThread([this] { threadMain(); });
 }
 
 void Runner::pump() {
@@ -115,6 +131,7 @@ bool Runner::callWithTimeout(std::function<void()> fn, double timeoutSec) {
             fn();
             done->set_value();
         });
+        m_jobsPending.store(true, std::memory_order_release);
     }
     m_jobCv.notify_one();
     return fut.wait_for(std::chrono::duration<double>(timeoutSec)) == std::future_status::ready;
@@ -125,6 +142,7 @@ void Runner::runJobs() {
     {
         std::lock_guard<std::mutex> lock(m_jobMutex);
         jobs.swap(m_jobs);
+        m_jobsPending.store(false, std::memory_order_relaxed);
     }
     for (auto &j : jobs) j();
 }
@@ -185,6 +203,9 @@ void Runner::advance() {
         // never try to catch up more than 50 ms (host hitch, debugger)
         m_acc = std::min(m_acc, 0.05);
         while (m_acc >= period && !m_stop) {
+            // a host call waits for one step, not for a whole catch-up pass
+            // (up to 50 ms of steps when they cost more than they simulate)
+            if (m_jobsPending.load(std::memory_order_acquire)) runJobs();
             m_acc -= period;
             // each step gets the wall time it represents, for interpolation
             stepOnce(now - m_acc / scale);

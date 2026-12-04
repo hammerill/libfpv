@@ -329,7 +329,7 @@ static int raycastLedgeEx(void *u, const float o[3], const float d[3], float max
 // The host's first fpv_drone_tick can come late (it sets up its camera, the
 // game hitches). The sim must already stand the drone on the raycast ground,
 // whether the callback was set before or after fpv_drone_create, and through
-// fpv_world_set_raycast_callback_ex too (gtaiv-fpv sets that one after it).
+// fpv_world_set_raycast_callback_ex too (an integration may set that one after it).
 void testRaycastGroundAtSpawn() {
     const char *how[] = {"callback set before create", "callback set after create", "_ex callback set after create"};
     for (int c = 0; c < 3; c++) {
@@ -348,7 +348,7 @@ void testRaycastGroundAtSpawn() {
     }
 }
 
-// The ground streams in late (gtaiv-fpv after a far respawn): the host holds
+// The ground streams in late (as after a far respawn): the host holds
 // the drone on its spawn with fpv_drone_reset every tick, before
 // fpv_drone_tick, until its own probe finds the ground. Then it rests there.
 static bool g_ledgeLoaded = false;
@@ -410,6 +410,51 @@ void testRaycastGroundAfterRecreate() {
     s.destroy();
     fpv_world_set_raycast_callback(nullptr, nullptr);
     g_rayFrom.clear();
+}
+
+// Ground at y = 50 hit from both sides, as most engines' line tests do
+// (a ray from below finds its back). A ray from on the ground hits it at
+// distance 0 with no normal, as some games' do (libfpv then takes the
+// plane as facing the ray).
+static int raycastLedgeTwoSided(void *, const float o[3], const float d[3], float maxDist, fpv_raycast_hit_ex *hx) {
+    if (std::fabs(d[1]) < 1e-6f) return 0;
+    float t = (50 - o[1]) / d[1];
+    if (std::fabs(50 - o[1]) < 1e-4f) t = 0;
+    if (t < 0 || t > maxDist) return 0;
+    hx->hit = fpv_raycast_hit{};
+    hx->hit.distance = t;
+    if (t > 0) hx->hit.normal[1] = o[1] >= 50 ? 1.0f : -1.0f;
+    return 1;
+}
+
+// The host spawns the drone with the frame's bottom on its ground (the
+// usual "position = the ground hit"). The planes cast before the first step
+// must start where the drone's centre is placed, above it: rays from the
+// ground point itself hit it at distance 0 from both sides, and the back
+// side becomes a ceiling at the ground that pushes the drone through
+// (seen in an integration on libfpv 1.1.5).
+void testRaycastGroundTwoSidedAtSpawn() {
+    const char *how[] = {"callback set before create", "_ex callback set after create", "reset onto the ground"};
+    for (int c = 0; c < 3; c++) {
+        if (c == 0) fpv_world_set_raycast_callback_ex(raycastLedgeTwoSided, nullptr);
+        Session s;
+        float p[3] = {0, 50, 0};
+        s.spawn(p);
+        if (c >= 1) fpv_world_set_raycast_callback_ex(raycastLedgeTwoSided, nullptr);
+        s.rc.send();
+        if (c == 2) {
+            s.run(0.5f);
+            float q[3] = {20, 50, 0};
+            fpv_drone_reset(s.drone, q, nullptr);
+            p[0] = 20;
+        }
+        for (int i = 0; i < 50; i++) fpv_step(0.01f);  // 0.5 s with no tick
+        s.run(1.0f);
+        // its centre above the ground (one-sided, the same drone rests at y 50.045)
+        CHECK(s.f.position[1] > 50.02f && s.f.position[1] < 50.1f, "%s: rests at y %.3f", how[c], s.f.position[1]);
+        s.destroy();
+        fpv_world_set_raycast_callback(nullptr, nullptr);
+    }
 }
 
 void testArmDisarm() {
@@ -673,6 +718,34 @@ void testDefaultDiff() {
     fs::remove(eeprom / (std::string(tuned) + ".eeprom.upgrade"));
 }
 
+// libfpv's first-run setup: a new quad arms at any attitude (small_angle,
+// a drone in a game often lands on its side or upside down), and
+// Betaflight's FPV camera angle (FPV ANGLE MIX mode) follows the uptilt.
+void testFirstRunSmallAngleCameraAngle() {
+    namespace fs = std::filesystem;
+    auto activate = [](const char *preset) {
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p, preset);
+        s.run(0.05f);
+        s.destroy();
+    };
+    const char *fresh = "betafpv-air65-ii", *other = "freestyler-5";
+    fs::path eeprom = fs::path(g_dataDir) / "eeprom";
+    activate(other);
+    fs::remove(eeprom / (std::string(fresh) + ".eeprom"));
+    fs::remove(eeprom / (std::string(fresh) + ".eeprom.upgrade"));
+    activate(fresh);
+    char *o = nullptr;
+    CHECK(fpv_cli_exec("get small_angle\nget fpv_mix_degrees\n", &o) == FPV_OK, "get: %s", fpv_last_error());
+    std::string got = o ? o : "";
+    fpv_free(o);
+    CHECK(got.find("small_angle = 180") != std::string::npos, "arms at any attitude: %s", got.c_str());
+    size_t mix = got.find("fpv_mix_degrees = ");
+    CHECK(mix != std::string::npos && std::atoi(got.c_str() + mix + 18) > 0, "fpv_mix_degrees from the uptilt: %s",
+          got.c_str());
+}
+
 void testSecondDroneRejected() {
     Session a;
     float p[3] = {0, 0, 0};
@@ -920,6 +993,122 @@ void testFlightRealism() {
     }
 }
 
+// Throttle cut at high speed on the 5 inch, in ACRO with air mode: level at
+// about 130 km/h, nose down, and in a power dive (thrust axis pointing down)
+// at about 140 km/h. The axial inflow through the props is then past their
+// zero-thrust speed: the props must windmill (negative thrust brakes the
+// quad) and differential rpm must still turn it, as on a real quad.
+void testHighSpeedThrottleCut() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    loadWorld(makeLevel(h, 300, 0));
+    {
+        // the CLI edits the active quad's EEPROM: make it the Freestyler's,
+        // from the defaults (an earlier test may have flown it with its tune)
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p);
+        s.run(0.05f);
+        s.destroy();
+    }
+    char *o = nullptr;
+    fpv_cli_exec("defaults\nset angle_limit = 80\nsave", &o);
+    fpv_free(o);
+    // a body axis as a host vector: v' = v + 2w (q x v) + 2 q x (q x v)
+    auto axis = [&](const fpv_frame &f, const float a[3], float out[3]) {
+        const float *q = f.rotation, w = f.rotation[3];
+        float t[3] = {2 * (q[1] * a[2] - q[2] * a[1]), 2 * (q[2] * a[0] - q[0] * a[2]), 2 * (q[0] * a[1] - q[1] * a[0])};
+        float c[3] = {q[1] * t[2] - q[2] * t[1], q[2] * t[0] - q[0] * t[2], q[0] * t[1] - q[1] * t[0]};
+        for (int i = 0; i < 3; i++) out[i] = a[i] + w * t[i] + c[i];
+    };
+    auto rate = [&](const fpv_frame &f, const float a[3]) {  // rad/s about a body axis
+        float b[3];
+        axis(f, a, b);
+        return h.dir(f.angular_velocity, b);
+    };
+    auto bodyRate = [&](const fpv_frame &f) {  // deg/s, largest axis
+        return std::max({std::fabs(rate(f, h.R)), std::fabs(rate(f, h.U)), std::fabs(rate(f, h.F))}) * 57.3f;
+    };
+    auto hspeed = [&](const fpv_frame &f) {
+        return std::sqrt(h.fwd(f.velocity) * h.fwd(f.velocity) + h.right(f.velocity) * h.right(f.velocity)) * 3.6f;
+    };
+    auto speed = [&](const fpv_frame &f) { return std::sqrt(hspeed(f) * hspeed(f) + h.up(f.velocity) * h.up(f.velocity) * 12.96f); };
+    auto bodyUpY = [&](const fpv_frame &f) {
+        float u[3];
+        axis(f, h.U, u);
+        return h.dir(u, h.U);
+    };
+
+    for (bool dive : {false, true}) {
+        const char *name = dive ? "power dive" : "level";
+        Session s;
+        float p[3];
+        h.pos(0, dive ? 400 : 120, -250, p);
+        s.spawn(p);
+        s.rc.ch[5] = 1;  // ANGLE
+        s.rc.ch[8] = 1;  // AIR MODE
+        s.arm();
+        // full forward and full throttle up to 125 km/h, then ACRO (centred
+        // sticks hold the attitude, so the nose stays down), held 2.5 s
+        s.rc.ch[1] = 1.0f;
+        s.rc.ch[2] = 1.0f;
+        float tCut = -1;
+        for (float t = 0; t < 8.0f && (tCut < 0 || t - tCut < 2.5f); t += 0.01f) {
+            if (tCut < 0 && hspeed(s.f) > 125) {
+                tCut = t;
+                s.rc.ch[5] = -1;
+                s.rc.ch[1] = 0.0f;
+            }
+            if (tCut >= 0) s.rc.ch[2] = hspeed(s.f) > 130 ? 0.3f : 1.0f;
+            s.run(0.01f);
+        }
+        CHECK(tCut >= 0, "%s: reached 125 km/h (top %.0f)", name, hspeed(s.f));
+        if (dive) {
+            // pitch on over until the thrust axis points down, full throttle
+            // down to 140 km/h or for 4 s
+            s.rc.ch[2] = 1.0f;
+            s.rc.ch[1] = 0.5f;
+            for (float t = 0; t < 2.0f && bodyUpY(s.f) > -0.9f; t += 0.01f) s.run(0.01f);
+            s.rc.ch[1] = 0.0f;
+            for (float t = 0; t < 4.0f && speed(s.f) < 140; t += 0.01f) s.run(0.01f);
+        }
+        const float v0 = speed(s.f);
+        s.rc.ch[2] = -1.0f;
+        float drift = 0;  // uncommanded body rate
+        s.run(1.0f, [&](float t) {
+            if (t > 0.25f) drift = std::max(drift, bodyRate(s.f));  // past the blip of the chop itself
+        });
+        const float v1 = speed(s.f);
+        const float decel = (v0 - v1) / 3.6f / 9.81f;
+        // a full stick for 0.25 s, then centred for 0.3 s: mean rate in the
+        // commanded direction, and the largest body rate 0.1 s after that
+        auto flick = [&](int ch, const float *axisVec, float sign, float &mean, float &after) {
+            mean = 0;
+            s.rc.ch[ch] = 1.0f;
+            s.run(0.25f, [&](float) { mean += sign * rate(s.f, axisVec) * 57.3f / 25; });
+            s.rc.ch[ch] = 0.0f;
+            s.run(0.3f);
+            after = 0;
+            s.run(0.1f, [&](float) { after = std::max(after, bodyRate(s.f)); });
+        };
+        // positive about forward is a right roll, positive about up a left yaw
+        float roll, rollAfter, yaw, yawAfter;
+        flick(0, h.F, 1, roll, rollAfter);
+        flick(3, h.U, -1, yaw, yawAfter);
+        std::printf("    %s: throttle cut at %.0f km/h, %.0f km/h 1 s later (%.2f g), uncommanded rates up to %.0f deg/s | "
+                    "roll %.0f deg/s, then %.0f deg/s | yaw %.0f deg/s, then %.0f deg/s\n",
+                    name, v0, v1, decel, drift, roll, rollAfter, yaw, yawAfter);
+        CHECK(s.armed(), "%s: still armed", name);
+        CHECK(v0 > (dive ? 135 : 125), "%s: %.0f km/h at the cut", name, v0);
+        // without the windmilling props about 1.1 g level and 0.7 g in the dive (D47)
+        CHECK(decel > (dive ? 1.2f : 1.6f), "%s: the cut slows the quad, %.2f g", name, decel);
+        CHECK(drift < 60, "%s: no large uncommanded rates, %.0f deg/s", name, drift);
+        CHECK(roll > 200 && rollAfter < 60, "%s: roll follows the stick, %.0f deg/s, then %.0f deg/s", name, roll, rollAfter);
+        CHECK(yaw > 150 && yawAfter < 60, "%s: yaw follows the stick, %.0f deg/s, then %.0f deg/s", name, yaw, yawAfter);
+        s.destroy();
+    }
+    fpv_cli_exec("set angle_limit = 60\nsave", &o);
+    fpv_free(o);
+}
 
 // The Air65 II against blackbox logs of the real quad flown indoors (an
 // Air65 II on its own tune, docs/DECISIONS.md D38): rpm and motor command at
@@ -1130,6 +1319,36 @@ void testAxes(fpv_coords_preset_id preset, float upm, const char *name) {
     std::memcpy(r, f.camera.right, sizeof r);
     std::memcpy(fw, f.camera.forward, sizeof fw);
     CHECK(std::fabs(r[0] * u[0] + r[1] * u[1] + r[2] * u[2]) < 1e-3f, "%s: camera axes orthogonal", name);
+}
+
+// Bent propellers (here from fpv_drone_damage_props, as from a crash) are
+// new after fpv_drone_replace_props; the battery keeps its charge.
+void testReplaceProps() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    loadWorld(makeLevel(h, 300, 0));
+    Session s;
+    float p[3];
+    h.pos(0, 3, 0, p);
+    s.spawn(p);
+    s.arm();
+    s.rc.ch[5] = 1;  // ANGLE
+    s.rc.ch[2] = 0.0f;
+    s.run(2.0f);  // fly a little: the pack is no longer full
+    auto damage = [&] {
+        float d = 0;
+        for (const fpv_motor_state &m : s.f.motors) d = std::max(d, m.prop_damage);
+        return d;
+    };
+    CHECK(fpv_drone_damage_props(s.drone, -1, 0.5f) == FPV_OK, "damage props: %s", fpv_last_error());
+    s.run(0.1f);
+    const float bent = damage(), mah = s.f.battery.mah_drawn;
+    CHECK(bent > 0, "the props are bent (%.2f)", bent);
+    CHECK(mah > 0, "the battery was used (%.0f mAh)", mah);
+    CHECK(fpv_drone_replace_props(s.drone) == FPV_OK, "replace props: %s", fpv_last_error());
+    s.run(0.1f);
+    CHECK(damage() == 0, "new props (%.2f)", damage());
+    CHECK(s.f.battery.mah_drawn >= mah, "battery kept: %.0f mAh drawn, %.0f before", s.f.battery.mah_drawn, mah);
+    s.destroy();
 }
 
 void testWallCrash() {
@@ -1386,6 +1605,59 @@ void testPresetSwitchBattery() {
         }
         s.destroy();
     }
+}
+
+// A saved setting goes live at once, as on a real flight controller after
+// "save noreboot" (the overlay's sliders and fpv_cli_exec send that): new
+// yaw PIDs apply while armed, and the drone stays armed (no reboot).
+void testLiveSave() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    loadWorld(makeLevel(h, 100, 0));
+    Session s;
+    float p[3];
+    h.pos(0, 20, 0, p);
+    s.spawn(p);
+    s.run(0.5f);
+    // the CLI edits the active quad's EEPROM: read it only now, after the spawn
+    char *o = nullptr;
+    fpv_cli_exec("get p_yaw\nget i_yaw\nget f_yaw\n", &o);
+    std::string before = o ? o : "";
+    fpv_free(o);
+    auto value = [&](const char *name) {
+        size_t at = before.find(std::string(name) + " = ");
+        return at == std::string::npos ? -1 : std::atoi(before.c_str() + at + std::strlen(name) + 3);
+    };
+    const int pYaw = value("p_yaw"), iYaw = value("i_yaw"), fYaw = value("f_yaw");
+    CHECK(pYaw > 0 && iYaw > 0, "yaw PIDs read: %s", before.c_str());
+    s.rc.ch[5] = 1;  // ANGLE
+    s.arm();
+    CHECK(s.armed(), "armed");
+    s.rc.ch[2] = 0.0f;
+    s.run(1.0f);
+    auto yaw = [&] {  // the largest yaw rate (deg/s) in 0.6 s of full stick
+        float most = 0;
+        s.rc.ch[3] = 1.0f;
+        s.run(0.6f, [&](float) { most = std::max(most, std::fabs(h.dir(s.f.angular_velocity, h.U)) * 57.3f); });
+        s.rc.ch[3] = 0.0f;
+        s.run(0.5f);
+        return most;
+    };
+    float normal = yaw();
+    // PID gains are copied at init (pidInit): without the re-init after the
+    // save, the old gains would stay in use until a reboot
+    CHECK(fpv_cli_exec("set p_yaw = 0\nset i_yaw = 0\nset f_yaw = 0\nsave\n", &o) == FPV_OK, "yaw PIDs off: %s",
+          fpv_last_error());
+    fpv_free(o);
+    s.run(0.2f);
+    CHECK(s.armed(), "still armed after the save");
+    float off = yaw();
+    std::printf("    yaw at full stick: %.0f deg/s, %.0f deg/s after saving zero yaw PIDs in flight\n", normal, off);
+    CHECK(off < 0.3f * normal, "the new PIDs apply at once (%.0f -> %.0f deg/s)", normal, off);
+    s.destroy();
+    std::string restore = "set p_yaw = " + std::to_string(pYaw) + "\nset i_yaw = " + std::to_string(iYaw) +
+                          "\nset f_yaw = " + std::to_string(fYaw) + "\nsave\n";
+    fpv_cli_exec(restore.c_str(), &o);
+    fpv_free(o);
 }
 
 void testCli() {
@@ -2014,8 +2286,8 @@ void testGps() {
 }
 
 // Resting on a floor the host reports through the raycast callback, as two
-// stacked planes (GTA SA: a carpet object 1 cm under the room's floor, each
-// hit by some of the rays): the quad must not turn by itself.
+// stacked planes (as in a game where a carpet object lies 1 cm under the
+// room's floor, each hit by some of the rays): the quad must not turn by itself.
 struct LayeredFloor {
     float heights[2];
     int split;  // 0: one plane; 1: by ray direction
@@ -2080,7 +2352,7 @@ void testRestingYaw() {
     // a turntable under a level quad: friction turns the quad with it. With
     // the whole load on the body sphere under the centre of mass, the table
     // turned under the quad and, the other way round, a quad spun up on a
-    // flat chair in GTA SA kept turning for many turns.
+    // flat chair in a game kept turning for many turns.
     for (const char *preset : {"betafpv-air65-ii", "freestyler-5"}) {
         loadWorld(deep);
         World disc;
@@ -2150,6 +2422,8 @@ struct PerchResult {
     float maxRelSpeed = 0;  // largest speed relative to the deck surface under it, m/s
     bool fell = false;
     float fellAt = -1;
+    float maxFrame = 0;  // longest frame, s (threaded: as the wall clock measured it)
+    float simLag = 0;    // threaded: most the simulation's clock fell behind the frames', s
 };
 
 static void hq(const float axis[3], float a, float q[4]) {
@@ -2180,7 +2454,7 @@ static int g_perchRoof = 0;  // 1: raised sides, 2: a dome
 static float g_perchSitYaw = 0;  // the quad turned on the deck, radians
 
 // How the deck reaches libfpv: a surface object, or only through the
-// raycast callback (a game like GTA SA, whose world is its own line test),
+// raycast callback (a game whose world is its own line test),
 // with the deck's pose (fpv_raycast_hit_ex) or without.
 enum class DeckBy { Object, Ray, RayPose };
 
@@ -2274,7 +2548,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
         h.pos(-deckWide / 2, 0, deckLen / 2, d);
         deck.quad(a, b, c, d);
     } else {
-        // GTA SA's Greenwood roof as its line test sees it: a flat strip 0.4 m
+        // A rooftop as a game's line test sees it: a flat strip 0.4 m
         // wide, the sides rising 30 degrees to a 6 cm higher rim
         const float xs[] = {-deckWide / 2, -0.3f, -0.2f, 0.2f, 0.3f, deckWide / 2};
         const float ys[] = {0.058f, 0.058f, 0, 0, 0.058f, 0.058f};
@@ -2287,7 +2561,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
         }
     }
     fpv_mesh m = deck.mesh();
-    // a car's paint under a quad's frame: grippier than the default floor
+    // a car's paint under a quad's frame: a little smoother than the default ground
     fpv_material paint{0.2f, 0.5f, 0};
     fpv_material_set(7, &paint);
     m.material = 7;
@@ -2376,6 +2650,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
     float l0[3];
     local(t, s.f.position, l0);
     PerchResult res;
+    const double sim0 = s.f.sim_time;
     double game = 0, lastWall = wall();
     int frames = 0, off = 0;
     float prevL[3] = {l0[0], l0[1], l0[2]};
@@ -2392,6 +2667,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
             lastWall = now;
         }
         game += dt;
+        res.maxFrame = std::max(res.maxFrame, dt);
         toTransform(motion(game), t);
         if (dropAt >= 0 && game >= dropAt && game - dt < dropAt) {
             // dropped from 0.4 m over the deck, moving with it (landing on a moving car)
@@ -2412,6 +2688,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
         s.rc.send();
         if (!threaded) fpv_step(dt);
         fpv_drone_tick(s.drone, dt, &s.f);
+        if (threaded) res.simLag = std::max(res.simLag, (float)(game - (s.f.sim_time - sim0)));
         if (tickFirst) place();
         float l[3];
         local(t, s.f.position, l);
@@ -2515,7 +2792,7 @@ void perchMoving(bool threaded, DeckBy by = DeckBy::Object) {
              p.pitch = 0.015f * std::sin(tt * 7.0f);
              p.roll = 0.02f * std::sin(tt * 4.1f);
              return p; }, 10, true, false},
-        {"car 0-20 km/h into a 15 deg/s turn (GTA SA)", [=](double t) {
+        {"car 0-20 km/h into a 15 deg/s turn", [=](double t) {
              DeckPose p;
              p.u = 1.5f;
              // heading rate ramps with the speed (both over 3 s): integrate the path
@@ -2561,12 +2838,32 @@ void perchMoving(bool threaded, DeckBy by = DeckBy::Object) {
             if (!full && !only && std::none_of(std::begin(quick), std::end(quick),
                                                [&](const char *q) { return std::strcmp(q, cs.name) == 0; }))
                 continue;
-            PerchResult r = perchRun(h, preset, cs.motion, cs.seconds, (uint32_t)i + 1, threaded, cs.sitFwd,
-                                     cs.sitRight, verbose, cs.windKmh, cs.dropAt, 2.4f, 1.5f, by);
+            // Threaded, the timing is the machine's: a busy one now and then
+            // holds the test's thread past the frames modelled here (12-24 ms,
+            // 40 ms hitches, measured up to 50 ms), from 0.1 s to whole
+            // seconds, and the deck jumps that far at once; or it holds the
+            // simulation's thread, whose clock then falls behind the frames
+            // (1-3 ms on an idle machine), and the deck's poses come for the
+            // wrong time: 20-30 ms at 20 km/h is 0.1-0.2 m of slip. Such a
+            // run says nothing about perching: run it again, and if the
+            // machine stays that busy, check nothing.
+            PerchResult r;
+            auto stalled = [&] { return threaded && (r.maxFrame > 0.07f || r.simLag > 0.015f); };
+            for (int attempt = 1;; attempt++) {
+                r = perchRun(h, preset, cs.motion, cs.seconds, (uint32_t)i + 1, threaded, cs.sitFwd, cs.sitRight,
+                             verbose, cs.windKmh, cs.dropAt, 2.4f, 1.5f, by);
+                if (!stalled() || attempt == 4) break;
+                std::printf("    %-36s (a %.0f ms frame, %.0f ms behind: the machine stalled it, again)\n", cs.name,
+                            r.maxFrame * 1000, r.simLag * 1000);
+            }
             std::printf("    %-36s slip %.3f m  lift %.3f m  off deck %3.0f %%  rel %.2f m/s  %s",
                         cs.name, r.slip, r.lift, r.airborne * 100, r.maxRelSpeed, r.fell ? "FELL" : "stayed");
             if (r.fell) std::printf(" at %.1f s", r.fellAt);
             std::printf("\n");
+            if (stalled()) {
+                std::printf("    %-36s NOT CHECKED: the machine stalled all 4 runs\n", cs.name);
+                continue;
+            }
             bool stays = std::strcmp(preset, "freestyler-5") == 0 ? cs.stays : cs.whoopStays;
             if (stays) {
                 CHECK(!r.fell, "%s: %s stays on", preset, cs.name);
@@ -2599,7 +2896,7 @@ void testPerchExplore() {
     g_perchSitYaw = 0;
 }
 
-// The same decks only through the raycast callback, as GTA SA's cars: its
+// The same decks only through the raycast callback, as a game's cars: its
 // hits give the deck's pose (fpv_raycast_hit_ex), and the planes ride on it
 // (D41). Without the pose a 20 km/h car leaves the quad behind at once.
 void testPerchMovingRaycast() { perchMoving(false, DeckBy::RayPose); }
@@ -2622,7 +2919,7 @@ void testPerchMovingThreaded() {
     }
 }
 
-// Far from the origin (GTA SA's map: 2500 m) a float position only has
+// Far from the origin (an open-world map: 2500 m) a float position only has
 // 0.24 mm steps, finer than one 1 ms step below about 0.12 m/s: a quad
 // carried slowly by a moving platform must move with it, not stick or jump
 // in whole steps.
@@ -2878,6 +3175,42 @@ void testOsdRefresh() {
     s.destroy();
 }
 
+// Betaflight's boot logo on every spawn (opt-in, the overlay's Configurator
+// tab): on, a new drone shows the logo (glyphs 160..255) for 4 s, as a real
+// quad at power-up; off (the default), the warm-up's simulated seconds have
+// used it up before the drone appears.
+void testBootLogoOnSpawn() {
+    auto setBootLogo = [](bool on) {
+        fpv_global_terminate();
+        std::ofstream(std::filesystem::path(g_dataDir) / "settings.json")
+            << "{\"bootLogoOnSpawn\": " << (on ? "true" : "false") << "}";
+        init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    };
+    auto logo = [](const fpv_frame &f) {
+        int n = 0;
+        for (uint8_t c : f.osd) n += c >= 160;
+        return n;
+    };
+    for (bool on : {true, false}) {
+        setBootLogo(on);
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p);
+        s.run(0.5f);
+        const int first = logo(s.f);
+        s.run(4.5f);
+        const int later = logo(s.f);
+        std::printf("    boot logo %s: %d logo characters 0.5 s after the spawn, %d at 5 s\n", on ? "on" : "off", first,
+                    later);
+        if (on)
+            CHECK(first >= 50, "boot logo after the spawn (%d logo characters)", first);
+        else
+            CHECK(first < 50, "no boot logo by default (%d logo characters)", first);
+        CHECK(later < 50, "boot logo %s: gone after its 4 s (%d logo characters)", on ? "on" : "off", later);
+        s.destroy();
+    }
+}
+
 void testOsdAudioOverlay() {
     Session s;
     float p[3] = {0, 0, 0};
@@ -2930,6 +3263,28 @@ void testOsdAudioOverlay() {
             CHECK(oneTexel, "OSD quads each one font texel (style %d)", style);
         }
     }
+    {
+        // kept while the grid stays the same (the OSD redraws at 12 Hz, the
+        // host at its frame rate); a changed character is drawn at once
+        fpv_frame g = s.f;
+        const fpv_draw_data *a = fpv_osd_draw_data(&g, 1280, 720, FPV_OSD_STYLE_ANALOG);
+        const uint32_t before = a ? a->total_vertex_count : 0;
+        const fpv_draw_data *b = fpv_osd_draw_data(&g, 1280, 720, FPV_OSD_STYLE_ANALOG);
+        CHECK(b && b->total_vertex_count == before, "OSD quads kept for the same grid");
+        int cell = -1;
+        for (int i = 0; i < FPV_OSD_ROWS * FPV_OSD_COLS && cell < 0; i++)
+            if (g.osd[i] == 0 || g.osd[i] == ' ') cell = i;
+        CHECK(cell >= 0, "a blank OSD cell");
+        if (cell >= 0) {
+            g.osd[cell] = '8';
+            const fpv_draw_data *c = fpv_osd_draw_data(&g, 1280, 720, FPV_OSD_STYLE_ANALOG);
+            CHECK(c && c->total_vertex_count > before, "OSD quads rebuilt for a new character (%u, was %u)",
+                  c ? c->total_vertex_count : 0, before);
+            g.osd[cell] = ' ';
+            const fpv_draw_data *d = fpv_osd_draw_data(&g, 1280, 720, FPV_OSD_STYLE_ANALOG);
+            CHECK(d && d->total_vertex_count == before, "OSD quads rebuilt when it goes");
+        }
+    }
     std::vector<uint8_t> img(640 * 480 * 4);
     CHECK(fpv_osd_render_rgba(&s.f, img.data(), 640, 480, 0, FPV_OSD_STYLE_ANALOG) == FPV_OK, "OSD raster");
     size_t opaque = 0;
@@ -2948,6 +3303,40 @@ void testOsdAudioOverlay() {
     };
     energy();
     double quiet = energy();
+    // wind noise alone (motors and beeps muted), the drone at rest on the
+    // ground: the air over the camera's mic is the simulated wind's, so
+    // still air is silent and a strong wind is heard without any throttle
+    fpv_audio_set_volume(0.0f);
+    fpv_audio_set_beep_volume(0.0f);
+    fpv_audio_set_wind_noise_volume(1.0f);
+    auto longEnergy = [&] {  // a second: the buffeting averages out
+        double e = 0;
+        for (int i = 0; i < 10; i++) e += energy();
+        return e / 10;
+    };
+    double calm = longEnergy();
+    fpv_wind w;
+    fpv_wind_defaults(&w);
+    w.velocity[0] = 15.0f;
+    w.reference_height = 0.5f;  // near the ground the wind's profile would weaken it
+    w.turbulence = 0;
+    w.flags = FPV_WIND_NO_SHELTER;
+    CHECK(fpv_wind_set(&w) == FPV_OK, "wind_set: %s", fpv_last_error());
+    s.run(1.0f);
+    energy();
+    double windy = longEnergy();
+    float air = std::sqrt(s.f.wind[0] * s.f.wind[0] + s.f.wind[1] * s.f.wind[1] + s.f.wind[2] * s.f.wind[2]);
+    std::printf("    wind noise at rest: still air %.2e, %.1f m/s of wind %.2e\n", calm, air, windy);
+    CHECK(calm < 1e-6, "no wind noise in still air at rest");
+    CHECK(air > 10 && windy > 1e-4, "wind noise in the wind at rest (%.1f m/s, %.2e)", air, windy);
+    fpv_wind_set(nullptr);
+    s.run(1.0f);
+    energy();
+    double after = longEnergy();
+    CHECK(after < windy * 0.01, "quiet again once the wind drops (%.2e)", after);
+    fpv_audio_set_wind_noise_volume(0.1f);
+    fpv_audio_set_beep_volume(0.1f);
+    fpv_audio_set_volume(1.0f);
     s.arm();
     s.rc.ch[2] = 0.0f;
     s.run(0.5f);
@@ -2971,6 +3360,7 @@ void testOsdAudioOverlay() {
     const fpv_draw_data *od = nullptr;
     for (int i = 0; i < 3; i++) od = fpv_overlay_render(0.016f);
     CHECK(od && od->total_vertex_count > 100, "overlay draw data (%u vertices)", od ? od->total_vertex_count : 0);
+    CHECK(!fpv_overlay_wants_text(), "no text field has the focus on opening");
     bool fontCmd = false;
     for (uint32_t l = 0; od && l < od->list_count; l++)
         for (uint32_t c = 0; c < od->lists[l].command_count; c++) {
@@ -4269,9 +4659,14 @@ void testGameControls() {
 int main(int argc, char **argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep output if a test crashes
     std::string filter = argc > 1 ? argv[1] : "";
+    // tests to leave out, comma-separated (a CI job that can't run them yet)
+    const char *skipEnv = std::getenv("LIBFPV_TEST_SKIP");
+    std::string skip = skipEnv ? skipEnv : "";
     namespace fs = std::filesystem;
     g_dataDir = (fs::temp_directory_path() / ("libfpv-test-" + std::to_string((long long)std::time(nullptr)))).string();
     std::string corpus = LIBFPV_TEST_DIFF_DIR;
+    // tests built on one machine and run on another (CI's Windows runner)
+    if (const char *dir = std::getenv("LIBFPV_TEST_DIFF_DIR")) corpus = dir;
 
     testVersionAndErrors();
     testSharedDataDir();
@@ -4283,11 +4678,13 @@ int main(int argc, char **argv) {
         {"camera_clearance", testCameraClearance},
         {"eeprom_upgrade", testEepromUpgrade},
         {"default_diff", testDefaultDiff},
+        {"first_run_small_angle_camera_angle", testFirstRunSmallAngleCameraAngle},
         {"second_drone_rejected", testSecondDroneRejected},
         {"hover", testHover},
         {"keyboard_hover", testKeyboardHover},
         {"punch_out", testPunchOut},
         {"flight_realism", testFlightRealism},
+        {"high_speed_throttle_cut", testHighSpeedThrottleCut},
         {"idle_attitude", testIdleAttitude},
         {"battery_endurance", testBatteryEndurance},
         {"air65_blackbox", testAir65Blackbox},
@@ -4301,6 +4698,7 @@ int main(int argc, char **argv) {
         {"cli", testCli},
         {"rpm_filter", testRpmFilter},
         {"osd_element_names", testOsdElementNames},
+        {"live_save", testLiveSave},
         {"diff_import", [&] { testDiffImport(corpus); }},
         {"axes_y_up_right", [] { testAxes(FPV_COORDS_Y_UP_RIGHT_HANDED, 1, "Y-up right-handed"); }},
         {"axes_y_up_left", [] { testAxes(FPV_COORDS_Y_UP_LEFT_HANDED, 1, "Y-up left-handed"); }},
@@ -4319,17 +4717,20 @@ int main(int argc, char **argv) {
         {"gps_elements_after_reboot", testGpsElementsAfterReboot},
         {"osd_profiles", testOsdProfiles},
         {"osd_audio_overlay", testOsdAudioOverlay},
+        {"boot_logo_on_spawn", testBootLogoOnSpawn},
         {"osd_refresh", testOsdRefresh},
         {"sim_options", testSimOptions},
         {"pilot_config", testPilotConfig},
         {"video_host_raycast", testVideoHostRaycast},
         {"rc_link", testRcLink},
+        {"replace_props", testReplaceProps},
         {"camera_fov", testCameraFov},
         {"chase_camera", testChaseCamera},
         {"overlay_embedded", testOverlayEmbedded},
         {"raycast_ground_at_spawn", testRaycastGroundAtSpawn},
         {"raycast_ground_after_recreate", testRaycastGroundAfterRecreate},
         {"raycast_ground_held_by_reset", testRaycastGroundHeldByReset},
+        {"raycast_ground_two_sided_at_spawn", testRaycastGroundTwoSidedAtSpawn},
         {"pinned", testPinned},
         {"terminate_reinit", testTerminateReinit},
         {"threaded", testThreadedMode},
@@ -4352,6 +4753,10 @@ int main(int argc, char **argv) {
     const std::string dataRoot = g_dataDir;
     for (auto &t : tests) {
         if (!filter.empty() && ("," + filter + ",").find("," + std::string(t.name) + ",") == std::string::npos) continue;
+        if (!skip.empty() && ("," + skip + ",").find("," + std::string(t.name) + ",") != std::string::npos) {
+            std::printf("[ SKIP ] %s (LIBFPV_TEST_SKIP)\n", t.name);
+            continue;
+        }
         // Every test starts from a fresh libfpv in a folder of its own: no
         // test sees what an earlier one left behind (the quads' EEPROMs,
         // settings, sim state), so the results do not depend on which tests

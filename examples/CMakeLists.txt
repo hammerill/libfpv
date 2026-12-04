@@ -1,3 +1,19 @@
+if(VITA)
+  # The PS Vita benchmark (vita/bench.c), as an app: fpv_vita_bench.vpk
+  include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+  add_executable(fpv_vita_bench vita/bench.c)
+  target_link_libraries(fpv_vita_bench PRIVATE libfpv::fpv
+    vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub
+    SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppUtil_stub SceSysmodule_stub SceIofilemgr_stub
+    ScePower_stub SceCtrl_stub SceTouch_stub SceHid_stub SceMotion_stub SceAudio_stub SceAppMgr_stub
+    SceKernelThreadMgr_stub stdc++ m)
+  target_compile_definitions(fpv_vita_bench PRIVATE BENCH_LOOP_HZ=$<IF:$<BOOL:${LIBFPV_SIM_LOOP_HZ}>,${LIBFPV_SIM_LOOP_HZ},8000>)
+  vita_create_self(fpv_vita_bench.self fpv_vita_bench UNSAFE)
+  vita_create_vpk(fpv_vita_bench.vpk LFPV00001 fpv_vita_bench.self
+    VERSION 01.00 NAME "libfpv bench")
+  return()
+endif()
+
 add_executable(fpv_minimal minimal.c)
 target_link_libraries(fpv_minimal PRIVATE libfpv::fpv)
 

@@ -244,6 +244,121 @@ ship as files in split builds.
 flight model and `bfb_*` from the API again. Nothing outside libfpv depends
 on the split: the public API and the exported symbols are unchanged.
 
+### D43. Ground friction by surface
+
+D38 set the default material friction to 0.3, so that a whoop perched on
+a smooth indoor floor yaws like the logged Air65 II. But the default is
+what every surface a game doesn't classify gets, and in most games that
+is outdoor ground: the whole world became a polished floor, and quads
+slid on concrete and asphalt after a landing or a crash.
+
+The default is now 0.55: a polymer (PP, nylon, TPU) or carbon frame on
+dry concrete or asphalt. Published coefficients for plastics and carbon
+fibre on concrete are 0.5-0.6; on asphalt about the same; on rubber 0.6
+and up. The single coefficient serves both static and sliding contact,
+so it sits between the two. A table per surface is in INTEGRATION.md
+("Give each surface its friction"), from engineering friction tables for
+plastics on hard surfaces (glass and tiles 0.2-0.3, steel 0.3-0.4, wood
+0.3-0.5), field values for grass, soil, sand and gravel (0.4-0.6), and
+plastic on snow (0.1-0.2) and ice (0.02-0.1).
+
+The D38 calibration still holds: it was made on a smooth floor, and a
+game that has one sets 0.3 on it. On 0.55 the Air65 II yaws on the
+ground more slowly than on the logged floor, as a real one does on
+concrete.
+
+**Reversing it** means setting `Material::friction` back to 0.3 in
+`src/shared/world/collision.h` and the default in `include/libfpv.h`.
+
+### D42. The libfpv runtime: libfpv-server installed once, on Windows
+
+Split builds (D37) ship `libfpv-server.exe` next to the mod. Some mod
+platforms reject any upload holding an `.exe`: CurseForge's automated check
+refuses `.exe`/`.sh`/`.bat`, and mod.io's scanner flags files a game
+doesn't support. The libfpv runtime is a separately installed package that
+holds the server and its GPL assets, so such a mod ships only its DLLs.
+
+* **What it holds:** a folder per released libfpv version under
+  `%LOCALAPPDATA%\Programs\libfpv\` (`FOLDERID_UserProgramFiles`), each
+  with `libfpv-server.exe`, `libfpv-fonts\` and `libfpv-presets\`. Every
+  installer carries every released version, so each mod gets the exact
+  server it was built and tested with, and the newest installer covers
+  them all. No compatibility across versions is promised: the wire
+  protocol stays tied to one version (`wire::protocolId()`).
+* **Only 64-bit servers.** A 32-bit game's libfpv starts the
+  64-bit server. The structs that go over the wire as their bytes lay out
+  the same on i686 and x86_64 MinGW (checked with clang's
+  `-fdump-record-layouts` for both targets, plain and kamikaze builds: same
+  size, alignment and field offsets; everything holding a pointer or a
+  container is already serialized field by field). So `protocolId()` leaves
+  `sizeof(void *)` out on Windows. Elsewhere it stays in: the System V i386
+  ABI aligns a `double` to 4, so `FlightSnapshot` would differ there.
+* **The kamikaze server ships too**, as `libfpv-server-k.exe` next to the
+  plain one in each version folder (from 1.2.1; the 1.2.0 folder has
+  none). The runtime workflow builds it as a third configuration. A
+  kamikaze `libfpv.dll` looks for that name in the runtime
+  (`kRuntimeServerFile`, `remote_server.cpp`), and for `libfpv-server.exe`
+  next to itself as before. The fonts and presets are shared, so kamikaze
+  mods need nothing but their DLLs and the runtime, like plain ones.
+* **The lookup** (`splitBuildPath`, `client/util/platform.cpp`), for
+  `libfpv-server`, `libfpv-fonts` and `libfpv-presets` alike: the override
+  variable (`LIBFPV_SERVER`, `LIBFPV_FONT_DIR`,
+  `LIBFPV_SHIPPED_PRESET_DIR`), then next to the library, then the
+  runtime's folder for `LIBFPV_VERSION_STRING`. Mods that bundle the
+  server keep working unchanged, and a bundled server wins over the
+  runtime. With no server anywhere, `fpv_global_init` fails with "this mod
+  needs the libfpv runtime X.Y.Z: install it from ...", which the game can
+  show to the player.
+* **Windows only.** The platforms that filter executables matter for
+  Windows mods. Linux and macOS split builds ship the server next to the
+  library as before (`runtimeDirectory()` is empty there). Proton players
+  install the runtime into the game's prefix, where `%LOCALAPPDATA%` points.
+* **Nothing is downloaded or updated in the background.** The library never
+  fetches the runtime (Thunderstore forbids running downloaded code, and
+  it is what droppers do), and the installer has no updater. Updating
+  means running the newest installer. Renaming the server, hosting it in
+  a DLL through `rundll32` or unpacking it at run time were turned down as
+  evasion; loading it in-process would undo D37.
+* **The installer** (`tools/runtime/libfpv-runtime.iss`, Inno Setup 6) is
+  per-user (`PrivilegesRequired=lowest`, `{userpf}\libfpv`) with a fixed
+  `AppId`. Installing over an older one adds folders and keeps the others.
+  Uninstalling removes the whole `libfpv` folder; the player's settings in
+  `%APPDATA%\libfpv` stay.
+* **The pipeline** (`.github/workflows/runtime.yml`) runs after each Web
+  run on main, since the tag web.yml pushes with `GITHUB_TOKEN` starts no
+  other workflow. When `vX.Y.Z` exists without a release, it builds the
+  tagged commit with MinGW: the x64 server, the split `libfpv.dll` for
+  i686 and x64 with `libfpv.def`, and a source tarball with every
+  submodule. It runs the whole suite on Windows through the server, as a
+  64-bit client and as a 32-bit one, and checks the lookup in the
+  runtime's folder. It then takes the earlier version folders from the
+  previous release's portable ZIP (so they keep their signatures), builds
+  the installer and publishes the release. Signing through SignPath
+  Foundation is wired in but stays off until the `SIGNPATH_ENABLED`
+  repository variable is `true` (`tools/runtime/signpath/`). The new PE
+  files are signed before the installer is built, and the installer after.
+
+* **Mods that use the runtime build from a release tag** (INTEGRATION.md
+  and PUBLISHING.md say how). The lookup takes only the folder of the DLL's
+  exact version, and the runtime holds only released versions, so a mod
+  built from `main` after a version bump would ask for a runtime that
+  doesn't exist. Seen when rdr2-fpv first moved to the runtime (1.2.0,
+  2026-11-30): its release CI built `main`. It now builds the latest
+  release's tag, and its packaging refuses an untagged libfpv.
+* **Before the runtime shipped the kamikaze server** (1.2.0), the
+  integration dropped its own into the runtime's version folder as
+  `libfpv-server-kamikaze.exe` and pointed `LIBFPV_SERVER` at it. First
+  flown in rdr2-fpv on 1.2.0: the kamikaze server from the runtime folder,
+  the runtime's OSD fonts and presets, and 21 detonations and respawns in
+  one session. That proved the layout; from 1.2.1 libfpv finds
+  `libfpv-server-k.exe` itself and the workaround can go.
+
+**Why:** a mod for a platform that refuses executables can't ship a split
+build otherwise, and a closed-source mod must use the split build.
+Bundling stays the default, and it is still right for Nexus Mods,
+Thunderstore and GitHub, which accept the server. Default (in-process)
+builds don't use any of this.
+
 ## Simulation
 
 ### D3. SimITL coordinate frame
@@ -326,6 +441,12 @@ such limit.
   later OSD setting (alarms, displayport device, canvas) of an EEPROM
   saved with one profile; appended, `pgLoad` keeps them all and the new
   names start empty.
+* `0027-osd-restart-public.patch`: `osdRestartStateMachine()` is public,
+  for the opt-in boot logo on every spawn (the overlay's Configurator
+  tab, `bootLogoOnSpawn` in settings.json, off by default). The server's
+  warm-up runs Betaflight forward a few simulated seconds before a drone
+  appears, which uses up the logo's 4 s; with the option on, `SimServer`
+  restarts the OSD after the warm-up and on every spawn.
 * `0025-sitl-dshot-enable-time.patch`: in simulator builds the motors'
   enable time is at least 1 ms. 0 means "not enabled", and the simulator's
   clock reads 0 at its first boot, so DShot commands never started and
@@ -609,6 +730,67 @@ Still open:
 * Validation against a logged flight. NeuroBEM's raw Betaflight logs with
   motion-capture positions are the reference to fit next.
 
+### D47. Windmilling props past zero thrust (patch `0030`)
+
+A pilot reported that the Freestyler lost control after 2 to 3 s above
+about 130 km/h. Lowering the throttle did not slow it, and it yawed and
+drifted until it slowed down. D25 clamped thrust at zero once the axial
+inflow passed the zero-thrust speed `v0`. A lower throttle lowers `v0`, so
+at speed every prop gave exactly zero thrust. Betaflight then had no
+pitch or roll authority, and the props did not brake the quad.
+
+A real prop past `v0` windmills: the blades see negative angles of attack,
+thrust goes negative, and the airflow drives the rotor. Isolated-propeller
+tests at negative thrust (Goyal, Sinnige et al., TU Delft, 2021 and 2024)
+show both effects. The patch models them as follows:
+
+* Past `v0`, thrust is `−CW·½ρv²A·(1 − (v0/v)²)`, with `A` the prop disc.
+  It is zero at `v0` and largest for a stopped prop. `CW` = 0.3 lies
+  between a stalled stopped 3-blade prop (solidity 0.15 × flat plate 1.2,
+  about 0.18) and a freely windmilling disc (4a(1 − a) ≈ 0.36 for an axial
+  induction a ≈ 0.1, momentum theory).
+* Prop torque keeps 25 % of its static value at `v0` and falls to zero at
+  1.2 `v0` (measured shaft power crosses zero a little past zero thrust).
+  Past that, the airflow drives the rotor against the ESC's braking.
+* The no-load rpm clamp in the motor step applies only when the prop loads
+  the motor. Before, a windmilling rotor stuck at the no-load rpm.
+* A prop with negative thrust adds no propwash noise.
+* Ducts are unchanged: their lip thrust is gone at half `v0`.
+
+The thrust stays monotonic in rpm, so differential rpm keeps its sign at
+any speed. Real props stall deep past `v0` and lose some of that authority.
+A measured CT(J) table past zero thrust would replace this model.
+
+`high_speed_throttle_cut` flies the Freestyler in ACRO with air mode and
+cuts the throttle twice. The first cut is level and nose down at about
+130 km/h. The second is in a power dive, at about 140 km/h. In each case
+it then flicks full roll and full yaw for 0.25 s. The checks ask for
+1.6 g level and 1.2 g in the dive.
+
+With the patch, on libfpv 1.2.4 with the 0.3 ms ESC latency (D46):
+
+| | With the patch |
+|---|---|
+| Level, speed 1 s after the cut | 131 → 66 km/h (1.85 g) |
+| Level, uncommanded rates | 3 °/s |
+| Dive, speed 1 s after the cut | 140 → 82 km/h (1.64 g) |
+| Dive, uncommanded rates | 8 °/s |
+| Roll and yaw flick (both cases) | 571–618 °/s |
+
+Without the patch, measured on libfpv 1.1.5 with the cuts at 120 and
+134 km/h (the 2 ms ESC latency then capped the Freestyler near 125 km/h,
+D46): 1.09 g level and 0.69 g in the dive, uncommanded rates up to 44 and
+191 °/s. The test then fails both braking checks, and in the dive the
+check on uncommanded rates. The flicks pass either way (549–611 °/s), so
+they only show that the quad stays controllable.
+
+On libfpv 1.0's physics, in ACRO with air mode, the old model kept roll
+and yaw at 130 km/h: the inflow (about 37 m/s) was just under the
+zero-thrust speed at full rpm (about 41 m/s), so the motor that air mode
+speeds up still pushed. The loss of control showed in the dive and in
+ANGLE mode, where the old model wobbled at up to 146 °/s after the cut and
+then tumbled.
+
 ### D27. Battery draw and whoop punch (patch `0013`)
 
 A pilot flew the Air65 II hard for 2:30 and still read 3.8 V at hover; the
@@ -802,6 +984,37 @@ and the damage to props and motors. Both are on by default.
 
 Reversing: drop the two checks; nothing else depends on them.
 
+### D46. ESC latency of 0.3 ms (patch `0029`)
+
+SimITL modelled the ESC with a 2 ms delay and a 100 Hz low-pass on the
+motor voltage. At 35 Hz that is about 25 + 19 = 44 degrees of phase lag,
+on top of the motor's own spin-up lag. Real latency is much smaller: a
+DShot600 frame takes 27 us, and the ESC loop and one PWM period add a
+fraction of a millisecond. The winding's L/R of a 5-inch motor is about
+0.15 ms, a corner near 1 kHz. SimITL patch `0029-esc-latency.patch` sets
+0.3 ms and 1 kHz.
+
+The delay and the filter alone, run at SimITL's 8 kHz step with a sine on
+the motor command:
+
+| Frequency | Before: gain, lag | After: gain, lag |
+|---|---|---|
+| 10 Hz | 0.995, 12.7 deg | 1.000, 1.3 deg |
+| 35 Hz | 0.944, 43.7 deg | 0.999, 4.5 deg |
+| 100 Hz | 0.707, 114.8 deg | 0.995, 12.8 deg |
+
+With this repository's Betaflight 2025.12 and its default filters, the
+loop had enough margin, and the flight numbers change little: the
+freestyler-5 tops out at 143 instead of 140 km/h, and its full-throttle
+draw is 79 instead of 74 A (`flight_realism`, `battery_endurance`). The
+margin matters as soon as Betaflight's filters add lag. Bidirectional
+DShot, the RPM filter and 3 dynamic notches add that lag. With them and
+the old latency, the quads oscillated on roll at about 35 Hz at full
+throttle. The freestyler-5 then reached only 101 km/h and drew 95 A. With
+0.3 ms it flies 144 km/h at 77 A. A sweep showed that either part of the
+change alone also removes the oscillation: 0.5 ms with the 100 Hz filter,
+or 2 ms with a 500 Hz filter.
+
 ### D38. The Air65 II against its own blackbox logs
 
 The Air65 II preset was built from parts figures (D25, D27). Pilots of the
@@ -866,8 +1079,8 @@ roll and pitch; 15 ms put the power above 10 Hz and overshot there.
 **Perched yaw.** Sitting on the floor at zero throttle, full yaw turns the
 real quad at about 500 deg/s after 0.2 s. The simulator does that on a
 floor with friction 0.3-0.4; on 0.6 it turns slower. The default material
-friction is now 0.3, a smooth floor; rough ground is 0.6 where the game
-sets it (INTEGRATION.md).
+friction was then 0.3, a smooth floor, and rough ground 0.6 where the
+game set it. D43 put the default back on outdoor ground.
 
 Not changed:
 
@@ -1132,6 +1345,41 @@ system PAL, NTSC picture or not (`presetNtsc()`). The feed tells the
 renderers in `fpv_video_feed.osd_rows`; a renderer reading a libfpv older
 than it keeps 13 rows on NTSC.
 
+**How often each element changes, measured on DVRs (2026-12).** Three
+recordings of real Betaflight quads were stepped through frame by frame:
+an Air65 analog DVR (720 × 480, 60 fields a second), and two HD goggle
+recordings (30 fps), one of a 6S quad over a car park and one of a
+mountain flight with GPS coordinates on screen.
+
+- No element is refreshed on its own, slower schedule. Battery voltage
+  (per cell and total), current, throttle, RSSI dBm, LQ, altitude, GPS
+  speed and coordinates all change on one grid of OSD frames: every 5
+  fields at 60 fps and every 2 or 3 frames at 30 fps, which is 12 Hz,
+  Betaflight's `osd_framerate_hz`.
+- What looks slower comes from the value's source, not the OSD. GPS
+  values (speed, coordinates, distance) skip about one OSD frame in six,
+  as a 10 Hz GPS seen through a 12 Hz OSD does. The flight timer changes
+  once a second, and TX power, satellite count and temperature change
+  only when the value does.
+- On analog the elements of one frame land up to one field apart (the
+  throttle a field after voltage and current). The OSD chip shows a frame
+  as Betaflight draws it, an element at a time.
+
+libfpv already behaves this way: it runs Betaflight's own OSD task, so a
+headless flight shows the grid changing 12.0 times a second, every
+element in the same OSD frame, with a 10 Hz GPS (`bfb_gps_update`). It
+does not reproduce the analog stagger of a field. So nothing on the
+Betaflight side needed slowing down. The cost was on the client:
+`fpv_osd_draw_data` rebuilt its quads (about 5800 vertices of font
+pixel runs for a full layout) on every rendered frame, while the grid
+changes 12 times a second. It now keeps the last draw data while the
+grid, size, style, rows and aspect stay the same, on every platform. The
+console's glyph quads did this before. At 144 Hz this measured 12 µs a
+frame before and 1.5 µs after (Apple M-series, release build). A host
+that wants to skip re-uploading the mesh as well can compare
+`frame.osd_revision` (the analog video renderers already keep their OSD
+texture until the grid changes).
+
 ### D15b. RC packets at a link's rate; a fast Configurator (Betaflight patch `0011`, SimITL patch `0018`)
 
 SimITL's receiver used to answer "new frame" on every scheduler pass.
@@ -1318,6 +1566,62 @@ above).
 
 Reversing: `hearsFromPilot()` returning false is the old sound.
 
+### D45. Wind noise
+
+A real quad's DVR records the air rushing over the camera's microphone:
+wind noise (the audio term; "air flow" or "air resistance" in a player's
+words). It is a property of that mic, so it is heard onboard only, never
+from the pilot (D31), and it has its own volume (F8 > Camera & sound,
+`fpv_audio_set_wind_noise_volume`, 0.10 by default like the other two).
+
+**Measured.** An analog DVR recording of a 7" long-range flight down a
+mountainside, with throttle and GPS speed read off the OSD every second
+(3-98 km/h, a long steady dive at 41 % throttle). Thanks to PlatyFPV
+(u/dr_Alexpid) for reference audio.
+
+- The mic has automatic gain: the total level stays about the same
+  whatever the throttle or speed. So the wind noise can only be measured
+  against the motors: the noise floor between the motors' tones (the 30th
+  percentile of the spectrum, 60-1500 Hz) against the strongest tone. It
+  sits about 24 dB below.
+- Its spectrum: flat from 30 Hz to the mic's top, then falling: -13 dB at
+  2 kHz and -29 dB at 4 kHz.
+- Its level jumps around (buffeting) a little: the low band's envelope has
+  a standard deviation of about 4 dB at 5-11 Hz, little more than
+  band-limited noise's own.
+- With the motors on, it did not grow with the GPS speed: 4 dB *lower*
+  against the motors on the 96 km/h dive than at 25 km/h. The air over the
+  mic is mostly the props' own downwash at mid throttle (a 5" at 50 %:
+  about 4 N a motor, about 11 m/s through the disc, as fast as 40 km/h of
+  flight).
+
+**The model.** The flow over the mic is the airspeed and the downwash
+combined, `u = sqrt(|v - wind|^2 + T / (2 rho A))` (the induced velocity of
+momentum theory, rms over the motors, rho = 1.225 kg/m3, A the prop disc).
+`wind` is the air's velocity at the drone from the wind simulation (D30:
+the weather's wind with its gusts and shelter, rotor downwash, blasts), the
+same one `frame.wind` reports: hovering in a gale is noisy, flying with the
+wind is quiet, a helicopter's downwash roars. With wind off it is zero and
+the ground speed is the airspeed. The amplitude grows with u, 6 dB per
+doubling: the textbook u^2 (12 dB) would have outgrown the motors on the
+dives, which neither recording does. White noise, a 25 Hz high-pass, the
+mic's two-pole low-pass at its cutoff, and the buffeting as an
+Ornstein-Uhlenbeck random walk of the log level (5 Hz, the preset's dB as
+its standard deviation, mean power kept).
+
+**Calibration.** The synth rendered onboard at the recording's conditions
+and measured the same way: at 30 % throttle and 25 km/h the floor is 23.6
+dB under the strongest tone (recorded: 24) with a gain of 0.222. Not
+matched: the 96 km/h dive renders at 20 dB under the tones where the
+recording has 28, so that mic is likely shielded from the head-on flow;
+one level cannot hold both. The sim then plays it 50 % louder (+3.5 dB):
+`kWindGain` is 0.222 times 1.5.
+
+**Presets.** Every preset has this mic: level 1, a 750 Hz cutoff and 2 dB
+of buffeting (the measured envelope's deviation minus band-limited noise's
+own). A quad JSON can set its own, `"windNoise": {"level", "cutoffHz",
+"buffetDb"}`; none does.
+
 ### D33. The pilot: the F key, the stand-in and the piloting pose
 
 Games with a character get a standard F key (INTEGRATION.md "The pilot"):
@@ -1444,7 +1748,8 @@ Digital links use a margin above `sensitivityDbm`. HDZero breaks into
 macroblocks around 0 dB and holds below -8 dB. DJI and Walksnail
 (`freezes`) lose bitrate first (mush), then stutter and hold frames.
 
-**Rendering (`fpv_video_gl3.h`).** Two passes. The signal is drawn at the
+**Rendering (`fpv_video_gl3.h`).** Two passes (three on analog with the
+resolution effect: the camera's sensor first, below). The signal is drawn at the
 feed's raster: an analog field is 720 × 240/288, the 720 samples a goggle's
 decoder takes, and luma is limited to the camera's TVL through a 5 MHz
 baseband, about 250 cycles across, so every "1200TVL" camera looks about
@@ -1457,16 +1762,34 @@ because the flight controller's OSD chip writes into the video before the
 VTX, so it tears, rolls and drowns in snow with the picture. Pixelation
 with nearest filtering was rejected for the picture: goggles interpolate,
 and blocky pixels read as a retro game, not a video feed. The scaler keeps
-each step between two samples to about a screen pixel ("sharp bilinear")
-only where the OSD is, so its pixels stay crisp, and is plain bilinear
-over the picture: the signal pass writes 1 to alpha on samples the OSD
-covers, and the scaler reads the alpha once, filtered, at the centre of
-the four samples it blends, which sees a mark on any of them. (It used to
-be sharp over the whole picture, which at 1440 × 960 drew every field
-line as a flat band four pixels tall with a hard step to the next: the
-picture looked hard and blocky, which no goggles or DVR shows.) In both renderers
+each step between two samples to about a screen pixel ("sharp bilinear"),
+so the OSD's pixels stay crisp.
+
+The camera's sensor (2026-12). The signal used to sample the scene, which
+the game renders at the screen's resolution, at one point a sample through
+the lens, with a quarter frame line up and down: three to six of the
+scene's rows fed each field line, and only one or two were read. An edge
+then snapped to whole field lines, and a near-horizontal one (a roof
+against the sky) became a ladder of hard steps that crawled as the drone
+moved. A DVR's ladder (VID00013) has steps too, but each one is a blend of
+its two sides, because the camera's sensor gathers the light over each
+pixel's area and the camera scales that down. Making the goggles' scaler
+plain bilinear over the picture (2026-11, with an alpha mark on the OSD's
+samples to keep them sharp) only blurred the ladder: the steps were wrong
+before the upscale, so it was the wrong place for the fix, and it was
+taken out again. Now an analog field with the resolution effect is read
+from the camera's own picture: the scene through the lens into 960 × 480
+(576 PAL) pixels, each the average of 4 × 4 lens samples over its area
+(enough for a 4K scene, a few pixels to each), and the field takes its
+line between two of those frame lines, half of each (field integration,
+as interlaced cameras do), with no lens again. The OSD still goes in after
+it, as the flight controller's chip does after the camera. With the sharp
+scaler a bobbed 240-line field still shows its lines as bands about four
+pixels tall at 1080p, but each step of a ladder is now a blend instead of
+a snap. In both renderers
 (`fpv_video_gl3.h`, `fpv_video_gl2.h`) the signal shader is built as three
-programs, one per mode (lens only, analog, digital), not one that branches
+programs, one per mode (lens only, analog, digital; the camera's sensor is
+a fourth), not one that branches
 on the mode: as one, ANGLE's Direct3D 11 backend (Chrome and Edge on
 Windows) hands FXC a shader too big for it, and the browser's GPU process
 dies of a stack overflow while compiling it (found on an Intel UHD laptop,
@@ -1594,6 +1917,14 @@ things the first version got wrong. The goggles' look follows the Cobra X.
   peak (110 %), so the strokes clip to white as the DVR's do. No renderer draws the
   in-signal OSD with the host's OSD renderer any more: they build it from
   `frame.osd` and `fpv_texture_get(FPV_TEXTURE_OSD_FONT)`.
+
+  *The OSD's aspect with the resolution off (2026-12).* With "Camera
+  resolution and aspect" off the picture fills the screen, and the OSD
+  (`fpv_osd_draw_data`, and the renderers' in-signal grid under noise
+  alone) stayed 4:3: on the Air65 II it looked thin next to the 3:2 one it
+  has with the option on. It now takes the camera's display aspect
+  (`osdAspect()`, the shaders' `osdAspect`), so the OSD keeps the same
+  proportions either way; a digital link's analog-style OSD stays 4:3.
 - *Coloured glyphs.* In the DVR some glyphs come out a solid colour that
   flips to its complement every field: a green "4" then a magenta one, a
   magenta "mA" then a green one, while wide glyphs ("0", "8") stay white.
@@ -1948,6 +2279,166 @@ with `emcmake cmake`.
 
 `fpv_tests` runs on Node (`-sNODERAWFS`). All tests pass; `pinned` checks
 less on the web, where nothing can unload the module.
+
+### D44. PS Vita builds (VitaSDK)
+
+A game with source code and a Vita port can fly the drone on the console
+(docs/VITA.md). `VITA` (VitaSDK's toolchain file) turns on the same static
+path as the web (`LIBFPV_STATIC_BUILD`), with these differences:
+
+* **One object, ELF.** `gcc -r -nostdlib` with the whole core, then
+  `cmake/LocalizeHiddenElf.cmake`, the native equivalent of
+  `tools/wasm-localize-hidden.py`: hidden symbols become local except weak
+  ones. Plain `objcopy --localize-hidden` localized those too, and the
+  first build crashed at start: libstdc++'s vtable for `std::ctype<char>`
+  refers weakly to the inline `do_widen` and `do_narrow`, whose only
+  definitions were libfpv's now local copies, so its slots resolved to 0
+  and `std::regex` (preset names) called address 0. For the same reason
+  the game links pthread whole (`--whole-archive -lpthread`): libstdc++
+  refers to `pthread_cond_wait`, `pthread_once` and the rest only weakly,
+  which pulls nothing from a static library; the Runner's condition
+  variable and `std::call_once` would call 0. Check a Vita build with
+  `arm-vita-eabi-nm game.elf | grep " w "`: only toolchain hooks that are
+  tested before use (`_ITM_*`, `__register_frame_info`, ...) may remain. Betaflight's parameter groups get their
+  bounds from GNU ld's `__start_`/`__stop_` symbols for orphan sections
+  with C-identifier names, as wasm-ld gives them (betaflight patch 0024:
+  `__vita__` takes the wasm branch of `pg.h`). The game's final link
+  provides them; the host linker script (`sitl.ld`) is not needed, and the
+  sections land in the read-only segment, which `vita-elf-create` accepts.
+  The registry's entries are 4-aligned on ARM, so no padding breaks the
+  table (the reason for the script's `SUBALIGN(4)` on x86-64).
+* **A thread with its own core.** The console has three application cores
+  at 333 or 444 MHz. `std::thread` there gets pthread-embedded's default
+  stack (32 KB) and any core, so the Runner's thread is a `SimThread`
+  (`src/server/sim/sim_thread.h`): a pthread with a 1 MB stack that pins
+  itself to application core 1 at priority 72, near the top of the user
+  range (64 to 191, lower is more urgent); the game's main thread starts
+  on core 0. Other
+  platforms keep `std::thread` (the same type, aliased).
+* **4 kHz inner loop.** `LIBFPV_SIM_LOOP_HZ` (default 4000 on the Vita,
+  empty elsewhere) defines `SIMITL_LOOP_HZ` for the core: SimITL's
+  `FREQUENCY` (simitl patch 0027) and the virtual gyro's sample rate in
+  `gyroSetSampleRate`'s default branch (betaflight patch 0025) both take
+  it, so Betaflight's `targetLooptime`, every filter and the PID's dT agree
+  with the rate the loop actually runs. Changing only `FREQUENCY` would run
+  an 8 kHz-tuned flight controller at half speed. Without the variable
+  both stay at 8000, so desktop and web builds are unchanged. SimITL's
+  scheduler needed one fix for any rate under 6.4 kHz (simitl patch
+  0028): Betaflight polls for the gyro's next deadline, SimITL dropped the
+  poll and only runs the gyro task when the deadline is under
+  `schedLoopStartCycles` (at least 155 µs) away. The simulator calls the
+  scheduler once per step, exactly one gyro period before the deadline, so
+  at 4 kHz (250 µs) the gyro, filter and PID tasks never ran and arming
+  failed on `DSHOT_TELEM`, the RPM telemetry never being decoded. A
+  deadline within the period now runs at once, which at 8 kHz (125 µs) was
+  already always true.
+* **SceCtrl input** (`src/client/input/vita_backend.cpp`): one gamepad
+  "PS Vita", buttons renumbered to SDL's layout like the web backend's, so
+  mappings and the radio wizard work unchanged. Peek, not read: it never
+  blocks and never takes samples from the game.
+* **The Configurator on demand, on the local network**
+  (`LIBFPV_CONFIGURATOR_ON_DEMAND`, `src/server/core/serial_ws_lan.c`).
+  libwebsockets has no Vita port, so the Vita first had no Configurator
+  (the web's `serial_ws_web.c`). A pilot sets the console's quad up from a
+  computer, though, and the console has BSD sockets (newlib starts SceNet
+  on the first `socket()`), so libfpv serves the UARTs itself: the
+  WebSocket handshake (SHA-1, base64), binary frames, ping and close, one
+  client per port (the newest wins, as on a desktop), on one pthread
+  pinned off core 1 that polls Betaflight's replies every 2 ms while a
+  client is connected (MSP round trips ~2 ms on a desktop over loopback,
+  7-12 ms median over Wi-Fi on a Vita). The
+  UART rings are single-producer, single-consumer with acquire/release
+  indices, so the simulation thread never waits on the network. Unlike
+  the desktop's loopback-only server (simitl patch 0026), this one listens
+  on every interface, so it opens only when the player presses the
+  overlay's button and closes on terminate. SimITL's own server thread
+  stays off on the Vita (simitl patch 0027). Browsers block `ws://` from
+  app.betaflight.com to any host but localhost (mixed content), so the
+  Configurator is web-only now, so the overlay tells the player to run a
+  relay on the computer (`websocat -E -b`; docs/VITA.md) and connect the
+  page to `ws://localhost:5761`. The
+  game links SceNet, SceNetCtl (the console's IP for the address) and
+  SceSysmodule. ImGui's default shell functions are disabled (they fork a
+  process).
+* **Paths.** The shared data folder is `ux0:data/libfpv`, where homebrew
+  keeps its files; there is no library directory (no `dladdr`) and
+  nothing to pin.
+* **EEPROMs of their own.** Betaflight writes its parameter groups to the
+  EEPROM as they are in memory. VitaSDK's GCC (a bare-metal ARM EABI
+  target) defaults to `-fshort-enums`: `modeActivationCondition_t` is 6
+  bytes there and 16 on a desktop. An EEPROM copied from a PC loaded with
+  every enum-holding group misread, and the first test console could not
+  arm: no flag was raised, but ARM was no longer on AUX1. Building
+  Betaflight with `-fno-short-enums` would not do, since the enums are
+  shared with SimITL's C++ and with libstdc++ and newlib, built with short
+  enums. So Vita EEPROMs are named `<quad>.vita.eeprom`, and a desktop
+  setup comes over as text: `eeprom/<quad>.diff.txt`, imported when the
+  quad's EEPROM is made (docs/VITA.md).
+
+* **No video feed.** The analog noise and the camera's resolution are a
+  full-screen pass the console's GPU cannot afford at a playable rate:
+  `FPV_INIT_VIDEO_FEED` is cleared at init, so `fpv_frame.video_feed`
+  stays empty, and the overlay says so where its settings would be. The
+  lens stays (one texture read per pixel).
+* **The OSD, cheap to draw and redraw.** `Osd::drawData` gives the
+  console one quad per glyph, its UVs and corners inset half a texel and
+  half a font pixel, and returns the last mesh while the screen, the size
+  and the style are unchanged; the desktop's per-pixel runs (crisp at any
+  scale) cost the vitaGL game a frame's worth of vertices. Betaflight
+  redraws the OSD at most every 0.4 s on the Vita (betaflight patch 0026,
+  `SIMITL_OSD_MIN_INTERVAL_US`): the full redraw rate before D15b, which
+  the 12 Hz default brought back to a core with no time to spare.
+* **A touch overlay.** The front screen is the mouse, and ImGui would
+  drag the window with it. On the Vita a window moves only by its title
+  bar (`ConfigWindowsMoveFromTitleBarOnly`), and `Overlay::touchScroll`
+  turns a vertical drag into scrolling the window under the finger (or the
+  nearest one round it that scrolls), dropping the press it began with so
+  the button under it does not fire. A press on a window's empty space
+  holds its move handle, which claims every arrow key as a slider does
+  (`ActiveIdUsingNavDirMask`); the first version took it for one and
+  never scrolled. Sliders, drags, text fields and scrollbars keep their
+  drags, and the OSD layout grid places an element on release.
+  `fpv_overlay_wants_text()` (every platform) tells a game with an
+  on-screen keyboard when to show it.
+
+**Contacts: one gather for the whole drone.** On the console, flying low was slow motion: the 1 kHz thread kept real
+time in the open but fell to 45-75 % of it near the ground and under a
+bridge. A per-part timer of `Flight::step` (2000-step averages, 444 MHz)
+gave Betaflight and SimITL ~310 µs per 1 ms step, ground effect and wind
+10-70 µs, the rest ~50 µs, and contacts 0 µs in the open but 400-2100 µs
+near geometry. `resolveContacts` asked the collision world once per shape
+sphere (about 60, 48 of them the 4 mm duct and prop-tip spheres), each
+walking the static BVH from its root, at least twice a step (more with
+substeps). A level of large triangles makes those walks long: big boxes
+overlap a lot, and each overlapping leaf costs closest-point tests.
+
+Now each `resolveContacts` gathers the static triangles that may reach the
+box round every sphere once (`CollisionWorld::gatherStatic`), with each
+triangle's box and plane, and every sphere reads that list: the box test,
+then the plane's distance (a large slanted wall's box takes in much it
+doesn't), then `addTri` as before. The tree's leaves come in the same
+order for any smaller box inside the gather's, and both tests drop only
+triangles `addTri` would (each with a 1 mm margin above rounding), so the
+contacts, their order and the solver's result are unchanged: a scripted
+flight skimming the ground, through a bridge's span and wedged against
+its deck and pier gives bit-identical states before and after. On the
+console the gather alone brought contacts to ~100-700 µs and real time
+back except in short stretches by walls; the plane test came after
+(contacts in that flight cost nothing measurable on a desktop since).
+Objects and proxy planes keep their per-sphere path (cheap, and the
+console's game has neither).
+
+The motor synth's cost mattered here too: it evaluated about 30 double
+precision sines per stereo sample. It now runs in single precision on
+every platform, one `sin`/`cos` pair per motor and sample, the six
+blade-pass harmonics by the recurrence sin(kx) = 2 cos(x) sin((k-1)x) -
+sin((k-2)x), phases in turns in [0, 1), the wobble only for a damaged
+prop, and the reverb's ring buffers wrap by comparison (the Cortex-A9 has
+no integer divide). Against the double-precision synth, three scenarios
+(hover, rpm sweep with a damaged prop, pilot view with reverb) give the
+same RMS level per channel to four digits and spectra within 0.01 dB
+from 50 Hz to 16 kHz; it is 1.6 times faster on an Apple M-series CPU,
+more on CPUs with slow double-precision libm.
 
 ## Modes
 

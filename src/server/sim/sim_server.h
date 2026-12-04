@@ -38,11 +38,14 @@ public:
     std::vector<std::string> armingDisableFlagNames() override;
     std::vector<int16_t> debugValues() override;
     ConfiguratorStatus configurator() override;
+    ConfiguratorLan configuratorLan() override;
+    bool setConfiguratorLan(bool open) override;
 
     void spawn(const DronePreset &preset, Vec3 pos, Quat rot, Vec3 pilot) override;
     void despawn() override;
     void reset(Vec3 pos, Quat rot) override;
     void repair() override;
+    void replaceProps() override;
     void damageProps(int motor, float amount) override;
     void setPilotPosition(Vec3 pos) override;
     void push(Vec3 velocity, bool replace) override;
@@ -52,6 +55,7 @@ public:
     void setWind(const WindState &state) override;
     void addBlast(Vec3 pos, float radius) override;
     void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) override;
+    void setBootLogoOnSpawn(bool on) override;
     void setHostObstruction(const HostObstruction &o) override;
 
     void worldSetMaterial(uint8_t id, const Material &m) override;
@@ -101,7 +105,9 @@ private:
     Flight m_flight;
     Runner m_runner{m_flight, m_input};
     ServerConfig m_cfg;
+    bool m_bootLogoOnSpawn = false;  // simulation thread (setBootLogoOnSpawn)
     std::string m_activeEeprom;
+    std::string m_lanError;  // why the Configurator's port did not open on the local network
 };
 
 }  // namespace fpv

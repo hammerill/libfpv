@@ -48,6 +48,16 @@ struct ConfiguratorStatus {
     int clientCount = 0;
 };
 
+// The Configurator's port opened on demand on the local network, from the
+// overlay (LIBFPV_CONFIGURATOR_ON_DEMAND builds: the PS Vita). Other builds
+// serve it on loopback from init and leave it unavailable.
+struct ConfiguratorLan {
+    bool available = false;
+    bool open = false;
+    std::string host;   // this device's address on the network, "" when none
+    std::string error;  // why the last open failed
+};
+
 // What the client tells the simulation about the game's own raycast (frame.cpp):
 // the video and RC links' obstruction, dB lost; < 0 = none (no host raycast).
 struct HostObstruction {
@@ -94,6 +104,13 @@ public:
     // diagnostic, like the blackbox's debug fields.
     virtual std::vector<int16_t> debugValues() = 0;
     virtual ConfiguratorStatus configurator() = 0;
+    virtual ConfiguratorLan configuratorLan() { return {}; }
+    // Opens or closes it; false (with the reason in configuratorLan().error)
+    // when it cannot open.
+    virtual bool setConfiguratorLan(bool open) {
+        (void)open;
+        return false;
+    }
 
     // --- the drone ------------------------------------------------------------------
     // Spawns `preset` resting on its lowest point at pos (internal frame).
@@ -102,6 +119,7 @@ public:
     // Puts the drone back at pos and starts a new flight (the OSD timer).
     virtual void reset(Vec3 pos, Quat rot) = 0;
     virtual void repair() = 0;
+    virtual void replaceProps() = 0;  // new propellers only: the battery stays
     virtual void damageProps(int motor, float amount) = 0;
     virtual void setPilotPosition(Vec3 pos) = 0;
     virtual void push(Vec3 velocity, bool replace) = 0;
@@ -111,6 +129,9 @@ public:
     virtual void setWind(const WindState &state) = 0;
     virtual void addBlast(Vec3 pos, float radius) = 0;
     virtual void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) = 0;
+    // Betaflight's boot logo on every spawn, as a real quad at power-up (off:
+    // the warm-up's simulated seconds use it up before the drone appears).
+    virtual void setBootLogoOnSpawn(bool on) = 0;
     virtual void setHostObstruction(const HostObstruction &o) = 0;
 
     // --- the collision world ------------------------------------------------------------

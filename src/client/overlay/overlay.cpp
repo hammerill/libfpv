@@ -9,6 +9,9 @@
 #include <cstring>
 
 #include "imgui.h"
+#if defined(__vita__)
+#include "imgui_internal.h"
+#endif
 #include "lib.h"
 #include "osd/osd.h"
 #include "overlay/osd_element_names.h"
@@ -159,6 +162,11 @@ void Overlay::ensureContext() {
     io.BackendRendererName = "libfpv-host";
     io.MouseDrawCursor = true;  // games usually hide the OS cursor
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+#if defined(__vita__)
+    // the touch screen: a drag on a window scrolls it (touchScroll), so it
+    // moves only by its title bar
+    io.ConfigWindowsMoveFromTitleBarOnly = true;
+#endif
 #if defined(__EMSCRIPTEN__)
     // Copy goes to the system clipboard. Browsers only read it
     // asynchronously, so Ctrl+V is handled in key() and ImGui's own paste
@@ -250,6 +258,14 @@ void Overlay::text(const char *utf8) {
 }
 
 bool Overlay::capturingKey() const { return m_rebindingToggle || !m_rebindingControl.empty(); }
+
+bool Overlay::wantsText() {
+    if (!m_open || !m_ctx) return false;
+    WITH_CTX;
+    bool wants = ImGui::GetIO().WantTextInput;
+    END_CTX;
+    return wants;
+}
 
 void Overlay::key(int k, bool down) {
     if (!m_rebindingControl.empty() && down) {
@@ -643,7 +659,7 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
     if (m_showRawAxes) {
         for (size_t i = 0; i < dev->axes.size(); i++) {
             char lbl[16];
-            snprintf(lbl, sizeof lbl, "axis %zu", i + 1);
+            snprintf(lbl, sizeof lbl, "axis %lu", (unsigned long)(i + 1));
             ImGui::ProgressBar((dev->axes[i] + 1) * 0.5f, ImVec2(ImGui::GetFontSize() * 10, 0), lbl);
         }
     }
@@ -1316,7 +1332,7 @@ void Overlay::tabTuning() {
         changed = true;
     }
     if (ImGui::IsItemDeactivatedAfterEdit()) release = true;
-    if (changed || release) m_bf.run(std::string("simplified_tuning apply\n") + (release ? "save\n" : ""));
+    if (changed || release) m_bf.run(std::string("simplified_tuning apply\n") + (release ? "save noreboot\n" : ""));
     sectionTitle("Angle mode");
     int angle = m_bf.num("angle_limit", 60);
     if (ImGui::SliderInt("Max angle", &angle, 10, 85)) m_bf.set("angle_limit", angle, false);
@@ -1325,7 +1341,7 @@ void Overlay::tabTuning() {
         for (auto &s : sliders) m_bf.set(s.name, 100, false);
         m_bf.set("simplified_gyro_filter_multiplier", 100, false);
         m_bf.set("simplified_dterm_filter_multiplier", 100, false);
-        m_bf.run("simplified_tuning apply\nsave\n");
+        m_bf.run("simplified_tuning apply\nsave noreboot\n");
     }
     ImGui::TextDisabled("Full PID and filter control: Betaflight Configurator (see its tab).");
 }
@@ -1461,8 +1477,15 @@ void Overlay::tabOsd() {
             dl->AddRect(a, ImVec2(a.x + cw, a.y + chh), IM_COL32(255, 220, 60, 255));
         }
     }
+#if defined(__vita__)
+    // on release, as a button: a finger that scrolls the page from here
+    // places nothing (touchScroll drops the press)
+    bool place = ImGui::InvisibleButton("osdgrid", size);
+#else
     ImGui::InvisibleButton("osdgrid", size);
-    if (ImGui::IsItemClicked() && haveSel) {
+    bool place = ImGui::IsItemClicked();
+#endif
+    if (place && haveSel) {
         ImVec2 m = ImGui::GetIO().MousePos;
         int c = std::clamp((int)((m.x - p0.x) / cw), 0, FPV_OSD_COLS - 1);
         int r = std::clamp((int)((m.y - p0.y) / chh), 0, rows - 1);
@@ -1547,7 +1570,22 @@ void Overlay::tabCamera() {
         L.settings.cameraFov = -1;
         L.settings.cameraFisheye = Settings{}.cameraFisheye;
         saveSettings();
+        done = true;
     }
+    // Betaflight's FPV camera angle follows the uptilt (FPV ANGLE MIX mode)
+    m_cameraAnglePending |= done;
+    bool armed = false;
+    if (m_cameraAnglePending && L.droneExists) {
+        FlightSnapshot prev, cur;
+        double prevWall, curWall;
+        L.server->snapshots(prev, prevWall, cur, curWall);
+        armed = cur.armed;
+    }
+    if (m_cameraAnglePending && !armed) {
+        syncBetaflightCameraAngle();
+        m_cameraAnglePending = false;
+    }
+    if (m_cameraAnglePending) ImGui::TextDisabled("Betaflight's FPV camera angle follows when you disarm");
     sectionTitle("Chase camera");
     bool chaseDone = false;
     ImGui::SliderFloat("Distance behind (m)", &L.settings.chaseDistance, 0.5f, 6.0f, "%.1f");
@@ -1571,6 +1609,10 @@ void Overlay::tabCamera() {
     if (ImGui::SliderFloat("Beep volume", &L.settings.beepVolume, 0, 1.5f)) fpv_audio_set_beep_volume(L.settings.beepVolume);
     if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
     ImGui::TextDisabled("Betaflight's other beeps: arming, low battery, failsafe.");
+    if (ImGui::SliderFloat("Wind noise volume", &L.settings.windNoiseVolume, 0, 1.5f))
+        fpv_audio_set_wind_noise_volume(L.settings.windNoiseVolume);
+    if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
+    ImGui::TextDisabled("The air over the camera's microphone, heard onboard: louder with airspeed and throttle.");
     const char *hearModes[] = {"Auto", "The drone", "The pilot"};
     int hear = (int)L.settings.hearFrom;
     if (ImGui::Combo("Hear the drone from", &hear, hearModes, 3)) {
@@ -1586,7 +1628,11 @@ void Overlay::tabCamera() {
     const fpv_video_feed &vf = f.video_feed;
     const bool analog = !p.vtx.digital;
     if (!(L.config.flags & FPV_INIT_VIDEO_FEED)) {
+#if defined(__vita__)
+        ImGui::TextDisabled("Video noise and camera resolution: not on the PS Vita");
+#else
         ImGui::TextDisabled("Video noise and camera resolution: not drawn by this game");
+#endif
     } else {
         if (ImGui::Checkbox(analog ? "Analog video noise" : "Digital link breakup", &L.settings.videoNoise)) saveSettings();
         ImGui::TextDisabled(analog ? "Snow, sparkles, torn and rolling lines, colour loss: with range, walls, "
@@ -1666,6 +1712,18 @@ void Overlay::tabControls() {
 }
 
 void Overlay::tabConfigurator() {
+    configuratorConnection();
+    // libfpv's own, for every quad (settings.json): off by default
+    sectionTitle("Power-up");
+    Lib &L = lib();
+    if (ImGui::Checkbox("Boot logo on every spawn", &L.settings.bootLogoOnSpawn)) {
+        applySimOptions();
+        saveSettings();
+    }
+    ImGui::TextDisabled("Betaflight's logo for its first 4 seconds, as a real quad shows at power-up.");
+}
+
+void Overlay::configuratorConnection() {
     fpv_configurator_info info{};
     info.struct_size = sizeof(info);
     fpv_configurator_get_info(&info);
@@ -1675,9 +1733,18 @@ void Overlay::tabConfigurator() {
             "Betaflight Configurator cannot connect to a game running in a web browser: browsers do not let a page "
             "accept connections. Every setting is still Betaflight's own: use the other tabs, the Betaflight CLI or "
             "a `diff all` in Import & CLI, or the desktop version of this game for the Configurator.");
+#elif defined(__vita__)
+        ImGui::TextWrapped(
+            "Betaflight Configurator cannot connect to this game. Every setting is still Betaflight's own: use the "
+            "other tabs, the Betaflight CLI or a `diff all` in Import & CLI.");
 #else
         ImGui::TextWrapped("The Configurator connection is disabled by the game.");
 #endif
+        return;
+    }
+    ConfiguratorLan lan = lib().server->configuratorLan();
+    if (lan.available) {
+        tabConfiguratorLan(info, lan);
         return;
     }
     ImGui::Text("Address: %s", info.url);
@@ -1685,11 +1752,43 @@ void Overlay::tabConfigurator() {
     if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(info.url);
     ImGui::Text("Connected: %s", info.client_count > 0 ? "yes" : "no");
     sectionTitle("Connect Betaflight Configurator");
-    ImGui::TextWrapped("1. Open Betaflight Configurator (app.betaflight.com or the desktop app).");
+    ImGui::TextWrapped("1. Open Betaflight Configurator (app.betaflight.com).");
     ImGui::TextWrapped("2. In Options, enable \"manual connection mode\".");
     ImGui::TextWrapped("3. Choose \"Manual Selection\", enter %s as the port and press Connect.", info.url);
     ImGui::TextWrapped("Everything you change there is the same configuration as this overlay. Keep the motor "
                        "protocol on DShot (or PWM) and ARM on AUX1.");
+    if (ImGui::Button("Reboot Betaflight")) {
+        lib().server->reboot();
+    }
+}
+
+// The port opened on demand on the local network (the PS Vita): the
+// Configurator runs on a computer on the same network.
+void Overlay::tabConfiguratorLan(const fpv_configurator_info &info, const ConfiguratorLan &lan) {
+    if (!lan.open) {
+        ImGui::TextWrapped("Connect Betaflight Configurator from a computer on the same Wi-Fi network: open "
+                           "Betaflight's port on the local network, then connect to the address shown here.");
+        ImGui::TextWrapped("While it is open, anyone on that network can change this quad's setup. It closes "
+                           "when the game quits.");
+        if (ImGui::Button("Open the port on the local network")) lib().server->setConfiguratorLan(true);
+        if (!lan.error.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", lan.error.c_str());
+        return;
+    }
+    ImGui::Text("Address: %s", info.url);
+    ImGui::Text("Connected: %s", info.client_count > 0 ? "yes" : "no");
+    if (ImGui::Button("Close the port")) lib().server->setConfiguratorLan(false);
+    sectionTitle("Connect Betaflight Configurator");
+    ImGui::TextWrapped("On a computer on the same network:");
+    ImGui::TextWrapped("1. Run a relay from that computer's localhost to this address (app.betaflight.com is a "
+                       "secure page, which may only connect to its own computer), such as websocat:");
+    ImGui::Indent();
+    ImGui::TextWrapped("websocat -E -b ws-l:127.0.0.1:%d %s", info.port, info.url);
+    ImGui::Unindent();
+    ImGui::TextWrapped("2. Open app.betaflight.com. In Options, enable \"manual connection mode\", choose \"Manual "
+                       "Selection\" and enter ws://localhost:%d as the port.", info.port);
+    ImGui::TextWrapped("3. Press Connect.");
+    ImGui::TextWrapped("Everything you change there is the same configuration as this overlay. Keep the motor "
+                       "protocol on PWM and ARM on AUX1.");
     if (ImGui::Button("Reboot Betaflight")) {
         lib().server->reboot();
     }
@@ -1705,6 +1804,8 @@ std::string buildFlavour() {
     std::string s;
 #if defined(__EMSCRIPTEN__)
     s = "Web (WebAssembly)";
+#elif defined(__vita__)
+    s = "PS Vita";
 #elif defined(_WIN32)
     s = "Windows";
 #elif defined(__APPLE__)
@@ -1744,6 +1845,8 @@ std::string buildFlavour() {
     s += ", SDL3 input";
 #elif defined(__EMSCRIPTEN__)
     s += ", Gamepad API input";
+#elif defined(__vita__)
+    s += ", SceCtrl input";
 #else
     s += ", no device input";
 #endif
@@ -1830,7 +1933,7 @@ void Overlay::tabAbout() {
 #if defined(LIBFPV_WITH_SDL)
     credit("SDL3", "zlib", "radios and gamepads");
 #endif
-#if !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__) && !defined(__vita__)
     credit("libwebsockets", "MIT", "the Betaflight Configurator connection");
 #endif
     credit("{fmt}", "MIT", "text formatting");
@@ -2008,6 +2111,53 @@ const fpv_draw_data *Overlay::convert() {
     return m_draw.finish(m_w, m_h);
 }
 
+#if defined(__vita__)
+// Touch scrolling: ImGui knows a mouse, and a finger dragged over a window
+// would move it. A drag mostly up or down, past a few pixels, scrolls the
+// window it started on instead (or the nearest one round it that scrolls),
+// and the press it began with is dropped: the button under the finger is
+// not clicked when it lifts. A drag that started on a slider, a drag field,
+// a text field, a scrollbar or the title bar keeps what it does.
+void Overlay::touchScroll() {
+    ImGuiContext &g = *GImGui;
+    ImGuiIO &io = g.IO;
+    if (!io.MouseDown[0]) {
+        m_touchScrolling = false;
+        m_touchWindow = nullptr;
+        return;
+    }
+    const ImVec2 pos = io.MousePos;
+    if (io.MouseClicked[0]) {
+        m_touchScrolling = false;
+        m_touchWindow = g.HoveredWindow;
+        m_touchStartX = pos.x;
+        m_touchStartY = m_touchLastY = pos.y;
+        return;
+    }
+    if (!m_touchWindow) return;
+    if (!m_touchScrolling) {
+        const float dx = pos.x - m_touchStartX, dy = pos.y - m_touchStartY;
+        if (std::fabs(dy) < 10.0f * m_scale || std::fabs(dy) < std::fabs(dx)) return;
+        // a press on a window's empty space or text holds its move handle,
+        // which claims every key as a slider does; it isn't moving it
+        // (title bar only) and is dropped like a button's press
+        const bool onWindow = g.ActiveIdWindow && g.ActiveId == g.ActiveIdWindow->MoveId;
+        if (g.MovingWindow || (g.ActiveId && !onWindow && g.ActiveIdUsingNavDirMask)) return;  // title bar, slider, text
+        ImGuiWindow *w = m_touchWindow;
+        while (w && w->ScrollMax.y <= 0 && (w->Flags & ImGuiWindowFlags_ChildWindow)) w = w->ParentWindow;
+        if (!w || w->ScrollMax.y <= 0) return;
+        for (ImGuiWindow *s = m_touchWindow; s; s = s->ParentWindow)
+            if (g.ActiveId && g.ActiveId == ImGui::GetWindowScrollbarID(s, ImGuiAxis_Y)) return;
+        if (g.ActiveId) ImGui::ClearActiveID();
+        m_touchWindow = w;
+        m_touchScrolling = true;
+        m_touchLastY = m_touchStartY;  // the content catches up with the finger
+    }
+    ImGui::SetScrollY(m_touchWindow, m_touchWindow->Scroll.y - (pos.y - m_touchLastY));
+    m_touchLastY = pos.y;
+}
+#endif
+
 const fpv_draw_data *Overlay::render(float dt) {
     Lib &L = lib();
     // a newly connected, unmapped radio opens the setup wizard once
@@ -2028,6 +2178,9 @@ const fpv_draw_data *Overlay::render(float dt) {
     ImGui::GetStyle().FontScaleMain = m_scale;
     m_time += io.DeltaTime;
     ImGui::NewFrame();
+#if defined(__vita__)
+    if (m_open) touchScroll();
+#endif
     if (m_collision.on()) m_collision.draw(ImGui::GetBackgroundDrawList(), m_w, m_h, m_time);
     if (m_open) buildUi();
     ImGui::Render();

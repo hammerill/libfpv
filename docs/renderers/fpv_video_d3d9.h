@@ -54,18 +54,21 @@ typedef void (*fpv_video_d3d9_osd_fn)(void *user, IDirect3DDevice9 *dev, const f
                                       float height);
 
 typedef struct fpv_video_d3d9 {
-    /* compiled shaders: signal for modes 0 (lens only), 1 (analog), 2 (digital), present, the quad's vs */
-    void *code[5];
-    unsigned int code_size[5];
+    /* compiled shaders: signal for modes 0 (lens only), 1 (analog), 2 (digital), present, the quad's
+       vs, and the camera's sensor (signal MODE 3) */
+    void *code[6];
+    unsigned int code_size[6];
     int compiled;                     /* 1 ok, -1 failed, 0 not yet */
     /* device resources */
     int tried, ok;
-    IDirect3DPixelShader9 *ps[4];
+    IDirect3DPixelShader9 *ps[5];     /* the signal's modes 0 to 2, present, the sensor */
     IDirect3DVertexShader9 *vs;
     IDirect3DVertexDeclaration9 *decl;
     IDirect3DStateBlock9 *state;
     IDirect3DTexture9 *tex[2];        /* the signal, ping-pong: [cur] is the latest */
     int cur, raster_w, raster_h;
+    IDirect3DTexture9 *sensor;        /* the camera's sensor, analog with the resolution effect */
+    int sensor_w, sensor_h;
     IDirect3DTexture9 *osd;           /* the OSD chip's picture, analog */
     int osd_lines;
     unsigned char osd_grid[FPV_OSD_ROWS * FPV_OSD_COLS];
@@ -111,7 +114,8 @@ void fpv_video_d3d9_shutdown(fpv_video_d3d9 *v);
 #endif
 
 /* The signal: one pixel of the feed's raster per fragment. Compiled once per
- * mode (MODE 0 lens only, 1 analog, 2 digital), so each fits ps_3_0's slots.
+ * mode (MODE 0 lens only, 1 analog, 2 digital; 3 is the camera's sensor,
+ * drawn before an analog field with the resolution effect), so each fits ps_3_0's slots.
  * The GLSL's conventions are kept (picture coordinates 0..1 with y up); y is
  * flipped only where a texture is read at picture coordinates (S()). */
 static const char *fpv_video_d3d9__signal_ps = R"hlsl(
@@ -145,6 +149,8 @@ float lineRows : register(c21);     // rows of the lines texture
 float4 uiRect : register(c22);      // the picture in the UI's screen: x, y, width, height (0: no UI)
 float osdLines : register(c23);     // rows of the OSD chip's picture
 float4 upset : register(c24);       // chroma boost, tint I, Q, hue sweep (turns)
+float direct : register(c25);       // scene is the camera sensor's picture: no lens, edges clamped
+float osdAspect : register(c26);    // the aspect the signal (and the OSD in it) is shown at
 
 static const float PI = 3.14159265;
 // Dave Hoskins' hash without sine: the same on every GPU
@@ -163,6 +169,7 @@ float2 sceneUv(float2 p) {
   return d + 0.5;
 }
 float3 lensTap(float2 p) {
+  [branch] if (direct > 0.5) return S(scene, p).rgb;
   float2 s = sceneUv(p);
   float3 c = S(scene, s).rgb;
   return (s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0) ? float3(0.0, 0.0, 0.0) : c;
@@ -186,13 +193,14 @@ float3 tap(float2 p) { return withUi(lensTap(p), p); }
 // own frame line (interlaced, as the chip writes it) between the four nearest font
 // pixels, each step kept to about a sample or a line, so every glyph row stays and the
 // edges crisp. x 0..1 across the line, line from the top. Over a picture of another
-// aspect (resolution off) the grid stays 4:3.
+// aspect (resolution off) the grid keeps the aspect the goggles show the signal at
+// (osdAspect: 4:3, or 3:2 for a 4:3 camera on a 720 x 480 DVR), as with it on.
 float4 osdTexel(float i, float ln) {
   return (i < 0.0 || i >= 360.0 || ln < 0.0 || ln >= osdLines) ? float4(0.0, 0.0, 0.0, 0.0)
                                  : tex2Dlod(osd, float4((i + 0.5) / 360.0, (ln + 0.5) / osdLines, 0.0, 0.0));
 }
 float4 osdChip(float x, float fieldLine) {
-  if (res < 0.5) x = (x - 0.5) * picAspect / (4.0 / 3.0) + 0.5;
+  if (res < 0.5) x = (x - 0.5) * picAspect / osdAspect + 0.5;
   if (osdIn < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
   // the grid's scale across and down, column 0 (samples) and row 0 (frame lines)
   float2 S = float2(1.0, 1.0); float left = 9.0, top = activeLines < 288.0 ? -4.0 : activeLines - osdLines;
@@ -216,7 +224,6 @@ float3 toRgb(float3 y) {
 }
 
 #if MODE == 1
-static float osdMark = 0.0;  // the OSD covers this sample: the scaler keeps it crisp
 float3 analog(float2 uv) {
   float2 px = floor(uv * raster);
   // the field line this pixel shows (from the top) and, when the picture
@@ -233,7 +240,9 @@ float3 analog(float2 uv) {
   float shift = noise > 0.5 ? (floor(t1.r * 255.0 + 0.5) * 256.0 + floor(t1.g * 255.0 + 0.5)) / 65535.0 * 0.5 - 0.25 : 0.0;
   bool blank = rolled >= activeLines;  // the vertical blanking: a black bar
   // where the line sits in the camera's picture: interlaced, a field carries every other line
-  float yTop = res > 0.5 ? (2.0 * ln + parity + 0.5) / (2.0 * activeLines) : rolled / activeLines;
+  // (with the resolution effect, the camera's field integration: a field line is the sum of
+  // two of the sensor's frame lines, 2 line + parity and the next, read between them)
+  float yTop = res > 0.5 ? (2.0 * ln + parity + 1.0) / (2.0 * activeLines) : rolled / activeLines;
   float x = (res > 0.5 ? (px.x + 0.5) / raster.x : uv.x) + shift;
   // a line torn past its end shows the black porch, then the next line's start
   bool porch = false;
@@ -244,12 +253,12 @@ float3 analog(float2 uv) {
   float2 carrier = float2(cos(ph), sin(ph));
   [branch] if (res > 0.5) {
     // the camera and the link: luma limited to lumaCycles (about -6 dB there), colour
-    // to chromaCycles, colour a little late; a quarter line up and down against vertical aliasing
-    float sl = 0.25 / lumaCycles, sc = 0.35 / chromaCycles, dv = 0.25 / (2.0 * activeLines);
+    // to chromaCycles, colour a little late
+    float sl = 0.25 / lumaCycles, sc = 0.35 / chromaCycles;
     float Y = 0.0, Yring = 0.0, wsum = 0.0; float3 wide = float3(0.0, 0.0, 0.0); float wcs = 0.0;
     [loop] for (int i = -3; i <= 3; i++) {
       float fi = float(i); float w = exp(-0.5 * (fi * 0.75) * (fi * 0.75));
-      float2 q = p + float2(fi * 0.75 * sl, frac(abs(fi) * 0.5) > 0.25 ? dv : -dv);
+      float2 q = p + float2(fi * 0.75 * sl, 0.0);
       float y = luma(tap(q));
       Y += w * y; wsum += w; if (abs(fi) >= 2.0) Yring += y * 0.25;
       wide += w * tap(p + float2(fi * 0.75 * sc + 0.3 * sc, 0.0)); wcs += w;
@@ -281,7 +290,7 @@ float3 analog(float2 uv) {
     float y0 = yiq.x;
     yiq.x = yiq.x * (1.0 - a) + oy;
     yiq.yz *= 1.0 - a;
-    osdA = a; osdMark = a > 0.0 ? 1.0 : 0.0;
+    osdA = a;
     // NTSC cross-colour: the decoder's notch can't tell the OSD's one-pixel strokes (near
     // the subcarrier's period) from colour, and demodulates them into a solid hue over a
     // glyph, set by where its strokes sit against the subcarrier; the subcarrier turns half
@@ -411,18 +420,33 @@ float3 digitalPix(float2 uv) {
 }
 #endif
 
+#if MODE == 3
+// The camera's sensor, at its own pixels (raster): each pixel gathers the light over its
+// whole area, so an edge that crosses it gives a value between its sides. The scene is
+// at the screen's resolution, several of its pixels to one of the sensor's; sampled at
+// one point a pixel, edges would snap to whole lines (hard stair steps, crawling).
+float3 sensor(float2 uv) {
+  float3 c = float3(0.0, 0.0, 0.0);
+  for (int j = 0; j < 4; j++)
+    for (int i = 0; i < 4; i++) c += tap(saturate(uv + (float2(i, j) - 1.5) * 0.25 / raster));
+  return c / 16.0;
+}
+#endif
+
 float4 main(float2 vpos : VPOS) : COLOR {
   // GL's uv: pixel centres, y up
   float2 uv = float2((vpos.x + 0.5) / raster.x, 1.0 - (vpos.y + 0.5) / raster.y);
 #if MODE == 1
-  float3 c = analog(uv); float mark = osdMark;
+  float3 c = analog(uv);
 #elif MODE == 2
-  float3 c = digitalPix(uv); float mark = 0.0;
+  float3 c = digitalPix(uv);
+#elif MODE == 3
+  float3 c = sensor(uv);
 #else
-  float3 c = tap(uv); float mark = 0.0;
+  float3 c = tap(uv);
   if (osdIn > 0.5) { float4 od = osdTap(uv); c = c * (1.0 - od.a) + od.rgb; }
 #endif
-  return float4(c, mark);
+  return float4(c, 1.0);
 }
 )hlsl";
 
@@ -441,13 +465,10 @@ float4 main(float2 vpos : VPOS) : COLOR {
     float fromTop = (1.0 - p.y) * rows.x - 0.5 * rows.y;
     p.y = 1.0 - fromTop / rows.x;
   }
-  // the goggles' scaler: bilinear, a soft picture. Where the OSD sits (the signal's
-  // alpha marks its samples; one filtered fetch at the four samples' centre sees any of
-  // them) each step between two samples is kept to about a screen pixel: crisp pixels.
-  float2 t = p * texSize - 0.5; float2 i = floor(t); float2 f = t - i;
-  float2 m = (i + 1.0) / texSize;
-  if (tex2Dlod(signal, float4(m.x, 1.0 - m.y, 0.0, 0.0)).a > 0.01)
-    f = saturate((f - 0.5) * max(rect.zw / texSize, float2(1.0, 1.0)) + 0.5);
+  // the goggles' scaler: bilinear, but each step between two samples kept to about a
+  // screen pixel, so the OSD's pixels stay crisp; the camera's picture is soft already
+  float2 t = p * texSize - 0.5; float2 i = floor(t);
+  float2 f = saturate((t - i - 0.5) * max(rect.zw / texSize, float2(1.0, 1.0)) + 0.5);
   float2 q = (i + f + 0.5) / texSize;
   return float4(tex2Dlod(signal, float4(q.x, 1.0 - q.y, 0.0, 0.0)).rgb, 1.0);
 }
@@ -496,7 +517,8 @@ int fpv_video_d3d9_compile(fpv_video_d3d9 *v) {
              fpv_video_d3d9__compile1(fn, fpv_video_d3d9__signal_ps, "1", "ps_3_0", &v->code[1], &v->code_size[1]) &&
              fpv_video_d3d9__compile1(fn, fpv_video_d3d9__signal_ps, "2", "ps_3_0", &v->code[2], &v->code_size[2]) &&
              fpv_video_d3d9__compile1(fn, fpv_video_d3d9__present_ps, "0", "ps_3_0", &v->code[3], &v->code_size[3]) &&
-             fpv_video_d3d9__compile1(fn, fpv_video_d3d9__vs, "0", "vs_3_0", &v->code[4], &v->code_size[4]);
+             fpv_video_d3d9__compile1(fn, fpv_video_d3d9__vs, "0", "vs_3_0", &v->code[4], &v->code_size[4]) &&
+             fpv_video_d3d9__compile1(fn, fpv_video_d3d9__signal_ps, "3", "ps_3_0", &v->code[5], &v->code_size[5]);
     v->compiled = ok ? 1 : -1;
     return ok;
 }
@@ -517,8 +539,8 @@ static int fpv_video_d3d9__create(fpv_video_d3d9 *v, IDirect3DDevice9 *dev) {
                            (unsigned long)caps.PixelShaderVersion, (unsigned long)caps.MaxPixelShader30InstructionSlots);
         return 0;
     }
-    for (int i = 0; i < 4; i++)
-        if (FAILED(dev->CreatePixelShader((const DWORD *)v->code[i], &v->ps[i]))) {
+    for (int i = 0; i < 5; i++)
+        if (FAILED(dev->CreatePixelShader((const DWORD *)v->code[i < 4 ? i : 5], &v->ps[i]))) {
             FPV_VIDEO_D3D9_LOG("fpv_video_d3d9: pixel shader %d failed", i);
             return 0;
         }
@@ -648,9 +670,12 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     /* the picture on the screen: the camera's aspect with black bars, or all of it */
     float rx = 0, ry = 0, rw = (float)fb_w, rh = (float)fb_h;
     float pic_aspect = rw / rh;
+    /* the aspect the goggles (or a DVR) show the signal at, and the OSD chip's grid in it
+       at the same proportions whether the picture is or not (resolution off: the screen's) */
+    float shown = has_shown && vf->display_aspect > 0.1f ? vf->display_aspect
+                  : vf->picture_aspect > 0.1f ? vf->picture_aspect : 4.0f / 3.0f;
     if (res && vf->picture_aspect > 0.1f) {
         /* shown at the goggles' (or DVR's) aspect: the camera's picture stretched, not cropped */
-        float shown = has_shown && vf->display_aspect > 0.1f ? vf->display_aspect : vf->picture_aspect;
         pic_aspect = vf->picture_aspect;
         if (rw / rh > shown) rw = rh * shown, rx = ((float)fb_w - rw) * 0.5f;
         else rh = rw / shown, ry = ((float)fb_h - rh) * 0.5f;
@@ -671,6 +696,15 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
         }
         v->raster_w = w, v->raster_h = h;
         v->have = 0;
+    }
+    /* the camera's sensor: its frame lines (480 or 576), a third wider than the field */
+    int sensor = res && mode == 1, sw = w * 4 / 3, sh = 2 * (int)active;
+    if (sensor && (sw != v->sensor_w || sh != v->sensor_h || !v->sensor)) {
+        if (!fpv_video_d3d9__target(dev, v->sensor, sw, sh)) {
+            v->sensor_w = v->sensor_h = 0;
+            return 0;
+        }
+        v->sensor_w = sw, v->sensor_h = sh;
     }
     if (osd_in && !fpv_video_d3d9__osd_chip(v, dev, f, fpv_video_d3d9__osd_rows(f, (int)active))) osd_in = 0;
 
@@ -697,24 +731,45 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     int ok = 1;
     if (fresh && !hold) {
         if (noise && mode == 1) fpv_video_d3d9__upload_lines(v, vf);
+        float c[27][4];
+        memset(c, 0, sizeof c);
+        c[4][0] = pic_aspect;
+        c[26][0] = shown;
+        c[5][0] = (float)scene_w / (float)scene_h;
+        c[6][0] = f->camera.distortion_k1, c[6][1] = f->camera.distortion_k2;
+        c[7][0] = f->camera.distortion_zoom > 0 ? f->camera.distortion_zoom : 1.0f;
+        if (ui) { /* the picture's place on the screen, where the game drew its UI */
+            c[22][0] = rx / (float)fb_w, c[22][1] = ry / (float)fb_h;
+            c[22][2] = rw / (float)fb_w, c[22][3] = rh / (float)fb_h;
+        }
+        /* the camera's sensor: the scene through the lens (and the kept UI) into the camera's
+           own pixels, each the light over its area, as a camera downscales its sensor; the
+           field is then read from it with the lens and the UI already in */
+        if (sensor) {
+            ok = fpv_video_d3d9__set_target(dev, v->sensor);
+            if (ok) {
+                fpv_video_d3d9__sampler(dev, 0, scene, 1);
+                fpv_video_d3d9__sampler(dev, 4, ui, 1);
+                c[0][0] = (float)sw, c[0][1] = (float)sh;
+                dev->SetPixelShaderConstantF(0, &c[0][0], 27);
+                fpv_video_d3d9__quad(v, dev, v->ps[4]);
+                /* reading it: the lens and the UI are done */
+                c[25][0] = 1.0f;
+                memset(c[22], 0, sizeof c[22]);
+            }
+        }
         int next = v->have ? 1 - v->cur : v->cur;
-        ok = fpv_video_d3d9__set_target(dev, v->tex[next]);
+        if (ok) ok = fpv_video_d3d9__set_target(dev, v->tex[next]);
         if (ok) {
-            fpv_video_d3d9__sampler(dev, 0, scene, 1);
+            fpv_video_d3d9__sampler(dev, 0, sensor ? v->sensor : scene, 1);
             fpv_video_d3d9__sampler(dev, 1, osd_in ? v->osd : NULL, 0);
             fpv_video_d3d9__sampler(dev, 2, v->lines, 0);
             fpv_video_d3d9__sampler(dev, 3, v->tex[1 - next], 1); /* the last frame (never the target itself) */
             fpv_video_d3d9__sampler(dev, 4, ui, 1);
-            float c[25][4];
-            memset(c, 0, sizeof c);
             c[0][0] = (float)w, c[0][1] = (float)h;
             c[1][0] = (float)noise;
             c[2][0] = (float)res;
             c[3][0] = (float)osd_in;
-            c[4][0] = pic_aspect;
-            c[5][0] = (float)scene_w / (float)scene_h;
-            c[6][0] = f->camera.distortion_k1, c[6][1] = f->camera.distortion_k2;
-            c[7][0] = f->camera.distortion_zoom > 0 ? f->camera.distortion_zoom : 1.0f;
             c[8][0] = vf->luma_cycles > 1 ? vf->luma_cycles : 250.0f;
             c[9][0] = vf->chroma_cycles > 1 ? vf->chroma_cycles : 53.0f;
             c[10][0] = vf->subcarrier_cycles > 1 ? vf->subcarrier_cycles : 188.5f;
@@ -730,15 +785,11 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
             c[19][0] = vf->block_errors;
             c[20][0] = noise ? vf->softness : 0.0f;
             c[21][0] = (float)FPV_VIDEO_D3D9_LINE_ROWS;
-            if (ui) { /* the picture's place on the screen, where the game drew its UI */
-                c[22][0] = rx / (float)fb_w, c[22][1] = ry / (float)fb_h;
-                c[22][2] = rw / (float)fb_w, c[22][3] = rh / (float)fb_h;
-            }
             c[23][0] = (float)(18 * fpv_video_d3d9__osd_rows(f, (int)active));
             if (has_upset && noise)
                 c[24][0] = vf->chroma_boost, c[24][1] = vf->chroma_tint[0], c[24][2] = vf->chroma_tint[1],
                 c[24][3] = vf->hue_sweep;
-            dev->SetPixelShaderConstantF(0, &c[0][0], 25);
+            dev->SetPixelShaderConstantF(0, &c[0][0], 27);
             fpv_video_d3d9__quad(v, dev, v->ps[mode]);
             v->cur = next;
             v->have = 1;
@@ -777,23 +828,25 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
 }
 
 void fpv_video_d3d9_release(fpv_video_d3d9 *v) {
-    for (int i = 0; i < 4; i++) fpv_video_d3d9__drop(v->ps[i]);
+    for (int i = 0; i < 5; i++) fpv_video_d3d9__drop(v->ps[i]);
     fpv_video_d3d9__drop(v->vs);
     fpv_video_d3d9__drop(v->decl);
     fpv_video_d3d9__drop(v->state);
     fpv_video_d3d9__drop(v->tex[0]);
     fpv_video_d3d9__drop(v->tex[1]);
+    fpv_video_d3d9__drop(v->sensor);
     fpv_video_d3d9__drop(v->osd);
     fpv_video_d3d9__drop(v->lines);
     v->tried = v->ok = 0;
     v->cur = v->raster_w = v->raster_h = v->osd_lines = 0;
+    v->sensor_w = v->sensor_h = 0;
     v->field = v->flags = 0;
     v->have = 0;
 }
 
 void fpv_video_d3d9_shutdown(fpv_video_d3d9 *v) {
     fpv_video_d3d9_release(v);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         free(v->code[i]);
         v->code[i] = NULL;
         v->code_size[i] = 0;

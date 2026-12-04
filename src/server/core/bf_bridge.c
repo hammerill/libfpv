@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,6 +21,10 @@
 #include "config/config.h"
 #include "drivers/dshot.h"
 #include "drivers/motor.h"
+#include "fc/rc.h"
+#include "flight/pid.h"
+#include "flight/pid_init.h"
+#include "sensors/gyro_init.h"
 #include "drivers/serial.h"
 #include "fc/controlrate_profile.h"
 #include "fc/core.h"
@@ -41,6 +46,9 @@
 #include "config/feature.h"
 #include "config/config_eeprom.h"
 #include "drivers/system.h"
+#if defined(LIBFPV_CONFIGURATOR_ON_DEMAND)
+#include "serial_ws_lan.h"
+#endif
 
 #include "drivers/serial_ws.h"
 
@@ -156,6 +164,16 @@ int bfb_cli_run(const char *script, char **output)
         cliProcess();
     }
     free(in);
+    /* "save noreboot" only writes the EEPROM: set up what Betaflight reads at
+     * boot again, so a saved rate, PID, angle limit or filter goes live without
+     * a reboot. (Not readEEPROM(): its featureInit would turn on a feature that
+     * needs the reboot, such as LED_STRIP.) LEDs and OSD elements need nothing:
+     * the led command and osdAnalyzeActiveElements below apply them. */
+    if (strstr(script, "save noreboot")) {
+        initRcProcessing();          /* rates_type and the rates */
+        pidInit(currentPidProfile);  /* PIDs, angle_limit, D-term filters */
+        gyroInitFilters();           /* gyro filters (simplified tuning) */
+    }
 #ifdef USE_OSD
     /* a real CLI "save" reboots, which rebuilds the list of OSD elements to
      * draw; "save noreboot" does not, so moved or enabled elements would
@@ -320,6 +338,11 @@ void bfb_osd_set_aim_dot(int on)
     osdHostAimDot = on != 0;
 }
 
+void bfb_osd_restart(void)
+{
+    osdRestartStateMachine();
+}
+
 int bfb_osd_disabled(void)
 {
     return IS_RC_MODE_ACTIVE(BOXOSD) ? 1 : 0;
@@ -366,6 +389,27 @@ int bfb_ws_client_count(void)
 {
     return wsGetClientCount();
 }
+
+#if defined(LIBFPV_CONFIGURATOR_ON_DEMAND)
+int bfb_ws_lan_available(void) { return 1; }
+int bfb_ws_lan_open(char *error, size_t errorSize) { return wsLanOpen(error, errorSize); }
+void bfb_ws_lan_close(void) { wsLanClose(); }
+int bfb_ws_lan_is_open(void) { return wsLanIsOpen(); }
+void bfb_ws_lan_host(char *out, size_t size) { wsLanHostAddress(out, size); }
+#else
+int bfb_ws_lan_available(void) { return 0; }
+int bfb_ws_lan_open(char *error, size_t errorSize)
+{
+    if (error && errorSize) snprintf(error, errorSize, "This build cannot open the Configurator's port.");
+    return -1;
+}
+void bfb_ws_lan_close(void) {}
+int bfb_ws_lan_is_open(void) { return 0; }
+void bfb_ws_lan_host(char *out, size_t size)
+{
+    if (out && size) out[0] = '\0';
+}
+#endif
 
 /* ---------------------------------------------------------------------------
  * GPS. Betaflight's virtual GPS provider (the default on this target) reads

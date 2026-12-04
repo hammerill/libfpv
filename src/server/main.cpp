@@ -230,6 +230,9 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
     case wire::kRepair:
         server.repair();
         return true;
+    case wire::kReplaceProps:
+        server.replaceProps();
+        return true;
     case wire::kDamageProps: {
         int motor = 0;
         float amount = 0;
@@ -278,6 +281,11 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         bool drain = false, damage = false;
         RcLinkConfig rc;
         if (wire::unpack(r, drain, damage, rc)) server.setSimOptions(drain, damage, rc);
+        return true;
+    }
+    case wire::kSetBootLogoOnSpawn: {
+        bool on = false;
+        if (wire::unpack(r, on)) server.setBootLogoOnSpawn(on);
         return true;
     }
     case wire::kSetHostObstruction: {

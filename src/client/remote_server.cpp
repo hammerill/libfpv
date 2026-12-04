@@ -20,6 +20,7 @@
 #include <random>
 #include <thread>
 
+#include "libfpv.h"
 #include "simapi/server.h"
 #include "simapi/wire.h"
 #include "util/clock.h"
@@ -43,16 +44,34 @@ namespace {
 
 #if defined(_WIN32)
 const char *const kServerFile = "libfpv-server.exe";
+#if defined(LIBFPV_KAMIKAZE)
+// the runtime keeps this build's server next to the plain one (D42)
+const char *const kRuntimeServerFile = "libfpv-server-k.exe";
+#else
+const char *const kRuntimeServerFile = kServerFile;
+#endif
 #else
 const char *const kServerFile = "libfpv-server";
+const char *const kRuntimeServerFile = kServerFile;
 #endif
 
-// libfpv-server: LIBFPV_SERVER, else next to the library.
+// libfpv-server: LIBFPV_SERVER, else next to the library, else the libfpv
+// runtime's (docs/DECISIONS.md, D42).
 std::string serverPath() {
     std::string p = envUtf8("LIBFPV_SERVER");
     if (!p.empty()) return p;
-    std::string dir = libraryDirectory();
-    return dir.empty() ? std::string(kServerFile) : pathToUtf8(pathFromUtf8(dir) / kServerFile);
+    return splitBuildPath(kServerFile, kRuntimeServerFile);
+}
+
+// What to tell the player when libfpv-server isn't anywhere.
+std::string serverMissing(const std::string &path) {
+    std::string runtime = runtimeDirectory();
+    if (runtime.empty())
+        return path + " not found (split builds ship libfpv-server next to libfpv; LIBFPV_SERVER overrides)";
+    return std::string("this mod needs the libfpv runtime " LIBFPV_VERSION_STRING
+                       ": install it from https://github.com/hammerill/libfpv/releases (libfpv-server is "
+                       "neither next to libfpv nor in ") +
+           runtime + ")";
 }
 
 std::string randomToken() {
@@ -254,6 +273,7 @@ public:
     void despawn() override { post(wire::kDespawn); }
     void reset(Vec3 pos, Quat rot) override { post(wire::kReset, pos, rot); }
     void repair() override { post(wire::kRepair); }
+    void replaceProps() override { post(wire::kReplaceProps); }
     void damageProps(int motor, float amount) override { post(wire::kDamageProps, motor, amount); }
     void setPilotPosition(Vec3 pos) override { post(wire::kSetPilotPosition, pos); }
     void push(Vec3 velocity, bool replace) override { post(wire::kPush, velocity, replace); }
@@ -265,6 +285,7 @@ public:
     void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) override {
         post(wire::kSetSimOptions, batteryDrain, damage, rcLink);
     }
+    void setBootLogoOnSpawn(bool on) override { post(wire::kSetBootLogoOnSpawn, on); }
     void setHostObstruction(const HostObstruction &o) override { post(wire::kSetHostObstruction, o); }
 
     // --- the collision world: libfpv-server keeps its own copy ------------------------------
@@ -393,7 +414,7 @@ private:
         std::string path = serverPath();
         std::error_code ec;
         if (!std::filesystem::exists(pathFromUtf8(path), ec))
-            return fail(path + " not found (split builds ship libfpv-server next to libfpv; LIBFPV_SERVER overrides)");
+            return fail(envUtf8("LIBFPV_SERVER").empty() ? serverMissing(path) : path + " not found (LIBFPV_SERVER)");
         if (!m_child.start(path, {"--port", std::to_string(port), "--token", token}, err)) return fail(err);
 
         // both connections, in either order, each proving it knows the token

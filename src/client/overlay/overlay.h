@@ -13,8 +13,11 @@
 #include "overlay/radio_wizard.h"
 
 struct ImGuiContext;
+struct ImGuiWindow;
 
 namespace fpv {
+
+struct ConfiguratorLan;
 
 class Overlay {
 public:
@@ -23,6 +26,7 @@ public:
     void toggle() { setOpen(!m_open); }
     void setOpen(bool open);
     bool isOpen() const { return m_open; }
+    bool wantsText();  // open, with a text field focused
     void setDisplay(float w, float h, float scale);
     void setEmbedded(bool embedded) {
         if (embedded != m_embedded) m_placeWindow = true;
@@ -61,6 +65,8 @@ private:
     void tabCamera();
     void tabControls();
     void tabConfigurator();
+    void configuratorConnection();
+    void tabConfiguratorLan(const fpv_configurator_info &info, const ConfiguratorLan &lan);
     void tabAbout();
 #if defined(LIBFPV_KAMIKAZE)
     void tabKamikaze();
@@ -73,6 +79,13 @@ private:
     const fpv_draw_data *convert();
 
     ImGuiContext *m_ctx = nullptr;
+#if defined(__vita__)
+    // a finger dragged up or down scrolls what it is on (touchScroll)
+    void touchScroll();
+    bool m_touchScrolling = false;
+    float m_touchStartX = 0, m_touchStartY = 0, m_touchLastY = 0;
+    ImGuiWindow *m_touchWindow = nullptr;
+#endif
     bool m_open = false;
     float m_w = 1280, m_h = 720, m_scale = 1.0f;
     bool m_embedded = false;  // fills the display, no window chrome
@@ -100,6 +113,7 @@ private:
     std::string m_cliInput, m_cliOutput;
     std::string m_osdSelected = "osd_vbat_pos";  // the OSD element setting being placed
     std::string m_osdFilter;
+    bool m_cameraAnglePending = false;  // the uptilt changed in flight
     int m_rateAxis = 0;
     bool m_rebindingToggle = false;
     std::string m_rebindingControl;  // the game control whose key is being changed
