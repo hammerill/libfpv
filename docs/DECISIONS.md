@@ -1248,14 +1248,22 @@ always on. On DShot with bidirectional DShot the same quads fly the same:
 
 **Proof that the filter filters.** `fpv_betaflight_debug` (the
 `Server::debugValues` call) returns Betaflight's `debug[]`, as the blackbox
-records it. The `rpm_filter` test hovers the freestyler-5 for 2 s:
+records it. The `rpm_filter` test hovers the freestyler-5 on slightly bent
+props (damage 0.2), holding its height on the throttle:
 
-* `debug_mode = RPM_FILTER`: each motor's notch frequency, 163 Hz, against
-  the simulated 162 rpm/60 (within 5 %).
-* `debug_mode = GYRO_FILTERED`, roll and pitch: 0.00 deg/s RMS with the
-  RPM filter, 1.0 to 1.3 deg/s with `rpm_filter_harmonics = 0`. SimITL adds gyro
-  noise at 1, 2 and 3 times the motor frequency, and the notches take it
-  out. The debug values are whole deg/s, so the filtered gyro rounds to 0.
+* `debug_mode = RPM_FILTER`: each motor's notch frequency, 186 Hz, against
+  the simulated rpm/60 (within 5 %).
+* `debug_mode = GYRO_FILTERED`, roll and pitch sampled at 1 kHz for 1 s,
+  amplitude within 6 Hz of the motor frequency and twice it: 0.06 to
+  0.14 deg/s with the RPM filter, 3.4 to 6.0 deg/s with
+  `rpm_filter_harmonics = 0`. SimITL adds gyro noise at 1, 2 and 3 times
+  the motor frequency, in proportion to the props' damage + 0.05.
+  - On straight props that noise stays under 1 deg/s at hover, and the
+    debug values are whole deg/s, so it rounded to 0 on some runs and not
+    on others. Bent props make it clear.
+  - A plain RMS of the filtered gyro also counts the quad's slow motion (a
+    few Hz), which the RPM filter is not for. After some earlier tests that
+    motion alone reached 7 deg/s, so the test measures the motor band.
 * `dshot_bidir = OFF`: no telemetry, and the quad still arms and hovers.
 
 **Top speed.** From the rpm telemetry (D38) until the 0.3 ms ESC latency

@@ -1714,7 +1714,7 @@ void testRpmFilter() {
     float thr = findHoverThrottle(h, q);
     struct Hover {
         float hz[4] = {}, rpm[4] = {};  // mean RPM_FILTER value, mean rpm / 60
-        float noise = 0;                // GYRO_FILTERED roll and pitch, RMS deg/s
+        float noise = 0;                // GYRO_FILTERED roll and pitch at the motors' frequency, deg/s
         bool armed = false;
     };
     auto hover = [&]() {
@@ -1722,24 +1722,61 @@ void testRpmFilter() {
         Session s;
         hoverFromRest(s, h, thr, q);
         s.run(0.5f);
+        // SimITL shakes the gyro at 1, 2 and 3 times each motor's frequency
+        // in proportion to the props' damage + 0.05: on straight props that
+        // stays under the debug values' whole deg/s at hover. Slightly bent
+        // props, as after a few crashes, shake it clearly (after the reset's
+        // damage grace). They lift less: hold the height on the throttle.
+        CHECK(fpv_drone_damage_props(s.drone, -1, 0.2f) == FPV_OK, "bend the props: %s", fpv_last_error());
+        auto holdHeight = [&] { s.rc.ch[2] = std::clamp(thr - 0.2f * h.up(s.f.velocity), -1.0f, 1.0f); };
+        s.run(1.0f, [&](float) { holdHeight(); });
         int n = 0;
-        double sq = 0;
         bool debugOk = true;
         s.run(2.0f, [&](float) {
+            holdHeight();
             int16_t d[8];
             debugOk &= fpv_betaflight_debug(d) == FPV_OK;
             for (int m = 0; m < 4; m++) {
                 r.hz[m] += d[m];
                 r.rpm[m] += std::fabs(s.f.motors[m].rpm) / 60.0f;
             }
-            sq += (double)d[0] * d[0] + (double)d[1] * d[1];
             n++;
         });
         for (int m = 0; m < 4; m++) {
             r.hz[m] /= n;
             r.rpm[m] /= n;
         }
-        r.noise = (float)std::sqrt(sq / (2.0 * n));
+        // The filtered gyro at 1 kHz for 1 s, and its amplitude at the motors'
+        // frequency and twice it (3 times is past 500 Hz): the quad's own slow
+        // motion (a few Hz) is not what the RPM filter is for.
+        const int kSamples = 1000;
+        std::vector<float> roll, pitch;
+        for (int i = 0; i < kSamples; i++) {
+            holdHeight();
+            s.rc.send();
+            fpv_step(0.001f);
+            fpv_drone_tick(s.drone, 0.001f, &s.f);
+            int16_t d[8];
+            debugOk &= fpv_betaflight_debug(d) == FPV_OK;
+            roll.push_back(d[0]);
+            pitch.push_back(d[1]);
+        }
+        const float motorHz = (r.rpm[0] + r.rpm[1] + r.rpm[2] + r.rpm[3]) / 4;
+        auto band = [&](const std::vector<float> &x) {  // amplitude within 6 Hz of 1x and 2x motorHz
+            double power = 0;
+            for (int harmonic = 1; harmonic <= 2; harmonic++)
+                for (int f = (int)(harmonic * motorHz) - 6; f <= (int)(harmonic * motorHz) + 6; f++) {
+                    double re = 0, im = 0;
+                    for (int i = 0; i < kSamples; i++) {
+                        re += x[i] * std::cos(2 * M_PI * f * i / kSamples);
+                        im += x[i] * std::sin(2 * M_PI * f * i / kSamples);
+                    }
+                    const double a = 2 * std::sqrt(re * re + im * im) / kSamples;
+                    power += a * a;
+                }
+            return std::sqrt(power);
+        };
+        r.noise = (float)std::sqrt((band(roll) * band(roll) + band(pitch) * band(pitch)) / 2);
         r.armed = s.armed();
         CHECK(debugOk, "debug values: %s", fpv_last_error());
         s.destroy();
@@ -1768,9 +1805,10 @@ void testRpmFilter() {
     cli("set rpm_filter_harmonics = 0\nsave");
     reboot();
     Hover unfiltered = hover();
-    std::printf("    gyro noise at hover (filtered roll and pitch, RMS): %.2f deg/s with the RPM filter, %.2f without\n",
+    std::printf("    gyro noise at the motors' frequency, hovering on slightly bent props (filtered roll and pitch): "
+                "%.2f deg/s with the RPM filter, %.2f without\n",
                 filtered.noise, unfiltered.noise);
-    CHECK(unfiltered.noise > 0.5f, "the simulated motors shake the gyro: %.2f deg/s", unfiltered.noise);
+    CHECK(unfiltered.noise > 2.0f, "the simulated motors shake the gyro: %.2f deg/s", unfiltered.noise);
     CHECK(filtered.noise < 0.5f * unfiltered.noise, "the RPM filter takes that out: %.2f against %.2f deg/s", filtered.noise,
           unfiltered.noise);
 
