@@ -10,6 +10,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -119,6 +121,16 @@ void bfb_ws_set_enabled(int enabled);
 void bfb_ws_set_base_port(int basePort);
 int bfb_ws_base_port(void);
 int bfb_ws_client_count(void);
+
+/* The Configurator's port opened on demand on the local network
+ * (LIBFPV_CONFIGURATOR_ON_DEMAND builds, serial_ws_lan.c). available is 0
+ * elsewhere, and open then fails. open returns 0 or -1 with the reason in
+ * error; host gets this device's address on the network, "" when none. */
+int bfb_ws_lan_available(void);
+int bfb_ws_lan_open(char *error, size_t errorSize);
+void bfb_ws_lan_close(void);
+int bfb_ws_lan_is_open(void);
+void bfb_ws_lan_host(char *out, size_t size);
 
 #ifdef __cplusplus
 }

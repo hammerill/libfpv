@@ -1,0 +1,321 @@
+diff --git a/src/sim/sim.cpp b/src/sim/sim.cpp
+index e2ba838..d0e3efa 100644
+--- a/src/sim/sim.cpp
++++ b/src/sim/sim.cpp
+@@ -1,154 +1,161 @@
+-#include "sim.h"
+-
+-#include <chrono>
+-#include <cstdint>
+-#include <stdio.h>
+-
+-namespace SimITL{
+-
+-  // 20kHz scheduler, is enough to run PID at 8khz
+-  const int64_t FREQUENCY = 8e3;//20e3;
+-  const int64_t DELTA = 1e6 / FREQUENCY;
+-
+-  Sim& Sim::getInstance() {
+-    static Sim simulator;
+-    return simulator;
+-  }
+-
+-  Sim::Sim()
+-  {
+-    mPhysics.setSimState(&mSimState);
+-  }
+-
+-  Sim::~Sim() {
+-    // Runs at process exit (static singleton). Never join here: on Windows the
+-    // thread has already been killed by ExitProcess and joining under the loader
+-    // lock can deadlock. Detaching is enough to avoid std::terminate.
+-    running = false;
+-    if(wsThread.joinable()) {
+-      wsThread.detach();
+-    }
+-  }
+-
+-  hr_clock::time_point start;
+-
+-  void wsUpdateThread(Sim * sim){
+-    while (sim->running) {
+-      BF::updateSerial();
+-      // lws_service() sleeps until a client or Betaflight's next reply
+-      // (wsWrite() wakes it) needs it; a fixed sleep here added up to 10 ms
+-      // to every Configurator request. Without a server there is nothing
+-      // to wait on, so poll slowly.
+-      if (BF::activeSerialPorts() == 0) {
+-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+-      }
+-    }
+-    sim->wsThreadRunning = false;
+-    simitl_log("wsThread end!!\n");
+-  }
+-
+-  void Sim::init(const StateInit& stateInit) {
+-    running = true;
+-
+-    startServices();
+-
+-    mPhysics.initState(stateInit);
+-    
+-    //reset rc data to valid data...
+-    BF::resetRcData();
+-
+-    simitl_log("Initializing betaflight\n");
+-    BF::setEepromFileName((const char *)stateInit.eepromName);
+-    BF::init();
+-
+-    start = hr_clock::now();
+-  }
+-
+-  void Sim::reinitPhysics(const StateInit& stateInit){
+-    mPhysics.initState(stateInit);
+-  }
+-
+-  void Sim::update(const StateInput& stateInput){
+-    if(!mPhysics.checkSimState()){
+-      return; // no SimState, no sim!
+-    }
+-
+-    int64_t stateUpdateDelta = static_cast<int64_t>(stateInput.delta * 1000000.0);
+-
+-    if(stateUpdateDelta > static_cast<int64_t>(100000)){
+-      stateUpdateDelta = static_cast<int64_t>(100000);
+-    }
+-    if(stateUpdateDelta < static_cast<int64_t>(0)){
+-      stateUpdateDelta = static_cast<int64_t>(1);
+-    }
+-    
+-    total_delta += stateUpdateDelta;
+-
+-    if (!stateInput.openLoop) {
+-        // In closed-loop mode, feed RC data to Betaflight for PID processing.
+-        BF::setRcData(stateInput.rcData);
+-    }
+-
+-    mPhysics.updateState(stateInput);
+-    
+-    //rc data is updated independently
+-    simStep();
+-  }
+-
+-  const StateOutput& Sim::getStateUpdate() const{
+-    return mSimState.stateOutput;
+-  }
+-
+-  void Sim::command(const CommandType cmd){
+-    mPhysics.updateCommands(cmd);
+-  };
+-
+-  void Sim::simStep() {
+-    for (auto k = 0u; (total_delta - DELTA) >= 0; k++) {
+-      total_delta -= DELTA;
+-      const double dt = static_cast<double>(DELTA) / 1e6f;
+-
+-      mPhysics.updateGyro(dt);
+-  
+-      if (mSimState.stateInput.openLoop) {
+-          // Open-loop: drive motors directly from input, bypassing Betaflight PID
+-          for (int i = 0; i < 4; i++) {
+-              mSimState.motorsState[i].pwm = mSimState.stateInput.motorPwm[i];
+-          }
+-      } else {
+-          // Closed-loop: run Betaflight PID to compute motor outputs from RC
+-          BF::update(DELTA, mSimState);
+-      }
+-
+-      mPhysics.updatePhysics(dt);
+-    }
+-  }
+-
+-  void Sim::startServices(){
+-    running = true;
+-#if defined(__EMSCRIPTEN__)
+-    // browsers cannot accept connections: no configurator server, no thread
+-    return;
+-#endif
+-    if(!wsThread.joinable()){
+-      // re-creates the websocket contexts of ports closed by stop()
+-      BF::restartSerial();
+-      simitl_log("Starting ws update thread\n");
+-      wsThreadRunning = true;
+-      wsThread = std::thread(wsUpdateThread, this);
+-    }
+-  }
+-
+-  void Sim::stop(){
+-    // The previous implementation destroyed the lws contexts while the ws
+-    // thread was still inside lws_service(), which corrupted memory.
+-    // Order: signal, wake lws_service(), join, then destroy contexts.
+-    running = false;
+-    BF::cancelSerial();
+-    if(wsThread.joinable()){
+-      wsThread.join();
+-    }
+-    BF::stopSerial();
+-  }
+-
+-}
+\ No newline at end of file
++#include "sim.h"
++
++#include <chrono>
++#include <cstdint>
++#include <stdio.h>
++
++namespace SimITL{
++
++  // 20kHz scheduler, is enough to run PID at 8khz
++  // SIMITL_LOOP_HZ: the inner loop's rate (gyro, Betaflight, physics), which
++  // the virtual gyro's sample rate must match (gyro_sync.c): a slow CPU
++  // runs 4 kHz.
++#ifndef SIMITL_LOOP_HZ
++#define SIMITL_LOOP_HZ 8000
++#endif
++  const int64_t FREQUENCY = SIMITL_LOOP_HZ;//20e3;
++  const int64_t DELTA = 1e6 / FREQUENCY;
++
++  Sim& Sim::getInstance() {
++    static Sim simulator;
++    return simulator;
++  }
++
++  Sim::Sim()
++  {
++    mPhysics.setSimState(&mSimState);
++  }
++
++  Sim::~Sim() {
++    // Runs at process exit (static singleton). Never join here: on Windows the
++    // thread has already been killed by ExitProcess and joining under the loader
++    // lock can deadlock. Detaching is enough to avoid std::terminate.
++    running = false;
++    if(wsThread.joinable()) {
++      wsThread.detach();
++    }
++  }
++
++  hr_clock::time_point start;
++
++  void wsUpdateThread(Sim * sim){
++    while (sim->running) {
++      BF::updateSerial();
++      // lws_service() sleeps until a client or Betaflight's next reply
++      // (wsWrite() wakes it) needs it; a fixed sleep here added up to 10 ms
++      // to every Configurator request. Without a server there is nothing
++      // to wait on, so poll slowly.
++      if (BF::activeSerialPorts() == 0) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(10));
++      }
++    }
++    sim->wsThreadRunning = false;
++    simitl_log("wsThread end!!\n");
++  }
++
++  void Sim::init(const StateInit& stateInit) {
++    running = true;
++
++    startServices();
++
++    mPhysics.initState(stateInit);
++    
++    //reset rc data to valid data...
++    BF::resetRcData();
++
++    simitl_log("Initializing betaflight\n");
++    BF::setEepromFileName((const char *)stateInit.eepromName);
++    BF::init();
++
++    start = hr_clock::now();
++  }
++
++  void Sim::reinitPhysics(const StateInit& stateInit){
++    mPhysics.initState(stateInit);
++  }
++
++  void Sim::update(const StateInput& stateInput){
++    if(!mPhysics.checkSimState()){
++      return; // no SimState, no sim!
++    }
++
++    int64_t stateUpdateDelta = static_cast<int64_t>(stateInput.delta * 1000000.0);
++
++    if(stateUpdateDelta > static_cast<int64_t>(100000)){
++      stateUpdateDelta = static_cast<int64_t>(100000);
++    }
++    if(stateUpdateDelta < static_cast<int64_t>(0)){
++      stateUpdateDelta = static_cast<int64_t>(1);
++    }
++    
++    total_delta += stateUpdateDelta;
++
++    if (!stateInput.openLoop) {
++        // In closed-loop mode, feed RC data to Betaflight for PID processing.
++        BF::setRcData(stateInput.rcData);
++    }
++
++    mPhysics.updateState(stateInput);
++    
++    //rc data is updated independently
++    simStep();
++  }
++
++  const StateOutput& Sim::getStateUpdate() const{
++    return mSimState.stateOutput;
++  }
++
++  void Sim::command(const CommandType cmd){
++    mPhysics.updateCommands(cmd);
++  };
++
++  void Sim::simStep() {
++    for (auto k = 0u; (total_delta - DELTA) >= 0; k++) {
++      total_delta -= DELTA;
++      const double dt = static_cast<double>(DELTA) / 1e6f;
++
++      mPhysics.updateGyro(dt);
++  
++      if (mSimState.stateInput.openLoop) {
++          // Open-loop: drive motors directly from input, bypassing Betaflight PID
++          for (int i = 0; i < 4; i++) {
++              mSimState.motorsState[i].pwm = mSimState.stateInput.motorPwm[i];
++          }
++      } else {
++          // Closed-loop: run Betaflight PID to compute motor outputs from RC
++          BF::update(DELTA, mSimState);
++      }
++
++      mPhysics.updatePhysics(dt);
++    }
++  }
++
++  void Sim::startServices(){
++    running = true;
++#if defined(__EMSCRIPTEN__) || defined(__vita__)
++    // browsers cannot accept connections, and consoles build without the
++    // server: no configurator server, no thread
++    return;
++#endif
++    if(!wsThread.joinable()){
++      // re-creates the websocket contexts of ports closed by stop()
++      BF::restartSerial();
++      simitl_log("Starting ws update thread\n");
++      wsThreadRunning = true;
++      wsThread = std::thread(wsUpdateThread, this);
++    }
++  }
++
++  void Sim::stop(){
++    // The previous implementation destroyed the lws contexts while the ws
++    // thread was still inside lws_service(), which corrupted memory.
++    // Order: signal, wake lws_service(), join, then destroy contexts.
++    running = false;
++    BF::cancelSerial();
++    if(wsThread.joinable()){
++      wsThread.join();
++    }
++    BF::stopSerial();
++  }
++
++}

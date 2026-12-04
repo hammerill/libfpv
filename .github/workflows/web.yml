@@ -1,6 +1,11 @@
-# Builds examples/standalone for the web on every push to main and deploys
-# it to https://libfpv.hammerill.com (docs/WEB.md). The VPS accepts the
-# deploy key only for rrsync into the site's folder.
+# Builds examples/standalone for the web and deploys it to
+# https://libfpv.hammerill.com (docs/WEB.md) when a push to main carries a
+# new libfpv version (include/libfpv.h, tools/bump-version.sh), then tags
+# that commit vX.Y.Z. A version that already has its tag deploys nothing,
+# so a README change doesn't redeploy. Running it by hand always deploys.
+# The tag is pushed only after a deploy that went through, so a failed or
+# cancelled run is retried by the next push. The VPS accepts the deploy key
+# only for rrsync into the site's folder.
 name: Web
 
 on:
@@ -16,8 +21,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  web:
+  version:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: version
+        run: |
+          version="$(tools/bump-version.sh)"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            new=false
+          else
+            new=true
+          fi
+          echo "libfpv $version, new: $new"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
+  web:
+    needs: version
+    if: needs.version.outputs.new == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write    # the version tag
     environment:
       name: web
       url: https://libfpv.hammerill.com
@@ -57,3 +86,13 @@ jobs:
           rsync -rtvz --delete-after --delay-updates \
             -e "ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes" \
             build/web/web/ deploy@hammerill.com:/
+
+      - name: Tag
+        if: needs.version.outputs.new == 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag -a "v$VERSION" -m "libfpv $VERSION"
+          git push origin "v$VERSION"

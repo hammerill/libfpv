@@ -57,8 +57,8 @@
 
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
-#define LIBFPV_VERSION_MINOR 1
-#define LIBFPV_VERSION_PATCH 5
+#define LIBFPV_VERSION_MINOR 3
+#define LIBFPV_VERSION_PATCH 2
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -266,8 +266,8 @@ FPV_API int fpv_is_initialized(void);
 /* ===========================================================================
  * World collision
  *
- * Like libsm64: hand over static triangles once, and create, move and delete
- * dynamic surface objects (moving platforms, doors, gates). libfpv
+ * Hand over static triangles once, and create, move and delete dynamic
+ * surface objects (moving platforms, doors, gates). libfpv
  * collides the drone against them, feeds contact and ground effect to the
  * flight model, and reports impacts in fpv_frame.
  * ======================================================================== */
@@ -283,7 +283,7 @@ enum fpv_material_flags {
 
 typedef struct fpv_material {
     float restitution; /* bounce 0..1, default 0.2 */
-    float friction;    /* Coulomb coefficient, default 0.3 (smooth floors) */
+    float friction;    /* Coulomb coefficient, default 0.55 (concrete, asphalt) */
     uint32_t flags;    /* fpv_material_flags */
 } fpv_material;
 
@@ -411,6 +411,9 @@ FPV_API fpv_result fpv_drone_damage_props(fpv_drone *drone, int32_t motor_index,
  * when the drone is heard from the pilot), host coords of the feet. For a
  * game whose character walks while the drone flies (FPV_VIEW_PILOT). */
 FPV_API fpv_result fpv_drone_set_pilot_position(fpv_drone *drone, const float position[3]);
+/* New propellers only, as after a crash in the field: the battery and the
+ * motors stay as they are. */
+FPV_API fpv_result fpv_drone_replace_props(fpv_drone *drone);
 /* Switches the physical preset (frame, motors, props, battery, camera). */
 FPV_API fpv_result fpv_drone_set_preset(fpv_drone *drone, const char *preset);
 
@@ -1343,9 +1346,9 @@ typedef struct fpv_control_desc {
     uint32_t struct_size;  /* of each element: the array's stride */
     uint32_t id;           /* the game's own, non-zero, unique */
     /* Stable key for the saved bindings, unique across games: prefix it
-     * with the game ("portal2.fire_blue"). Renaming it loses the bindings. */
+     * with the game ("mygame.use"). Renaming it loses the bindings. */
     const char *name;
-    const char *label;     /* shown to the player ("Fire blue portal") */
+    const char *label;     /* shown to the player ("Use") */
     uint32_t kind;         /* fpv_control_kind */
     int32_t key;           /* default key (fpv_key or an uppercase ASCII letter/digit), 0 = none */
     int32_t gamepad_button;/* fpv_gamepad_button, FPV_GAMEPAD_NONE = none */
@@ -1420,6 +1423,11 @@ FPV_API fpv_result fpv_texture_get(uint64_t texture_id, fpv_texture *out);
 FPV_API void fpv_overlay_set_open(int open);
 FPV_API int fpv_overlay_is_open(void);
 FPV_API int fpv_overlay_wants_input(void);
+/* Non-zero while a text field of the open overlay has the focus (the
+ * Betaflight CLI, a name): a host without a physical keyboard shows its
+ * on-screen keyboard then, and types its text in with fpv_overlay_text
+ * (and FPV_KEY_ENTER to submit a CLI line). */
+FPV_API int fpv_overlay_wants_text(void);
 /* Key that toggles the overlay (default FPV_KEY_F8). Players can rebind it
  * in the overlay; the host does not need to handle it. FPV_KEY_ESCAPE also
  * closes the overlay (after any open popup or text field): if Esc opens the
@@ -1463,8 +1471,11 @@ typedef enum fpv_osd_style {
 
 /* Quads for the current OSD grid, textured with FPV_TEXTURE_OSD_FONT (a
  * quad per run of font pixels, each one texel's colour, so nearest and
- * bilinear filtering draw the font pixel for pixel alike) and scaled to fill a viewport of width x height pixels at 4:3 (analog) or 16:9
- * (HD), centred. Draw it with the overlay renderer. */
+ * bilinear filtering draw the font pixel for pixel alike) and scaled to fill a viewport of width x height pixels at 16:9
+ * (HD) or, analog, the aspect the goggles show the camera's signal at
+ * (fpv_video_feed.display_aspect: 4:3, or 3:2 for a 4:3 camera shown as a
+ * 720 x 480 DVR does), centred, so the OSD keeps the proportions it has
+ * inside the video feed. Draw it with the overlay renderer. */
 FPV_API const fpv_draw_data *fpv_osd_draw_data(const fpv_frame *frame, float width, float height,
                                               fpv_osd_style style);
 /* Alternatively, rasterises the OSD into an RGBA buffer (CPU). */
@@ -1496,6 +1507,10 @@ FPV_API uint32_t fpv_audio_read(float *out, uint32_t frames);
 FPV_API void fpv_audio_set_volume(float volume);
 /* Betaflight's other beeps (arming, low battery, failsafe...). 0..2. */
 FPV_API void fpv_audio_set_beep_volume(float volume);
+/* Wind noise: the air over the onboard camera's microphone, as a real
+ * quad's DVR records it. Heard onboard only; it follows the airspeed
+ * through the wind (fpv_wind_set) and the props' downwash. 0..2. */
+FPV_API void fpv_audio_set_wind_noise_volume(float volume);
 /* The ear when the drone is heard from the pilot: host coords and rotation
  * (like a camera's); the drone is panned to where it is from there. The
  * game passes its camera in FPV_VIEW_PILOT; NULL position (the default) =
@@ -1537,7 +1552,10 @@ typedef struct fpv_configurator_info {
     int enabled;
     int port;
     int client_count;
-    char url[64];           /* "ws://localhost:5761" */
+    char url[64];           /* "ws://localhost:5761"; on the PS Vita the player
+                               opens the port from the overlay, on the local
+                               network ("ws://192.168.1.20:5761"), and url is
+                               "" until then */
 } fpv_configurator_info;
 
 FPV_API fpv_result fpv_configurator_get_info(fpv_configurator_info *info);
