@@ -1828,6 +1828,20 @@ hit. What worked in GTA IV:
   lock. Watch for side effects, too. SA's replay stops on any frame in
   which player controls are disabled, so leave them alone during a
   replay.
+- **Keep the radio out of the game's own joystick input.** libfpv reads
+  the radio itself, but a radio in USB joystick mode is also a joystick to
+  the OS, and to whatever input layer the game uses. Check each one the
+  game has, not only SDL or XInput. Look closely at less common frameworks
+  (SFML, GLFW, Allegro, raw DirectInput or evdev), which often merge every
+  joystick into one state and have no "is this a gamepad" query. In Marble
+  Marcher (SFML) the radio's sticks moved the marble and the camera, even
+  with no drone out, and its switches hit the game's restart and pause
+  buttons. Drop every event from a radio by device id. Tell radios from
+  gamepads the way libfpv does (`nameLooksLikeRadio`, and 4 or more sticks
+  on a device that isn't a gamepad; with no gamepad query, "no D-pad hat"
+  stands in). Also match the name in `fpv_input_get_status().device_name`
+  while its `source` is the radio. Check it again on every event, because
+  the player may map the radio after the device was first seen.
 - The radio mapping (`radio_mappings.json`) is per data folder. A player
   who already set up the radio for another libfpv game can copy that file
   into the new game's data folder.
