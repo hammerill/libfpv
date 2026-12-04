@@ -91,6 +91,13 @@ void AudioSynth::setParams(const AudioParams &p) {
     m_target = p;
 }
 
+void AudioSynth::silence() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (int m = 0; m < 4; m++) m_target.rpm[m] = m_target.load[m] = m_target.damage[m] = 0;
+    m_target.beeper = m_target.motorBeep = m_target.paused = false;
+    m_target.airflow = 0;
+}
+
 void AudioSynth::setVolume(float motors, float beeps, float wind) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_volume = std::clamp(motors, 0.0f, 2.0f);

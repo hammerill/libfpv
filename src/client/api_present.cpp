@@ -156,6 +156,8 @@ static Hearing hearing(Vec3 dronePos, Vec3 droneVel, float frameDt) {
     return h;
 }
 
+void silenceAudio() { audioSynth().silence(); }
+
 // Called by fpv_drone_tick with the API mutex held.
 void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
                         float frameDt) {

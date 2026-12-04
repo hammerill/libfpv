@@ -25,6 +25,8 @@ using json = nlohmann::json;
 
 namespace fpv {
 
+void silenceAudio();  // api_present.cpp
+
 Lib &lib() {
     // Never destroyed: internal threads may outlive static destruction.
     static Lib *instance = new Lib();
@@ -946,6 +948,8 @@ FPV_API fpv_result fpv_drone_delete(fpv_drone *d) {
     if (L.server->threaded()) applySurfaceMoves(0.0, false);  // no more ticks to wait for
     L.server->despawn();
     L.droneExists = false;
+    // the synth would otherwise keep the last frame's sound (a beeper on, the motors) for good
+    silenceAudio();
     L.drone.magic = 0;
     return FPV_OK;
 }

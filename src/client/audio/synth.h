@@ -61,6 +61,9 @@ public:
     AudioSynth();
     void configure(uint32_t sampleRate, uint32_t channels);
     void setParams(const AudioParams &p);
+    // No drone: the motors spin down, the beeps and the wind stop (their
+    // tails and the room's ring fade out as usual), until the next setParams.
+    void silence();
     // The motors (with the beeper switch's beeps), the buzzer and the wind noise.
     void setVolume(float motors, float beeps, float wind);
     // Interleaved float samples; always writes `frames` frames.
