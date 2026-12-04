@@ -1,0 +1,17 @@
+diff --git a/src/main/drivers/accgyro/gyro_sync.c b/src/main/drivers/accgyro/gyro_sync.c
+index d4223d441..1dfc0d79c 100644
+--- a/src/main/drivers/accgyro/gyro_sync.c
++++ b/src/main/drivers/accgyro/gyro_sync.c
+@@ -91,7 +91,12 @@ uint16_t gyroSetSampleRate(gyroDev_t *gyro)
+             break;
+         default:
+             gyro->gyroRateKHz = GYRO_RATE_8_kHz;
++#ifdef SIMITL_LOOP_HZ
++            // a simulator's virtual gyro samples at the simulation's loop rate
++            gyroSampleRateHz = SIMITL_LOOP_HZ;
++#else
+             gyroSampleRateHz = 8000;
++#endif
+             accSampleRateHz = 1000;
+             break;
+     }

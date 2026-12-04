@@ -71,6 +71,15 @@ struct CollisionSettings {
     float canopyRadius = 0.0f;
 };
 
+// The onboard camera's microphone in the wind ("windNoise" in the quad JSON),
+// see docs/DECISIONS.md "Wind noise". The defaults are the reference mic: the
+// one on a 7" long-range quad, every preset's unless it sets its own.
+struct WindNoiseSettings {
+    float level = 1.0f;      // relative to the reference mic, 0..4
+    float cutoffHz = 750;    // the mic's top: above it the noise falls off
+    float buffetDb = 2.0f;   // how much the level jumps around, dB (standard deviation)
+};
+
 struct DronePreset {
     std::string name;       // display name
     std::string fileName;   // without extension
@@ -84,6 +93,7 @@ struct DronePreset {
     float maxGroundEffectDist = 0.25f;
     float soundMaxRpm = 30000.0f;
     float propBladeCount = 3;
+    WindNoiseSettings windNoise;
     CameraSettings camera;
     VtxSettings vtx;
     // dB the frame and battery cost the VTX's signal toward the front

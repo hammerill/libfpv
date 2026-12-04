@@ -21,6 +21,7 @@ void Overlay::mouseWheel(float, float) {}
 void Overlay::key(int, bool) {}
 void Overlay::text(const char *) {}
 bool Overlay::capturingKey() const { return false; }
+bool Overlay::wantsText() { return false; }
 const fpv_draw_data *Overlay::render(float) { return nullptr; }
 bool Overlay::fontTexture(fpv_texture &) { return false; }
 void Overlay::notifyUnmappedRadio(const std::string &) {}

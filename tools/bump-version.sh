@@ -6,7 +6,9 @@
 #   tools/bump-version.sh major    # 0.2.1 -> 1.0.0
 #   tools/bump-version.sh 1.2.3    # set it outright
 #   tools/bump-version.sh          # print the current version
-# Leaves the change in the working tree; nothing is committed.
+# Leaves the change in the working tree; nothing is committed. Pushing the
+# bump to main deploys the web build and tags the commit vX.Y.Z
+# (.github/workflows/web.yml).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 header="$root/include/libfpv.h"

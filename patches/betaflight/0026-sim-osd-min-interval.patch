@@ -1,0 +1,18 @@
+diff --git a/src/main/osd/osd.c b/src/main/osd/osd.c
+index 875ad8bc3..61ae51b00 100644
+--- a/src/main/osd/osd.c
++++ b/src/main/osd/osd.c
+@@ -1390,7 +1390,13 @@ static void osdRestartStateMachine(void)
+     resumeRefreshAt = 0;
+ }
+ 
++#if defined(SIMITL_OSD_MIN_INTERVAL_US)
++// a simulator on a slow console: no more often than this, whatever
++// osd_framerate_hz says (the setting itself is kept)
++#define OSD_UPDATE_INTERVAL_US MAX(1000000 / osdConfig()->framerate_hz, SIMITL_OSD_MIN_INTERVAL_US)
++#else
+ #define OSD_UPDATE_INTERVAL_US (1000000 / osdConfig()->framerate_hz)
++#endif
+ 
+ // Called periodically by the scheduler
+ bool osdUpdateCheck(timeUs_t currentTimeUs, timeDelta_t currentDeltaTimeUs)
