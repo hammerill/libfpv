@@ -1014,22 +1014,21 @@ void testHighSpeedThrottleCut() {
         s.rc.ch[5] = 1;  // ANGLE
         s.rc.ch[8] = 1;  // AIR MODE
         s.arm();
-        // full forward and full throttle up to 115 km/h, then ACRO (centred
-        // sticks hold the attitude, so the nose stays down), held 2.5 s. The
-        // 5-inch tops out near 125 km/h level (libfpv 1.1.5's physics).
+        // full forward and full throttle up to 125 km/h, then ACRO (centred
+        // sticks hold the attitude, so the nose stays down), held 2.5 s
         s.rc.ch[1] = 1.0f;
         s.rc.ch[2] = 1.0f;
         float tCut = -1;
         for (float t = 0; t < 8.0f && (tCut < 0 || t - tCut < 2.5f); t += 0.01f) {
-            if (tCut < 0 && hspeed(s.f) > 115) {
+            if (tCut < 0 && hspeed(s.f) > 125) {
                 tCut = t;
                 s.rc.ch[5] = -1;
                 s.rc.ch[1] = 0.0f;
             }
-            if (tCut >= 0) s.rc.ch[2] = hspeed(s.f) > 120 ? 0.3f : 1.0f;
+            if (tCut >= 0) s.rc.ch[2] = hspeed(s.f) > 130 ? 0.3f : 1.0f;
             s.run(0.01f);
         }
-        CHECK(tCut >= 0, "%s: reached 115 km/h (top %.0f)", name, hspeed(s.f));
+        CHECK(tCut >= 0, "%s: reached 125 km/h (top %.0f)", name, hspeed(s.f));
         if (dive) {
             // pitch on over until the thrust axis points down, full throttle
             // down to 140 km/h or for 4 s
@@ -1066,9 +1065,9 @@ void testHighSpeedThrottleCut() {
                     "roll %.0f deg/s, then %.0f deg/s | yaw %.0f deg/s, then %.0f deg/s\n",
                     name, v0, v1, decel, drift, roll, rollAfter, yaw, yawAfter);
         CHECK(s.armed(), "%s: still armed", name);
-        CHECK(v0 > (dive ? 125 : 110), "%s: %.0f km/h at the cut", name, v0);
-        // without the windmilling props about 1.1 g level and 0.7 g in the dive (D42)
-        CHECK(decel > (dive ? 1.2f : 1.4f), "%s: the cut slows the quad, %.2f g", name, decel);
+        CHECK(v0 > (dive ? 135 : 125), "%s: %.0f km/h at the cut", name, v0);
+        // without the windmilling props about 1.1 g level and 0.7 g in the dive (D47)
+        CHECK(decel > (dive ? 1.2f : 1.6f), "%s: the cut slows the quad, %.2f g", name, decel);
         CHECK(drift < 60, "%s: no large uncommanded rates, %.0f deg/s", name, drift);
         CHECK(roll > 200 && rollAfter < 60, "%s: roll follows the stick, %.0f deg/s, then %.0f deg/s", name, roll, rollAfter);
         CHECK(yaw > 150 && yawAfter < 60, "%s: yaw follows the stick, %.0f deg/s, then %.0f deg/s", name, yaw, yawAfter);

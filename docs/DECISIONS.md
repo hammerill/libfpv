@@ -717,7 +717,7 @@ Still open:
 * Validation against a logged flight. NeuroBEM's raw Betaflight logs with
   motion-capture positions are the reference to fit next.
 
-### D42. Windmilling props past zero thrust (patch `0027`)
+### D47. Windmilling props past zero thrust (patch `0030`)
 
 A pilot reported that the Freestyler lost control after 2 to 3 s above
 about 130 km/h. Lowering the throttle did not slow it, and it yawed and
