@@ -63,6 +63,7 @@ void loadSettings() {
         s.overlayToggleKey = j.value("overlayToggleKey", s.overlayToggleKey);
         s.audioVolume = std::clamp(j.value("audioVolume", s.audioVolume), 0.0f, 2.0f);
         s.beepVolume = std::clamp(j.value("beepVolume", s.beepVolume), 0.0f, 2.0f);
+        s.windNoiseVolume = std::clamp(j.value("windNoiseVolume", s.windNoiseVolume), 0.0f, 2.0f);
         std::string hear = j.value("hearFrom", std::string("auto"));
         s.hearFrom = hear == "drone" ? HearFrom::Drone : hear == "pilot" ? HearFrom::Pilot : HearFrom::Auto;
         s.osdStyle = j.value("osdStyle", s.osdStyle);
@@ -140,6 +141,7 @@ void saveSettings() {
               {"overlayToggleKey", s.overlayToggleKey},
               {"audioVolume", s.audioVolume},
               {"beepVolume", s.beepVolume},
+              {"windNoiseVolume", s.windNoiseVolume},
               {"hearFrom", s.hearFrom == HearFrom::Drone   ? "drone"
                            : s.hearFrom == HearFrom::Pilot ? "pilot"
                                                            : "auto"},

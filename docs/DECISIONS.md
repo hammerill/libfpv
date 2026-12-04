@@ -1369,6 +1369,62 @@ above).
 
 Reversing: `hearsFromPilot()` returning false is the old sound.
 
+### D45. Wind noise
+
+A real quad's DVR records the air rushing over the camera's microphone:
+wind noise (the audio term; "air flow" or "air resistance" in a player's
+words). It is a property of that mic, so it is heard onboard only, never
+from the pilot (D31), and it has its own volume (F8 > Camera & sound,
+`fpv_audio_set_wind_noise_volume`, 0.10 by default like the other two).
+
+**Measured.** An analog DVR recording of a 7" long-range flight down a
+mountainside, with throttle and GPS speed read off the OSD every second
+(3-98 km/h, a long steady dive at 41 % throttle). Thanks to PlatyFPV
+(u/dr_Alexpid) for reference audio.
+
+- The mic has automatic gain: the total level stays about the same
+  whatever the throttle or speed. So the wind noise can only be measured
+  against the motors: the noise floor between the motors' tones (the 30th
+  percentile of the spectrum, 60-1500 Hz) against the strongest tone. It
+  sits about 24 dB below.
+- Its spectrum: flat from 30 Hz to the mic's top, then falling: -13 dB at
+  2 kHz and -29 dB at 4 kHz.
+- Its level jumps around (buffeting) a little: the low band's envelope has
+  a standard deviation of about 4 dB at 5-11 Hz, little more than
+  band-limited noise's own.
+- With the motors on, it did not grow with the GPS speed: 4 dB *lower*
+  against the motors on the 96 km/h dive than at 25 km/h. The air over the
+  mic is mostly the props' own downwash at mid throttle (a 5" at 50 %:
+  about 4 N a motor, about 11 m/s through the disc, as fast as 40 km/h of
+  flight).
+
+**The model.** The flow over the mic is the airspeed and the downwash
+combined, `u = sqrt(|v - wind|^2 + T / (2 rho A))` (the induced velocity of
+momentum theory, rms over the motors, rho = 1.225 kg/m3, A the prop disc).
+`wind` is the air's velocity at the drone from the wind simulation (D30:
+the weather's wind with its gusts and shelter, rotor downwash, blasts), the
+same one `frame.wind` reports: hovering in a gale is noisy, flying with the
+wind is quiet, a helicopter's downwash roars. With wind off it is zero and
+the ground speed is the airspeed. The amplitude grows with u, 6 dB per
+doubling: the textbook u^2 (12 dB) would have outgrown the motors on the
+dives, which neither recording does. White noise, a 25 Hz high-pass, the
+mic's two-pole low-pass at its cutoff, and the buffeting as an
+Ornstein-Uhlenbeck random walk of the log level (5 Hz, the preset's dB as
+its standard deviation, mean power kept).
+
+**Calibration.** The synth rendered onboard at the recording's conditions
+and measured the same way: at 30 % throttle and 25 km/h the floor is 23.6
+dB under the strongest tone (recorded: 24) with a gain of 0.222. Not
+matched: the 96 km/h dive renders at 20 dB under the tones where the
+recording has 28, so that mic is likely shielded from the head-on flow;
+one level cannot hold both. The sim then plays it 50 % louder (+3.5 dB):
+`kWindGain` is 0.222 times 1.5.
+
+**Presets.** Every preset has this mic: level 1, a 750 Hz cutoff and 2 dB
+of buffeting (the measured envelope's deviation minus band-limited noise's
+own). A quad JSON can set its own, `"windNoise": {"level", "cutoffHz",
+"buffetDb"}`; none does.
+
 ### D33. The pilot: the F key, the stand-in and the piloting pose
 
 Games with a character get a standard F key (INTEGRATION.md "The pilot"):

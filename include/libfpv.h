@@ -57,8 +57,8 @@
 
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
-#define LIBFPV_VERSION_MINOR 2
-#define LIBFPV_VERSION_PATCH 4
+#define LIBFPV_VERSION_MINOR 3
+#define LIBFPV_VERSION_PATCH 0
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -1504,6 +1504,10 @@ FPV_API uint32_t fpv_audio_read(float *out, uint32_t frames);
 FPV_API void fpv_audio_set_volume(float volume);
 /* Betaflight's other beeps (arming, low battery, failsafe...). 0..2. */
 FPV_API void fpv_audio_set_beep_volume(float volume);
+/* Wind noise: the air over the onboard camera's microphone, as a real
+ * quad's DVR records it. Heard onboard only; it follows the airspeed
+ * through the wind (fpv_wind_set) and the props' downwash. 0..2. */
+FPV_API void fpv_audio_set_wind_noise_volume(float volume);
 /* The ear when the drone is heard from the pilot: host coords and rotation
  * (like a camera's); the drone is panned to where it is from there. The
  * game passes its camera in FPV_VIEW_PILOT; NULL position (the default) =

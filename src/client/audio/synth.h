@@ -29,6 +29,16 @@ struct Hearing {
     float onboardReverb = 0;  // send when heard onboard (a room around the drone)
 };
 
+// Wind noise: the air flowing over the onboard camera's microphone, heard in
+// its recordings and onboard, never from the pilot. Broadband, flat up to
+// the mic's cutoff, buffeted at a few hertz (see docs/DECISIONS.md "Wind
+// noise").
+struct WindNoise {
+    float level = 1.0f;       // relative to the reference mic (a 7" long-range quad's)
+    float cutoff = 750.0f;    // Hz, above it the noise falls off at 12 dB per octave
+    float buffet = 2.0f;      // dB, the standard deviation of the gusty level changes
+};
+
 struct AudioParams {
     float rpm[4] = {0, 0, 0, 0};
     float load[4] = {0, 0, 0, 0};      // 0..1, from current draw
@@ -39,6 +49,10 @@ struct AudioParams {
     bool beeper = false;     // Betaflight's buzzer (arming, low battery, failsafe...)
     bool motorBeep = false;  // the pilot's beeper switch: beeps through the motors (DShot beacon)
     bool paused = false;
+    // m/s, the air over the microphone: the airspeed (the drone's velocity
+    // through the wind) combined with the props' downwash
+    float airflow = 0;
+    WindNoise windNoise;
     Hearing hearing;
 };
 
@@ -47,8 +61,8 @@ public:
     AudioSynth();
     void configure(uint32_t sampleRate, uint32_t channels);
     void setParams(const AudioParams &p);
-    // The motors (with the beeper switch's beeps) and the buzzer.
-    void setVolume(float motors, float beeps);
+    // The motors (with the beeper switch's beeps), the buzzer and the wind noise.
+    void setVolume(float motors, float beeps, float wind);
     // Interleaved float samples; always writes `frames` frames.
     uint32_t read(float *out, uint32_t frames);
 
@@ -59,7 +73,7 @@ private:
     std::mutex m_mutex;  // short critical sections only (parameter copy)
     AudioParams m_target, m_cur;
     uint32_t m_rate = 48000, m_channels = 2;
-    float m_volume = 0.1f, m_beepVolume = 0.1f;
+    float m_volume = 0.1f, m_beepVolume = 0.1f, m_windVolume = 0.1f;
     float m_phase[4] = {0, 0, 0, 0};  // in turns, [0, 1)
     float m_whine[4] = {0, 0, 0, 0};
     float m_wobble[4] = {0, 0, 0, 0};
@@ -67,6 +81,12 @@ private:
     double m_beepPhase = 0, m_motorBeepPhase = 0;
     float m_beepEnv = 0, m_motorBeepEnv = 0;  // short ramps, so beeps don't click
     uint32_t m_seed = 0x12345678u;
+    // wind noise: its own generator, a 25 Hz high-pass, the mic's two-pole
+    // low-pass and the buffeting's slow random level
+    uint32_t m_windSeed = 0x9e3779b9u;
+    float m_windHp = 0, m_windLp1 = 0, m_windLp2 = 0;
+    float m_buffet1 = 0, m_buffet2 = 0;
+    float m_windAmp = 0;  // glides to the target per sample
 
     // from the pilot: the drone's mono signal travels through a delay line
     std::vector<float> m_line;  // power of two

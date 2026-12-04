@@ -1593,6 +1593,10 @@ void Overlay::tabCamera() {
     if (ImGui::SliderFloat("Beep volume", &L.settings.beepVolume, 0, 1.5f)) fpv_audio_set_beep_volume(L.settings.beepVolume);
     if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
     ImGui::TextDisabled("Betaflight's other beeps: arming, low battery, failsafe.");
+    if (ImGui::SliderFloat("Wind noise volume", &L.settings.windNoiseVolume, 0, 1.5f))
+        fpv_audio_set_wind_noise_volume(L.settings.windNoiseVolume);
+    if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
+    ImGui::TextDisabled("The air over the camera's microphone, heard onboard: louder with airspeed and throttle.");
     const char *hearModes[] = {"Auto", "The drone", "The pilot"};
     int hear = (int)L.settings.hearFrom;
     if (ImGui::Combo("Hear the drone from", &hear, hearModes, 3)) {

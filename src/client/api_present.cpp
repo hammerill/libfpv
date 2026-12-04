@@ -157,7 +157,8 @@ static Hearing hearing(Vec3 dronePos, Vec3 droneVel, float frameDt) {
 }
 
 // Called by fpv_drone_tick with the API mutex held.
-void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, bool beeperSwitch, float frameDt) {
+void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
+                        float frameDt) {
     Lib &L = lib();
     const DronePreset &p = currentPreset();
     AudioParams ap;
@@ -174,9 +175,22 @@ void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, bool b
     ap.beeper = (f.flags & FPV_DRONE_BEEPER) != 0;
     ap.motorBeep = ap.beeper && beeperSwitch;
     ap.paused = (f.flags & FPV_DRONE_PAUSED) != 0;
+    // The wind noise follows the air over the mic: the airspeed (through
+    // the simulated wind, its gusts, rotor downwash and blasts; zero with
+    // wind off, so then the ground speed) and the props' downwash, the
+    // induced velocity of momentum theory, sqrt(T / (2 rho A)), as rms over
+    // the four motors.
+    float disc = 0.25f * kPi * p.physics.propDiameter * p.physics.propDiameter;
+    if (!(disc > 0)) disc = kPi * p.collision.propRadius * p.collision.propRadius;
+    float wash2 = 0;
+    for (int i = 0; i < 4; i++)
+        wash2 += std::max(0.0f, f.motors[i].thrust_newton) / (2.0f * 1.225f * std::max(disc, 1e-4f)) * 0.25f;
+    Vec3 air = droneVel - wind;
+    ap.airflow = std::sqrt(dot(air, air) + wash2);
+    ap.windNoise = {p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb};
     ap.hearing = hearing(dronePos, droneVel, frameDt);
     audioSynth().setParams(ap);
-    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume);
+    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
 }
 
 }  // namespace fpv
@@ -260,14 +274,21 @@ FPV_API void fpv_audio_set_volume(float v) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     L.settings.audioVolume = std::clamp(std::isfinite(v) ? v : 0.1f, 0.0f, 2.0f);
-    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume);
+    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
 }
 
 FPV_API void fpv_audio_set_beep_volume(float v) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     L.settings.beepVolume = std::clamp(std::isfinite(v) ? v : 0.1f, 0.0f, 2.0f);
-    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume);
+    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
+}
+
+FPV_API void fpv_audio_set_wind_noise_volume(float v) {
+    Lib &L = lib();
+    std::lock_guard<std::recursive_mutex> lock(L.mutex);
+    L.settings.windNoiseVolume = std::clamp(std::isfinite(v) ? v : 0.1f, 0.0f, 2.0f);
+    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
 }
 
 FPV_API void fpv_audio_set_listener(const float position[3], const float rotation[4]) {

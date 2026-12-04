@@ -35,6 +35,18 @@ constexpr float kShadowHz = 2000.0f;
 constexpr float kShadowSide = 0.5f;    // the far ear's share of highs lost, drone to one side
 constexpr float kShadowBehind = 0.4f;  // both ears', drone behind
 constexpr float kBehindLoss = 0.2f;    // level lost, drone behind
+// Wind noise (docs/DECISIONS.md "Wind noise"): measured on an analog DVR
+// against the OSD's throttle and GPS speed, its amplitude grows with the
+// speed of the air over the mic (6 dB per doubling: no faster than the
+// motors' sound, which a steeper law would have outgrown on a fast dive).
+// kWindGain puts it, at kWindRefFlow and level 1, where the reference mic
+// (a 7" long-range quad's) had it against the motors at cruise (0.222),
+// then 50 % louder.
+constexpr float kWindRefFlow = 15.0f;  // m/s
+constexpr float kWindMaxFlow = 60.0f;
+constexpr float kWindGain = 0.333f;
+constexpr float kWindHighPass = 25.0f;  // Hz, below it a mic hears nothing
+constexpr float kBuffetHz = 5.0f;       // how fast the level wanders (the recordings: 5-11 Hz)
 
 float onePole(float cutoff, uint32_t rate) {
     return 1.0f - std::exp(-(float)kTwoPi * std::min(cutoff, rate * 0.45f) / rate);
@@ -79,10 +91,11 @@ void AudioSynth::setParams(const AudioParams &p) {
     m_target = p;
 }
 
-void AudioSynth::setVolume(float motors, float beeps) {
+void AudioSynth::setVolume(float motors, float beeps, float wind) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_volume = std::clamp(motors, 0.0f, 2.0f);
     m_beepVolume = std::clamp(beeps, 0.0f, 2.0f);
+    m_windVolume = std::clamp(wind, 0.0f, 2.0f);
 }
 
 // Linear interpolation between the samples `delaySamples` ago.
@@ -108,7 +121,7 @@ float AudioSynth::earTap(float delaySamples) const {
 uint32_t AudioSynth::read(float *out, uint32_t frames) {
     AudioParams target;
     uint32_t rate, channels;
-    float volume, beepVolume;
+    float volume, beepVolume, windVolume;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         target = m_target;
@@ -116,6 +129,7 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
         channels = m_channels;
         volume = m_volume;
         beepVolume = m_beepVolume;
+        windVolume = m_windVolume;
     }
     const double dt = 1.0 / rate;
     const float dtf = (float)dt;
@@ -188,6 +202,20 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
     for (int i = 0; i < kCombs; i++)
         combFb[i] = std::pow(10.0f, -3.0f * m_combLen[i] / (rate * std::max(0.1f, h.reverbTime)));
     constexpr float kCombDamp = 0.3f, kAllpassFb = 0.5f;
+    // wind noise: the level the flow asks for (it glides there per sample),
+    // the mic's filters, and the buffeting as a random walk in log level
+    // (Ornstein-Uhlenbeck: its standard deviation is the preset's dB; the
+    // -s^2 keeps the mean power where the flow put it)
+    const WindNoise &wn = target.windNoise;
+    const float flow = std::clamp(std::isfinite(target.airflow) ? target.airflow : 0.0f, 0.0f, kWindMaxFlow);
+    const float windTarget = kWindGain * std::max(0.0f, wn.level) * flow / kWindRefFlow * windVolume;
+    const float windRamp = 1.0f - std::exp(-(float)dt / 0.03f);
+    const float aWindHp = onePole(kWindHighPass, rate);
+    const float aWindLp = onePole(std::clamp(wn.cutoff, 100.0f, 16000.0f), rate);
+    const float buffetS = std::clamp(wn.buffet, 0.0f, 20.0f) / 8.6858896f;  // dB -> natural log of amplitude
+    const float buffetTheta = kTwoPiF * kBuffetHz * dtf;
+    const float buffetKick = std::sqrt(2.0f * buffetTheta) * 1.7320508f;  // uniform noise has variance 1/3
+    const float aBuffet = onePole(4.0f * kBuffetHz, rate);
 
     for (uint32_t f = 0; f < frames; f++) {
         float t = frames > 1 ? (float)f / (frames - 1) : 1.0f;
@@ -259,6 +287,23 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
         float onL = (left + beacon) * volume + buzz * beepVolume;
         float onR = (right + beacon) * volume + buzz * beepVolume;
         float mono = 0.5f * (onL + onR);
+        // the mic's wind noise: onboard only (after `mono`, which is what
+        // the pilot hears), the same in both channels (one mic)
+        m_windAmp += (windTarget - m_windAmp) * windRamp;
+        if (m_windAmp > 1e-6f) {
+            m_windSeed = m_windSeed * 1664525u + 1013904223u;
+            float white = (float)(int32_t)m_windSeed / 2147483648.0f;
+            m_windHp += (white - m_windHp) * aWindHp;
+            m_windLp1 += (white - m_windHp - m_windLp1) * aWindLp;
+            m_windLp2 += (m_windLp1 - m_windLp2) * aWindLp;
+            m_windSeed = m_windSeed * 1664525u + 1013904223u;
+            float kick = (float)(int32_t)m_windSeed / 2147483648.0f;
+            m_buffet1 += -m_buffet1 * buffetTheta + kick * buffetKick;
+            m_buffet2 += (m_buffet1 - m_buffet2) * aBuffet;
+            float w = m_windLp2 * m_windAmp * std::exp(buffetS * m_buffet2 - buffetS * buffetS);
+            onL += w;
+            onR += w;
+        }
 
         // --- from the pilot ---------------------------------------------------
         m_line[m_write & (kLineSize - 1)] = mono;

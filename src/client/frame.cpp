@@ -11,7 +11,8 @@
 
 namespace fpv {
 
-void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, bool beeperSwitch, float frameDt);  // api_present.cpp
+void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
+                        float frameDt);  // api_present.cpp
 
 static_assert(FPV_CHANNEL_COUNT == kChannelCount, "fpv_frame.channels matches the input channels");
 
@@ -719,7 +720,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
                                    cv.unitsPerMeter());
     }
 
-    updatePresentation(f, pos, vel, cur.beeperSwitch, frameDt);
+    updatePresentation(f, pos, vel, cur.wind, cur.beeperSwitch, frameDt);
     L.lastFrame = f;
     L.lastFrameValid = true;
     memcpy(frameOut, &f, std::min<size_t>(frameOut->struct_size, sizeof(f)));

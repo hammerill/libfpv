@@ -2917,6 +2917,40 @@ void testOsdAudioOverlay() {
     };
     energy();
     double quiet = energy();
+    // wind noise alone (motors and beeps muted), the drone at rest on the
+    // ground: the air over the camera's mic is the simulated wind's, so
+    // still air is silent and a strong wind is heard without any throttle
+    fpv_audio_set_volume(0.0f);
+    fpv_audio_set_beep_volume(0.0f);
+    fpv_audio_set_wind_noise_volume(1.0f);
+    auto longEnergy = [&] {  // a second: the buffeting averages out
+        double e = 0;
+        for (int i = 0; i < 10; i++) e += energy();
+        return e / 10;
+    };
+    double calm = longEnergy();
+    fpv_wind w;
+    fpv_wind_defaults(&w);
+    w.velocity[0] = 15.0f;
+    w.reference_height = 0.5f;  // near the ground the wind's profile would weaken it
+    w.turbulence = 0;
+    w.flags = FPV_WIND_NO_SHELTER;
+    CHECK(fpv_wind_set(&w) == FPV_OK, "wind_set: %s", fpv_last_error());
+    s.run(1.0f);
+    energy();
+    double windy = longEnergy();
+    float air = std::sqrt(s.f.wind[0] * s.f.wind[0] + s.f.wind[1] * s.f.wind[1] + s.f.wind[2] * s.f.wind[2]);
+    std::printf("    wind noise at rest: still air %.2e, %.1f m/s of wind %.2e\n", calm, air, windy);
+    CHECK(calm < 1e-6, "no wind noise in still air at rest");
+    CHECK(air > 10 && windy > 1e-4, "wind noise in the wind at rest (%.1f m/s, %.2e)", air, windy);
+    fpv_wind_set(nullptr);
+    s.run(1.0f);
+    energy();
+    double after = longEnergy();
+    CHECK(after < windy * 0.01, "quiet again once the wind drops (%.2e)", after);
+    fpv_audio_set_wind_noise_volume(0.1f);
+    fpv_audio_set_beep_volume(0.1f);
+    fpv_audio_set_volume(1.0f);
     s.arm();
     s.rc.ch[2] = 0.0f;
     s.run(0.5f);

@@ -2207,10 +2207,17 @@ output device. Stop and join it before deleting the drone.
     world around it are heard far off, correctly). That is the price of the
     stand-in, not a reason to drop this: players who want a living world
     around the pilot turn the stand-in off (F8 > Fly > Pilot).
-- There are two volumes: the motors (`fpv_audio_set_volume`, with the
-  beeper switch's beeps, which come from the motors on a real quad) and
-  Betaflight's other beeps (`fpv_audio_set_beep_volume`). Players set both
-  in the overlay; a game only calls them to follow its own volume sliders.
+- There are three volumes: the motors (`fpv_audio_set_volume`, with the
+  beeper switch's beeps, which come from the motors on a real quad),
+  Betaflight's other beeps (`fpv_audio_set_beep_volume`) and the wind
+  noise (`fpv_audio_set_wind_noise_volume`: the air over the onboard
+  camera's microphone, heard onboard only). Players set them in the
+  overlay; a game only calls them to follow its own volume sliders.
+- The wind noise follows the drone's airspeed through the wind libfpv
+  simulates, so a game that passes its weather to `fpv_wind_set` (and its
+  helicopters to `fpv_wind_set_sources`) gets it right for free: a drone
+  hovering in a storm or under a helicopter hears the air, one flying with
+  the wind hears less. Nothing else to call.
 
 ### Sound effects for the game's reactions
 

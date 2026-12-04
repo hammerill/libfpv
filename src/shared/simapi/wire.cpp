@@ -66,7 +66,8 @@ void get(Reader &r, VtxSettings &v) {
 void put(Writer &w, const DronePreset &p) {
     pack(w, p.name, p.fileName, p.description, p.physics, p.gyroBaseNoiseAmp, p.gyrobaseNoiseFreq, p.frameHarmonic1Amp,
          p.frameHarmonic1Freq, p.frameHarmonic2Amp, p.frameHarmonic2Freq, p.motorImbalance, p.maxGroundEffectDist,
-         p.soundMaxRpm, p.propBladeCount, p.camera, p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
+         p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.camera,
+         p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
 #if defined(LIBFPV_KAMIKAZE)
     pack(w, p.payloadMass, p.payloadDrop);
 #endif
@@ -74,7 +75,8 @@ void put(Writer &w, const DronePreset &p) {
 void get(Reader &r, DronePreset &p) {
     unpack(r, p.name, p.fileName, p.description, p.physics, p.gyroBaseNoiseAmp, p.gyrobaseNoiseFreq, p.frameHarmonic1Amp,
            p.frameHarmonic1Freq, p.frameHarmonic2Amp, p.frameHarmonic2Freq, p.motorImbalance, p.maxGroundEffectDist,
-           p.soundMaxRpm, p.propBladeCount, p.camera, p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
+           p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.camera,
+         p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
 #if defined(LIBFPV_KAMIKAZE)
     unpack(r, p.payloadMass, p.payloadDrop);
 #endif

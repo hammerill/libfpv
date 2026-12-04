@@ -40,6 +40,7 @@ struct Settings {
     int overlayToggleKey = FPV_KEY_F8;
     float audioVolume = 0.1f;  // the motors, with the beeper switch's beeps (DShot beacon)
     float beepVolume = 0.1f;   // Betaflight's other beeps
+    float windNoiseVolume = 0.1f;  // the air over the onboard camera's mic
     HearFrom hearFrom = HearFrom::Auto;
     int osdStyle = FPV_OSD_STYLE_ANALOG;
     // camera overrides (< 0 = use the preset's value)
