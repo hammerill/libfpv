@@ -36,6 +36,7 @@ public:
     void finishImport(const DronePreset &preset) override;
     void reboot() override;
     std::vector<std::string> armingDisableFlagNames() override;
+    std::vector<int16_t> debugValues() override;
     ConfiguratorStatus configurator() override;
     ConfiguratorLan configuratorLan() override;
     bool setConfiguratorLan(bool open) override;
