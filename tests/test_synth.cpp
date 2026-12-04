@@ -30,7 +30,7 @@ static std::vector<double> pitches(float speed, float fps, double &expected) {
     const float c = 343.0f;
     AudioSynth synth;
     synth.configure(rate, 1);
-    synth.setVolume(1.0f, 1.0f);
+    synth.setVolume(1.0f, 1.0f, 1.0f);
     AudioParams p;
     p.beeper = p.motorBeep = true;  // the beeper switch: the ESCs' 1760 Hz tone
     p.hearing.fromPilot = 1;
@@ -66,7 +66,7 @@ static std::vector<float> ears(float pan, float front, bool beacon, float second
     const uint32_t rate = 44100, block = 512;
     AudioSynth synth;
     synth.configure(rate, 2);
-    synth.setVolume(1.0f, 1.0f);
+    synth.setVolume(1.0f, 1.0f, 1.0f);
     AudioParams p;
     if (beacon) {
         p.beeper = p.motorBeep = true;
@@ -167,8 +167,61 @@ static void testEars() {
     CHECK(db(rms(tail, 1), rms(tail, 0)) < -8, "ends up on the left (%.1f dB)", db(rms(tail, 1), rms(tail, 0)));
 }
 
+// Wind noise alone (the motors stopped): `flow` m/s over the mic. Returns
+// mono samples after the level has settled.
+static std::vector<float> windNoise(float flow, float volume, float fromPilot, float cutoff = 1500) {
+    const uint32_t rate = 44100, block = 512;
+    AudioSynth synth;
+    synth.configure(rate, 1);
+    synth.setVolume(1.0f, 1.0f, volume);
+    AudioParams p;
+    p.airflow = flow;
+    p.windNoise.cutoff = cutoff;
+    p.windNoise.buffet = 0;  // steady, so levels compare
+    p.hearing.fromPilot = fromPilot;
+    p.hearing.gain = 1;
+    p.hearing.delay = 0.01f;
+    synth.setParams(p);
+    std::vector<float> out, buf(block);
+    for (double t = 0; t < 2.0; t += (double)block / rate) {
+        synth.read(buf.data(), block);
+        if (t >= 0.5) out.insert(out.end(), buf.begin(), buf.end());
+    }
+    return out;
+}
+
+static double monoRms(const std::vector<float> &x) {
+    double sum = 0;
+    for (float v : x) sum += (double)v * v;
+    return std::sqrt(sum / std::fmax(1.0, (double)x.size()));
+}
+
+// The highs' share: the rms of the first difference against the rms
+// (a crude high-pass: rises with the bandwidth).
+static double brightness(const std::vector<float> &x) {
+    double d = 0;
+    for (size_t i = 1; i < x.size(); i++) d += (double)(x[i] - x[i - 1]) * (x[i] - x[i - 1]);
+    return std::sqrt(d / x.size()) / monoRms(x);
+}
+
+static void testWindNoise() {
+    double still = monoRms(windNoise(0, 1, 0));
+    double slow = monoRms(windNoise(10, 1, 0)), fast = monoRms(windNoise(20, 1, 0));
+    std::printf("wind noise: still %.5f, 10 m/s %.4f, 20 m/s %.4f (%+.1f dB per doubling)\n", still, slow, fast,
+                db(fast, slow));
+    CHECK(still < 1e-6, "silent in still air (%.6f)", still);
+    CHECK(std::fabs(db(fast, slow) - 6.0) < 1.0, "6 dB per doubling of the flow (%+.1f dB)", db(fast, slow));
+    double muted = monoRms(windNoise(20, 0, 0));
+    CHECK(muted < 1e-6, "its volume mutes it (%.6f)", muted);
+    double pilot = monoRms(windNoise(20, 1, 1));
+    CHECK(pilot < fast * 0.01, "not heard from the pilot (%.1f dB under onboard)", db(fast, pilot));
+    double dull = brightness(windNoise(20, 1, 0, 750)), bright = brightness(windNoise(20, 1, 0, 3000));
+    CHECK(bright > dull * 1.5, "the mic's cutoff shapes it (%.3f vs %.3f)", bright, dull);
+}
+
 int main() {
     testEars();
+    testWindNoise();
     for (float fps : {25.0f, 30.0f, 60.0f}) {
         double expected;
         std::vector<double> f = pitches(20.0f, fps, expected);

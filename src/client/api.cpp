@@ -18,11 +18,14 @@
 #include "util/log.h"
 #include "util/platform.h"
 #include "web/web.h"
+#include "world/drone_shape.h"
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 namespace fpv {
+
+void silenceAudio();  // api_present.cpp
 
 Lib &lib() {
     // Never destroyed: internal threads may outlive static destruction.
@@ -30,7 +33,11 @@ Lib &lib() {
     return *instance;
 }
 
-static thread_local std::string t_lastError;
+// A plain buffer, never a thread_local with a destructor: with MinGW's
+// emulated TLS, a thread's TLS storage is freed when it ends before its
+// thread_locals' destructors run, and a std::string here would corrupt the
+// game's heap when a thread that hit an error ends.
+static thread_local char t_lastError[600];
 
 fpv_result setError(fpv_result r, const char *fmt, ...) {
     char buf[512];
@@ -38,12 +45,12 @@ fpv_result setError(fpv_result r, const char *fmt, ...) {
     va_start(a, fmt);
     vsnprintf(buf, sizeof(buf), fmt, a);
     va_end(a);
-    t_lastError = std::string(fpv_result_string(r)) + ": " + buf;
-    FPV_LOGD("%s", t_lastError.c_str());
+    snprintf(t_lastError, sizeof(t_lastError), "%s: %s", fpv_result_string(r), buf);
+    FPV_LOGD("%s", t_lastError);
     return r;
 }
 
-void clearError() { t_lastError.clear(); }
+void clearError() { t_lastError[0] = '\0'; }
 
 // --- settings ------------------------------------------------------------
 
@@ -58,6 +65,7 @@ void loadSettings() {
         s.overlayToggleKey = j.value("overlayToggleKey", s.overlayToggleKey);
         s.audioVolume = std::clamp(j.value("audioVolume", s.audioVolume), 0.0f, 2.0f);
         s.beepVolume = std::clamp(j.value("beepVolume", s.beepVolume), 0.0f, 2.0f);
+        s.windNoiseVolume = std::clamp(j.value("windNoiseVolume", s.windNoiseVolume), 0.0f, 2.0f);
         std::string hear = j.value("hearFrom", std::string("auto"));
         s.hearFrom = hear == "drone" ? HearFrom::Drone : hear == "pilot" ? HearFrom::Pilot : HearFrom::Auto;
         s.osdStyle = j.value("osdStyle", s.osdStyle);
@@ -135,6 +143,7 @@ void saveSettings() {
               {"overlayToggleKey", s.overlayToggleKey},
               {"audioVolume", s.audioVolume},
               {"beepVolume", s.beepVolume},
+              {"windNoiseVolume", s.windNoiseVolume},
               {"hearFrom", s.hearFrom == HearFrom::Drone   ? "drone"
                            : s.hearFrom == HearFrom::Pilot ? "pilot"
                                                            : "auto"},
@@ -215,6 +224,14 @@ bool osdNtscLines() {
     return !p.vtx.digital && p.camera.system == FPV_VIDEO_NTSC;
 }
 
+float osdAspect() {
+    const DronePreset &p = currentPreset();
+    if (p.vtx.digital) return 4.0f / 3.0f;
+    // as videoSpec(): the signal is shown at the display aspect, the OSD in it too
+    float a = p.camera.displayAspect > 0.5f ? p.camera.displayAspect : p.camera.aspect;
+    return a > 0.5f ? a : 4.0f / 3.0f;
+}
+
 fpv_result selectPreset(const std::string &key, bool applyToFlight) {
     Lib &L = lib();
     int idx = key.empty() ? L.presetIndex : findPreset(key);
@@ -231,8 +248,8 @@ fpv_result selectPreset(const std::string &key, bool applyToFlight) {
 
 // The drones and components libfpv ships (assets/presets). Some are exports
 // of SimITL's own presets (GPL-3.0), so split builds don't compile them in:
-// they ship as files in libfpv-presets/ next to the library
-// (docs/DECISIONS.md, D37), or LIBFPV_SHIPPED_PRESET_DIR.
+// they ship as files in libfpv-presets/ next to the library or in the libfpv
+// runtime (docs/DECISIONS.md, D37 and D42), or LIBFPV_SHIPPED_PRESET_DIR.
 struct ShippedFile {
     std::string path;  // relative, forward slashes
     std::string data;
@@ -243,10 +260,7 @@ static const std::vector<ShippedFile> &shippedPresets() {
         std::vector<ShippedFile> out;
 #if defined(LIBFPV_PRESETS_EXTERNAL)
         std::string dir = envUtf8("LIBFPV_SHIPPED_PRESET_DIR");
-        if (dir.empty()) {
-            std::string libDir = libraryDirectory();
-            dir = libDir.empty() ? std::string("libfpv-presets") : pathToUtf8(pathFromUtf8(libDir) / "libfpv-presets");
-        }
+        if (dir.empty()) dir = splitBuildPath("libfpv-presets");
         fs::path root = pathFromUtf8(dir);
         std::error_code ec;
         for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
@@ -261,7 +275,7 @@ static const std::vector<ShippedFile> &shippedPresets() {
         }
         std::sort(out.begin(), out.end(), [](const ShippedFile &a, const ShippedFile &b) { return a.path < b.path; });
         if (out.empty())
-            FPV_LOGE("no shipped presets in %s (ship the libfpv-presets folder next to libfpv)", dir.c_str());
+            FPV_LOGE("no shipped presets in %s (ship the libfpv-presets folder next to libfpv, or install the libfpv runtime)", dir.c_str());
 #else
         for (size_t i = 0; i < kEmbeddedPresetsCount; i++)
             out.push_back({kEmbeddedPresets[i].path,
@@ -485,7 +499,7 @@ FPV_API const char *fpv_result_string(fpv_result r) {
     return "FPV_ERROR_UNKNOWN";
 }
 
-FPV_API const char *fpv_last_error(void) { return t_lastError.c_str(); }
+FPV_API const char *fpv_last_error(void) { return t_lastError; }
 
 FPV_API void fpv_free(void *ptr) { free(ptr); }
 
@@ -563,8 +577,15 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
         return setError(FPV_ERROR_INVALID_ARGUMENT, "coords: right/up/forward must name three different axes and units_per_meter > 0");
     if (cfg.sim_rate_hz <= 0) cfg.sim_rate_hz = 1000.0f;
     if (cfg.configurator_port <= 0) cfg.configurator_port = 5761;
-#if defined(__EMSCRIPTEN__)
-    cfg.flags |= FPV_INIT_NO_CONFIGURATOR;  // a web page cannot accept connections
+#if defined(__EMSCRIPTEN__) || (defined(__vita__) && !defined(LIBFPV_CONFIGURATOR_ON_DEMAND))
+    // a web page cannot accept connections, and a PS Vita build without the
+    // on-demand port has no server
+    cfg.flags |= FPV_INIT_NO_CONFIGURATOR;
+#endif
+#if defined(__vita__)
+    // no video feed: the console's GPU cannot run the analog noise and the
+    // camera's resolution (docs/VITA.md); fpv_frame.video_feed.flags stay 0
+    cfg.flags &= ~(uint32_t)FPV_INIT_VIDEO_FEED;
 #endif
 
     logSetSink((LogSink)cfg.log, cfg.log_user, (LogLevel)std::clamp((int)cfg.log_level, 0, 3));
@@ -656,7 +677,9 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     L.everInitialized = true;
     FPV_LOGI("libfpv %s ready (preset \"%s\", %s timing, configurator %s)", LIBFPV_VERSION_STRING,
              currentPreset().name.c_str(), sc.threaded ? "threaded" : "manual",
-             sc.configurator ? ("ws://localhost:" + std::to_string(L.server->configurator().port)).c_str() : "off");
+             !sc.configurator                     ? "off"
+             : L.server->configuratorLan().available ? "opened from the overlay"
+                                                     : ("ws://localhost:" + std::to_string(L.server->configurator().port)).c_str());
     return FPV_OK;
 }
 
@@ -732,7 +755,7 @@ FPV_API fpv_result fpv_static_surfaces_load(const fpv_mesh *meshes, uint32_t cou
     double t0 = wallSeconds();
     L.server->worldLoadStatic(tris);
     L.world.loadStatic(std::move(tris));
-    FPV_LOGI("static collision: %zu triangles (%.0f ms)", n, (wallSeconds() - t0) * 1000.0);
+    FPV_LOGI("static collision: %lu triangles (%.0f ms)", (unsigned long)n, (wallSeconds() - t0) * 1000.0);
     return FPV_OK;
 }
 
@@ -806,13 +829,24 @@ FPV_API fpv_result fpv_surface_object_delete(uint32_t id) {
     return FPV_OK;
 }
 
-// Collision planes around a drone placed at `at` (internal units). Cast
+// Collision planes around a drone placed at `at` (internal units, the
+// frame's bottom as fpv_drone_create and fpv_drone_reset take it). Cast
 // before the server spawns or moves it there: with libfpv-server the planes
 // are a message, and the drone must not step without them.
 static void proxiesAt(Vec3 at, Quat rot) {
+    // From the drone's centre, where the server puts it (SimServer::spawn):
+    // `at` is usually the host's ground hit itself, and rays from on the
+    // ground hit it at distance 0 from both sides in a two-sided line test
+    // (as some games do), often with no normal. Their planes face the rays, ceilings
+    // through the ground point among them, and push the drone into the
+    // ground before its first tick (seen in an integration on 1.1.5).
+    static std::vector<ShapeSphere> shape;  // under lib().mutex; not thread_local (see t_lastError)
+    buildDroneShape(currentPreset(), shape);
+    float rest = 0;
+    for (const ShapeSphere &sp : shape) rest = std::max(rest, sp.radius - sp.local.y);
     FlightSnapshot s;
     s.active = true;
-    s.pos = at;
+    s.pos = at + rotate(rot, Vec3{0, rest + kSpawnClearance, 0});
     s.rot = rot;
     refreshRaycastProxies(s);
 }
@@ -892,8 +926,8 @@ FPV_API fpv_result fpv_drone_create(const fpv_drone_desc *descIn, fpv_drone **ou
     // the ground under the new drone before it steps: the first
     // fpv_drone_tick can come late (the host sets up its camera, the game
     // hitches), and a drone that falls through meanwhile never finds the
-    // ground again. Around the spawn point: the drone rests a few cm above
-    // it, and the rays reach at least 2 m.
+    // ground again. From where its centre goes, a few cm above the spawn
+    // point (proxiesAt); the rays reach at least 2 m.
     proxiesAt(pos, rot);
     L.server->spawn(currentPreset(), pos, rot, pilot);
     notePlaced(pos, rot);
@@ -914,6 +948,8 @@ FPV_API fpv_result fpv_drone_delete(fpv_drone *d) {
     if (L.server->threaded()) applySurfaceMoves(0.0, false);  // no more ticks to wait for
     L.server->despawn();
     L.droneExists = false;
+    // the synth would otherwise keep the last frame's sound (a beeper on, the motors) for good
+    silenceAudio();
     L.drone.magic = 0;
     return FPV_OK;
 }
@@ -1371,7 +1407,8 @@ FPV_API fpv_result fpv_import_betaflight_diff(const char *diff, char **outReport
     if (rc == CliResult::Busy) return setError(FPV_ERROR_BUSY, "the Betaflight Configurator is using the CLI");
     L.server->finishImport(currentPreset());
     std::string report = formatImportReport(imp, cliOut);
-    FPV_LOGI("imported Betaflight diff: %zu applied, %zu skipped", imp.applied.size(), imp.skipped.size());
+    FPV_LOGI("imported Betaflight diff: %lu applied, %lu skipped", (unsigned long)imp.applied.size(),
+             (unsigned long)imp.skipped.size());
     if (outReport) *outReport = dupString(report);
     return rc == CliResult::Ok ? FPV_OK : setError(FPV_ERROR_INTERNAL, "CLI session failed");
 }
@@ -1409,7 +1446,13 @@ FPV_API fpv_result fpv_configurator_get_info(fpv_configurator_info *info) {
     ConfiguratorStatus st = L.server->configurator();
     out.port = st.port;
     out.client_count = st.clientCount;
-    snprintf(out.url, sizeof(out.url), "ws://localhost:%d", out.port);
+    ConfiguratorLan lan = L.server->configuratorLan();
+    if (!lan.available) {
+        snprintf(out.url, sizeof(out.url), "ws://localhost:%d", out.port);
+    } else if (lan.open) {
+        // opened from the overlay, on the local network
+        snprintf(out.url, sizeof(out.url), "ws://%s:%d", lan.host.empty() ? "?" : lan.host.c_str(), out.port);
+    }  // else closed: no address yet
     uint32_t size = info->struct_size ? info->struct_size : sizeof(out);
     memcpy(info, &out, std::min<size_t>(size, sizeof(out)));
     return FPV_OK;

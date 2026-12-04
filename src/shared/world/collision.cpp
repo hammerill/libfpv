@@ -523,7 +523,35 @@ bool CollisionWorld::debugTriangles(Vec3 lo, Vec3 hi, double simTime, size_t lim
     return complete;
 }
 
+void CollisionWorld::gatherStatic(Vec3 lo, Vec3 hi, std::vector<StaticCandidate> &out) const {
+    out.clear();
+    if (!m_static) return;
+    // the tree's leaves come in the same order as for any smaller box in this
+    // one: each sphere's list below is in the order its own walk had
+    m_static->queryAabb(lo, hi, [&](const Triangle &t) {
+        StaticCandidate c{&t,
+                          {std::min({t.a.x, t.b.x, t.c.x}), std::min({t.a.y, t.b.y, t.c.y}), std::min({t.a.z, t.b.z, t.c.z})},
+                          {std::max({t.a.x, t.b.x, t.c.x}), std::max({t.a.y, t.b.y, t.c.y}), std::max({t.a.z, t.b.z, t.c.z})},
+                          {},
+                          0};
+        Vec3 n = cross(t.b - t.a, t.c - t.a);
+        c.normal = n / std::sqrt(length2(n));
+        c.offset = dot(c.normal, t.a);
+        out.push_back(c);
+    });
+}
+
 size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, std::vector<Contact> &out) const {
+    return sphereContacts(c, r, simTime, nullptr, out);
+}
+
+size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std::vector<StaticCandidate> &statics,
+                                      std::vector<Contact> &out) const {
+    return sphereContacts(c, r, simTime, &statics, out);
+}
+
+size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std::vector<StaticCandidate> *statics,
+                                      std::vector<Contact> &out) const {
     size_t before = out.size();
     auto addTri = [&](const Triangle &t, Vec3 centre, const auto &toWorldPoint, const auto &toWorldDir,
                       const auto &velAt, Vec3 angVel, uint32_t objectId) {
@@ -553,7 +581,19 @@ size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, std::vect
     auto zeroVel = [](Vec3) { return Vec3{}; };
 
     Vec3 rr{r, r, r};
-    if (m_static) {
+    if (statics) {
+        // a triangle whose box misses the sphere's (with a margin above any
+        // rounding of the closest point) is one addTri would drop
+        Vec3 lo = c - rr - Vec3{1e-3f, 1e-3f, 1e-3f}, hi = c + rr + Vec3{1e-3f, 1e-3f, 1e-3f};
+        for (const StaticCandidate &t : *statics) {
+            if (t.hi.x < lo.x || t.lo.x > hi.x || t.hi.y < lo.y || t.lo.y > hi.y || t.hi.z < lo.z || t.lo.z > hi.z)
+                continue;
+            // its plane is farther than the radius: so is the triangle (a
+            // large slanted one's box takes in much that it doesn't)
+            if (std::fabs(dot(t.normal, c) - t.offset) > r + 1e-3f) continue;
+            addTri(*t.tri, c, ident, ident, zeroVel, Vec3{}, 0);
+        }
+    } else if (m_static) {
         m_static->queryAabb(c - rr, c + rr, [&](const Triangle &t) { addTri(t, c, ident, ident, zeroVel, Vec3{}, 0); });
     }
     for (auto &kv : m_objects) {

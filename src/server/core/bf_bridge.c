@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +39,9 @@
 #include "config/feature.h"
 #include "config/config_eeprom.h"
 #include "drivers/system.h"
+#if defined(LIBFPV_CONFIGURATOR_ON_DEMAND)
+#include "serial_ws_lan.h"
+#endif
 
 #include "drivers/serial_ws.h"
 
@@ -363,6 +367,27 @@ int bfb_ws_client_count(void)
 {
     return wsGetClientCount();
 }
+
+#if defined(LIBFPV_CONFIGURATOR_ON_DEMAND)
+int bfb_ws_lan_available(void) { return 1; }
+int bfb_ws_lan_open(char *error, size_t errorSize) { return wsLanOpen(error, errorSize); }
+void bfb_ws_lan_close(void) { wsLanClose(); }
+int bfb_ws_lan_is_open(void) { return wsLanIsOpen(); }
+void bfb_ws_lan_host(char *out, size_t size) { wsLanHostAddress(out, size); }
+#else
+int bfb_ws_lan_available(void) { return 0; }
+int bfb_ws_lan_open(char *error, size_t errorSize)
+{
+    if (error && errorSize) snprintf(error, errorSize, "This build cannot open the Configurator's port.");
+    return -1;
+}
+void bfb_ws_lan_close(void) {}
+int bfb_ws_lan_is_open(void) { return 0; }
+void bfb_ws_lan_host(char *out, size_t size)
+{
+    if (out && size) out[0] = '\0';
+}
+#endif
 
 /* ---------------------------------------------------------------------------
  * GPS. Betaflight's virtual GPS provider (the default on this target) reads

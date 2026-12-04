@@ -611,9 +611,10 @@ void CollisionView::drawLegend(ImDrawList *dl, float w, float h) {
     else if (m_noWorld)
         std::snprintf(status, sizeof status, "no triangles: the game uses the raycast callback");
     else if (m_truncated)
-        std::snprintf(status, sizeof status, "%zu triangles, the nearest (of %zu+ in range)", m_drawn, m_near);
+        std::snprintf(status, sizeof status, "%lu triangles, the nearest (of %lu+ in range)", (unsigned long)m_drawn,
+                      (unsigned long)m_near);
     else
-        std::snprintf(status, sizeof status, "%zu triangles", m_drawn);
+        std::snprintf(status, sizeof status, "%lu triangles", (unsigned long)m_drawn);
 
     const float fs = ImGui::GetFontSize(), pad = fs * 0.5f, line = fs * 1.2f;
     const char *title = "Collision view (F8 > Camera & sound)";
