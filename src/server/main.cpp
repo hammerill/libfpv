@@ -250,6 +250,11 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         if (wire::unpack(r, v, replace)) server.push(v, replace);
         return true;
     }
+    case wire::kSetGravity: {
+        Vec3 g;
+        if (wire::unpack(r, g)) server.setGravity(g);
+        return true;
+    }
     case wire::kSetCargo: {
         Cargo c;
         if (wire::unpack(r, c)) server.setCargo(c);

@@ -1159,6 +1159,18 @@ FPV_API fpv_result fpv_drone_push(fpv_drone *d, const float velocity[3], int rep
     return FPV_OK;
 }
 
+FPV_API fpv_result fpv_world_set_gravity(const float gravity[3]) {
+    REQUIRE_INIT();
+    Vec3 g{0, -9.81f, 0};
+    if (gravity) {
+        g = L.conv.dirToInternal({gravity[0], gravity[1], gravity[2]}) / L.conv.unitsPerMeter();
+        if (!finite(g)) return setError(FPV_ERROR_INVALID_ARGUMENT, "gravity is not finite");
+    }
+    L.gravity = g;
+    L.server->setGravity(g);
+    return FPV_OK;
+}
+
 FPV_API void fpv_cargo_defaults(fpv_cargo *c) {
     if (!c) return;
     std::memset(c, 0, sizeof(*c));

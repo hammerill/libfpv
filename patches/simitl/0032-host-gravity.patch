@@ -1,0 +1,77 @@
+diff --git a/src/network/packets.h b/src/network/packets.h
+index c159fa0..7637e1e 100644
+--- a/src/network/packets.h
++++ b/src/network/packets.h
+@@ -165,6 +165,10 @@ struct StateInput{
+   // the airspeed (linearVelocity minus these), the motion on linearVelocity.
+   Vec3F windVelocity {};
+   Vec3F rotorWind[4] {};
++
++  // libfpv: gravity, world frame, m/s^2. The host can turn it (a planet
++  // pulls towards its centre) or change its strength.
++  Vec3F gravity {0.0f, -9.81f, 0.0f};
+ };
+ 
+ //simulation output for game
+diff --git a/src/sim/bf.cpp b/src/sim/bf.cpp
+index 37d81ba..bbdda94 100644
+--- a/src/sim/bf.cpp
++++ b/src/sim/bf.cpp
+@@ -94,11 +94,26 @@ namespace SimITL{
+       z = int16_t(BF::constrain(int(-simState.gyro[1] * GYRO_SCALE * RAD2DEG), -32767, 32767));
+       BF::virtualGyroSet(BF::virtualGyroDev, x, y, z);
+ 
++      // libfpv: the attitude is relative to gravity (stateInput.gravity), so
++      // angle mode levels to the local up when the host turns gravity: the
++      // world is turned first, the shortest way that takes up to +Y
++      vec3 g;
++      copy(g, simState.stateInput.gravity);
++      quat att = simState.rotation;
++      const float gl = length(g);
++      if (gl > 1e-6f) {
++        const vec3 up = g * (-1.0f / gl);
++        const vec3 axis = cross(up, vec3{0.0f, 1.0f, 0.0f});
++        const float w = 1.0f + up[1];
++        const quat align = w > 1e-6f ? quat_normalize({axis[0], axis[1], axis[2], w})
++                                     : quat{1.0f, 0.0f, 0.0f, 0.0f};  // upside down: half a turn about X
++        att = quat_normalize(quat_multiply(align, simState.rotation));
++      }
+       BF::imuSetAttitudeQuat(
+-          simState.rotation[3],
+-          -simState.rotation[2],
+-          -simState.rotation[0],
+-          simState.rotation[1]);
++          att[3],
++          -att[2],
++          -att[0],
++          att[1]);
+     }
+ 
+     void updateGps(const SimState& simState){
+diff --git a/src/sim/physics.cpp b/src/sim/physics.cpp
+index 658ac95..e64a9a1 100644
+--- a/src/sim/physics.cpp
++++ b/src/sim/physics.cpp
+@@ -116,7 +116,9 @@ namespace SimITL{
+     mSimState->gyro = xform_inv(basis, angularVelocity);
+ 
+     //todo: validate and fix gyro attitude setup.
+-    auto gravity_acceleration = vec3{0, -9.81f, 0};
++    // libfpv: gravity from the host, so the accelerometer levels to it
++    vec3 gravity_acceleration;
++    copy(gravity_acceleration, mSimState->stateInput.gravity);
+     mSimState->acc = xform_inv(basis, mSimState->acceleration + gravity_acceleration);
+   }
+ 
+@@ -841,7 +843,10 @@ float Physics::motorTorque(float volts, float rpm, float kV, float R, float I0)
+   ) {
+     vec3 acceleration;
+ 
+-    auto gravity_force = vec3{0, -9.81f * mSimState->stateInit.quadMass, 0};
++    // libfpv: gravity comes from the host (state.gravity), -Y by default
++    vec3 gravity;
++    copy(gravity, state.gravity);
++    auto gravity_force = gravity * mSimState->stateInit.quadMass;
+ 
+     // force sum:
+     vec3 total_force = gravity_force;

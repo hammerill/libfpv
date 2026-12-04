@@ -1117,7 +1117,28 @@ fpv_portals_set(&l, 1);   /* whenever a portal opens, moves or closes; NULL, 0 =
   carries nothing. With 1 kg rigidly under a 5" freestyle quad, a
   full-throttle climb is about a third of the bare quad's.
 
-## The About tab: name your build
+## Gravity
+
+libfpv's gravity is 9.81 m/s² along the coordinate system's down. A game
+whose gravity points elsewhere, or is stronger or weaker, gives it with
+`fpv_world_set_gravity(g)` (host units / s², NULL for the default):
+
+- **A planet.** Gravity towards its centre at the drone, every frame before
+  `fpv_drone_tick`: `g = normalize(centre - frame.position) * 9.81 m/s²` in
+  host units. libfpv takes it as constant over a frame, fine as long as the
+  planet is much bigger than a frame's flight.
+- **The Moon, a low-gravity level.** Set it once.
+
+The drone falls along it, its accelerometer feels it (angle and horizon mode
+level to it, as a real quad's would), a cargo hangs and falls along it,
+the ground is what faces against it (the keyboard's automatic hover, "on the
+ground"), `frame.altitude` is measured along it, and the chase and
+line-of-sight cameras keep their up against it.
+GPS and the barometer still measure height along the coordinate system's up.
+Spawn and `fpv_drone_reset` take the rotation you give: give a planet's
+drone its local up, or it starts tilted.
+
+
 
 F8 > About shows libfpv's build (version, commit, dirty flag, dates,
 platform and compiler, the Betaflight and SimITL commits) and the
@@ -1477,6 +1498,13 @@ tried and learned at the time, and it may be outdated. When it disagrees
 with this document or `libfpv.h`, this document and the header win. Use
 mod logs only as a reference for engine specifics (addresses, natives,
 engine quirks), not for how to use libfpv.
+
+Keep a `MODLOG.md` in a new integration too, as the universal-modder skills
+recommend: the environment (game version, how to build, deploy and test it,
+for example "test the Windows build on the GPU, not under WSLg"), decisions
+agreed with the user, and each session's findings, gotchas and what was
+verified. The next session, or the next agent, starts from it instead of
+finding it all out again.
 
 ### Building and loading
 

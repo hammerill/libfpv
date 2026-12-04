@@ -123,6 +123,8 @@ public:
     virtual void damageProps(int motor, float amount) = 0;
     virtual void setPilotPosition(Vec3 pos) = 0;
     virtual void push(Vec3 velocity, bool replace) = 0;
+    // Gravity, internal frame, m/s^2 (default {0, -9.81, 0}). Kept across drones.
+    virtual void setGravity(Vec3 gravity) = 0;
     virtual void setCargo(const Cargo &cargo) = 0;
     virtual void setPortals(const std::vector<PortalLink> &links) = 0;
     virtual void setHome(bool set, Vec3 home) = 0;

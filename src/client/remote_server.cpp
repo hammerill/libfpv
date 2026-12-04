@@ -277,6 +277,7 @@ public:
     void damageProps(int motor, float amount) override { post(wire::kDamageProps, motor, amount); }
     void setPilotPosition(Vec3 pos) override { post(wire::kSetPilotPosition, pos); }
     void push(Vec3 velocity, bool replace) override { post(wire::kPush, velocity, replace); }
+    void setGravity(Vec3 gravity) override { post(wire::kSetGravity, gravity); }
     void setCargo(const Cargo &cargo) override { post(wire::kSetCargo, cargo); }
     void setPortals(const std::vector<PortalLink> &links) override { post(wire::kSetPortals, links); }
     void setHome(bool set, Vec3 home) override { post(wire::kSetHome, set, home); }

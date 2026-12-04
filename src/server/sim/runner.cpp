@@ -169,8 +169,9 @@ void Runner::stepOnce(double wall) {
         const FlightSnapshot &s = m_flight.snapshot();
         HoverFeedback hf;
         hf.preset = m_flight.preset().fileName;
-        hf.climbRate = s.vel.y;
-        hf.upright = rotate(s.rot, {0, 1, 0}).y;
+        Vec3 up = m_flight.up();
+        hf.climbRate = dot(s.vel, up);
+        hf.upright = dot(rotate(s.rot, {0, 1, 0}), up);
         hf.airborne = s.active && !s.onGround;
         m_input.setHoverFeedback(hf);
     }

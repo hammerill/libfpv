@@ -44,6 +44,10 @@ public:
     void teleport(Vec3 pos, Quat rot);
     // Velocity change (simulation thread): added, or set with `replace`.
     void push(Vec3 velocity, bool replace);
+    // Gravity, internal frame, m/s^2 (default 9.81 down -Y); up() is against it.
+    void setGravity(Vec3 gravity);
+    Vec3 gravity() const { return m_gravity; }
+    Vec3 up() const;
     // Linked portals (any thread); used from the next step.
     void setPortals(std::vector<PortalLink> links);
     // The drone's cargo (simulation thread): mass and inertia at once, also in flight.
@@ -165,6 +169,7 @@ private:
     void keepMotors();   // FPV_SIM_NO_DAMAGE
     double m_simTime = 0;
     double m_lastGroundContact = -1;
+    Vec3 m_gravity{0, -9.81f, 0};
     double m_lastMotorStrike[6] = {-1, -1, -1, -1, -1, -1};  // frame, motors 0..3, cargo
     Vec3 m_pilotPos;
     std::mutex m_homeMutex;

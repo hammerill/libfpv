@@ -163,12 +163,24 @@ float Flight::restHeight() const {
     return h;
 }
 
-// World height of the collision shape's lowest point at the current pose.
+// Height (along up(), against gravity) of the collision shape's lowest point
+// at the current pose.
 float Flight::shapeBottom() const {
     Mat3 rot = toMat3(m_rot);
-    float y = m_pos.y;
-    for (const Sphere &s : m_shape) y = std::min(y, m_pos.y + (rot * s.local).y - s.radius);
+    Vec3 u = up();
+    float h0 = dot(m_pos, u);
+    float y = h0;
+    for (const Sphere &s : m_shape) y = std::min(y, h0 + dot(rot * s.local, u) - s.radius);
     return y;
+}
+
+Vec3 Flight::up() const {
+    float g = length(m_gravity);
+    return g > 1e-6f ? m_gravity / -g : Vec3{0, 1, 0};
+}
+
+void Flight::setGravity(Vec3 gravity) {
+    if (finite(gravity)) m_gravity = gravity;
 }
 
 void Flight::applyPreset(const DronePreset &presetIn) {
@@ -188,7 +200,7 @@ void Flight::applyPreset(const DronePreset &presetIn) {
     if (m_bfReady) bfb_battery_reset();
     bool hadShape = !m_shape.empty();
     buildShape();
-    if (m_active && hadShape) m_pos.y += bottom - shapeBottom();
+    if (m_active && hadShape) m_pos += up() * (bottom - shapeBottom());
     m_yawReversed = -1;
     syncPropDirection();
     for (int i = 0; i < 4; i++) {
@@ -414,7 +426,7 @@ void Flight::refreshMass() {
     live.quadInvInertia = toVec3F(m_preset.physics.quadInvInertia);
     float bottom = shapeBottom();
     buildShape();
-    if (m_active) m_pos.y += bottom - shapeBottom();  // something hanging lower lifts it
+    if (m_active) m_pos += up() * (bottom - shapeBottom());  // something hanging lower lifts it
 }
 
 void Flight::setCargo(const Cargo &cargo) {
@@ -453,7 +465,7 @@ void Flight::stepCargo(float dt) {
     float h = dt / (float)sub;
     Vec3 wind{m_input.windVelocity.x, m_input.windVelocity.y, m_input.windVelocity.z};
     for (int k = 0; k < sub; k++) {
-        m_cargoVel.y -= 9.81f * h;
+        m_cargoVel += m_gravity * h;
         Vec3 rel = m_cargoVel - wind;
         float drag = 0.5f * 1.225f * kCargoDragCoef * area * invMc * length(rel) * h;
         m_cargoVel -= rel * std::min(1.0f, drag);
@@ -508,7 +520,7 @@ void Flight::stepCargo(float dt) {
     Vec3 dc = m_cargoPos - m_pos;
     float lc = length(dc), minD = m_cargo.radius + m_preset.collision.bodyRadius;
     if (m_cargo.radius > 0 && lc < minD) {
-        Vec3 n = lc > 1e-5f ? dc / lc : Vec3{0, -1, 0};
+        Vec3 n = lc > 1e-5f ? dc / lc : up() * -1.0f;
         float invMd = 1.0f / m_mass;
         float w = invMd + invMc;
         float overlap = minD - lc;
@@ -522,7 +534,7 @@ void Flight::stepCargo(float dt) {
         }
     }
     if (!finite(m_cargoPos) || !finite(m_cargoVel)) {
-        m_cargoPos = hook - Vec3{0, m_lineNow, 0};
+        m_cargoPos = hook - up() * m_lineNow;
         m_cargoVel = m_vel;
     }
 }
@@ -666,7 +678,7 @@ void Flight::resolveContacts(float dt) {
         Vec3 r = it.c.point - m_pos;
         Vec3 v = m_vel + cross(m_angVel, r) - it.c.surfaceVel;
         it.approach = -dot(v, it.c.normal);
-        if (it.c.normal.y > 0.5f) m_lastGroundContact = m_simTime;
+        if (dot(it.c.normal, up()) > 0.5f) m_lastGroundContact = m_simTime;
     }
 
     for (int iter = 0; iter < 6; iter++) {
@@ -877,7 +889,7 @@ void Flight::updateVideo(float dt) {
     const VtxSettings &vtx = m_preset.vtx;
     float powerDbm = 10.0f * std::log10(std::max(vtx.powerMw, 0.01f));
     Vec3 toPilotLocal = rotate(conj(m_rot), -d);
-    float elevation = dist > 0.01f ? std::asin(std::clamp(d.y / dist, -1.0f, 1.0f)) : 0.0f;
+    float elevation = dist > 0.01f ? std::asin(std::clamp(dot(d, up()) / dist, -1.0f, 1.0f)) : 0.0f;
     float height = m_snap.altitude >= 0 ? m_snap.altitude : 10.0f;
     float rxDbm = powerDbm + txAntennaGainDb(toPilotLocal, m_preset.vtxShadowDb) + rxAntennaGainDb(elevation) - freeSpaceLossDb(dist) -
                   groundLossDb(dist, std::max(height, 0.1f), kVideoRxHeight) - v.lossDb - kVideoSystemLossDb -
@@ -1056,6 +1068,7 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     Vec3 wind = updateWind(dt);
     m_input.delta = dt;
     m_input.position = {m_pos.x, m_pos.y, m_pos.z};
+    m_input.gravity = toVec3F(m_gravity);
     fillRotation(m_input, m_rot);
     m_input.linearVelocity = {m_vel.x, m_vel.y, m_vel.z};
     m_input.angularVelocity = {m_angVel.x, m_angVel.y, m_angVel.z};
@@ -1229,7 +1242,7 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         uint8_t mat;
         uint32_t obj;
         if ((m_videoTick & 7) == 0) {
-            m_snap.altitude = m_world->raycast(m_pos, {0, -1, 0}, 1000.0f, m_simTime, t, n, mat, obj) ? t : -1.0f;
+            m_snap.altitude = m_world->raycast(m_pos, up() * -1.0f, 1000.0f, m_simTime, t, n, mat, obj) ? t : -1.0f;
         }
         updateVideo(dt);
     }

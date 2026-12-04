@@ -57,7 +57,7 @@
 
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
-#define LIBFPV_VERSION_MINOR 4
+#define LIBFPV_VERSION_MINOR 5
 #define LIBFPV_VERSION_PATCH 0
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
@@ -423,6 +423,15 @@ FPV_API fpv_result fpv_drone_set_preset(fpv_drone *drone, const char *preset);
  * The attitude and spin are kept, and Betaflight flies on from there. */
 FPV_API fpv_result fpv_drone_push(fpv_drone *drone, const float velocity[3], int replace);
 
+/* Gravity, host units / s^2, where the host's gravity is not 9.81 m/s^2
+ * down: a planet that pulls towards its centre, the Moon, a ship's spin.
+ * NULL = the default, 9.81 m/s^2 along the coordinate system's down. The
+ * drone, its accelerometer (so angle mode levels to it), the cargo, what
+ * counts as the ground, and the chase and line-of-sight cameras' up all
+ * follow it. Cheap: for gravity that changes with the position, call it
+ * every frame before fpv_drone_tick. Kept across drones. */
+FPV_API fpv_result fpv_world_set_gravity(const float gravity[3]);
+
 /* Cargo: something the drone carries (a crate, a parcel, a cube).
  *
  * On a line (line_length > 0, the usual choice for picking things up): it
@@ -695,7 +704,7 @@ typedef struct fpv_frame {
     float velocity[3];         /* host units / s */
     float angular_velocity[3]; /* rad/s, host world axes */
     float speed_kmh;
-    float altitude;            /* above ground directly below, host units; -1 = none */
+    float altitude;            /* above the ground below (along gravity), host units; -1 = none */
 
     fpv_camera camera;         /* FPV camera */
     fpv_camera chase_camera;   /* third person suggestion */

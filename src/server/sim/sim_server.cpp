@@ -516,6 +516,10 @@ void SimServer::push(Vec3 velocity, bool replace) {
     m_runner.post([this, velocity, replace] { m_flight.push(velocity, replace); });
 }
 
+void SimServer::setGravity(Vec3 gravity) {
+    m_runner.post([this, gravity] { m_flight.setGravity(gravity); });
+}
+
 void SimServer::setCargo(const Cargo &cargo) {
     m_runner.call([&] { m_flight.setCargo(cargo); });
 }

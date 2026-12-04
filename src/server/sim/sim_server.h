@@ -49,6 +49,7 @@ public:
     void damageProps(int motor, float amount) override;
     void setPilotPosition(Vec3 pos) override;
     void push(Vec3 velocity, bool replace) override;
+    void setGravity(Vec3 gravity) override;
     void setCargo(const Cargo &cargo) override;
     void setPortals(const std::vector<PortalLink> &links) override;
     void setHome(bool set, Vec3 home) override;

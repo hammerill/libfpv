@@ -384,7 +384,7 @@ static void refreshWind(const FlightSnapshot &s, float frameDt) {
 // listener, or the pilot's head.
 Vec3 earPosition() {
     Lib &L = lib();
-    return L.listenerSet ? L.listenerPos : L.pilotPos + Vec3{0, kPilotEarHeight, 0};
+    return L.listenerSet ? L.listenerPos : L.pilotPos + L.gravityUp() * kPilotEarHeight;
 }
 
 // For the sound heard from the pilot (or onboard, for the room around the
@@ -512,6 +512,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         refreshRaycastProxies(cur);
         refreshVideoProbe(cur);
     }
+    L.server->setGravity(L.gravity);
     refreshWind(cur, frameDt);
     refreshHearing(cur, pos, hearsFromPilot(), frameDt);
 
@@ -604,11 +605,15 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     f.camera.distortion_zoom = zoom;
 
     // Chase: behind along the heading, smoothed, pulled in front of walls.
-    Vec3 heading = rotate(rot, {0, 0, 1});
-    heading.y = 0;
-    if (length2(heading) < 1e-4f) heading = rotate(rot, {0, 1, 0}) * -1.0f, heading.y = 0;
+    // "Level" is across gravity (fpv_world_set_gravity), -Y by default.
+    const Vec3 up = L.gravityUp();
+    auto level = [&](Vec3 v) { return v - up * dot(v, up); };
+    Vec3 heading = level(rotate(rot, {0, 0, 1}));
+    if (length2(heading) < 1e-4f) heading = level(rotate(rot, {0, 1, 0}) * -1.0f);
+    if (length2(heading) < 1e-4f) heading = level({0, 0, 1});
+    if (length2(heading) < 1e-4f) heading = level({1, 0, 0});
     heading = normalize(heading, {0, 0, 1});
-    Vec3 desired = pos - heading * L.settings.chaseDistance + Vec3{0, L.settings.chaseHeight, 0};
+    Vec3 desired = pos - heading * L.settings.chaseDistance + up * L.settings.chaseHeight;
     if (!L.chaseValid) {
         L.chasePos = desired;
         L.chaseValid = true;
@@ -626,9 +631,9 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         uint32_t o;
         if (dist > 1e-3f && L.world.raycast(pos, dir / dist, dist, cur.simTime, t, n, m, o)) chase = pos + dir / dist * std::max(0.05f, t - 0.1f);
     }
-    makeCamera(f.chase_camera, chase, pos - chase, {0, 1, 0}, 75.0f, 16.0f / 9.0f, 0.05f);
-    Vec3 eye = L.pilotPos + Vec3{0, kPilotEarHeight, 0};
-    makeCamera(f.los_camera, eye, pos - eye, {0, 1, 0}, 50.0f, 16.0f / 9.0f, 0.1f);
+    makeCamera(f.chase_camera, chase, pos - chase, up, 75.0f, 16.0f / 9.0f, 0.05f);
+    Vec3 eye = L.pilotPos + up * kPilotEarHeight;
+    makeCamera(f.los_camera, eye, pos - eye, up, 50.0f, 16.0f / 9.0f, 0.1f);
 
     // --- motors, battery, video --------------------------------------------------
     // Spin directions follow Betaflight's default "props in" Quad X layout.

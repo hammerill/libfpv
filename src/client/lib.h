@@ -209,6 +209,13 @@ struct Lib {
     // presentation state (host thread)
     Vec3 chasePos;
     bool chaseValid = false;
+
+    // fpv_world_set_gravity, internal frame, m/s^2; gravityUp() is against it
+    Vec3 gravity{0, -9.81f, 0};
+    Vec3 gravityUp() const {
+        float g = length(gravity);
+        return g > 1e-6f ? gravity / -g : Vec3{0, 1, 0};
+    }
     std::vector<ImpactEvent> impactScratch;
 
     // linked portals (fpv_portals_set), internal frame
