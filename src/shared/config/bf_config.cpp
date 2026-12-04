@@ -71,7 +71,7 @@ std::string modeLine(int slot, ModeSwitch m) {
 namespace {
 // DShot600 with bidirectional DShot, as on a typical real quad: the
 // simulated ESCs then report their rpm, for dynamic idle and the RPM filter
-// (D38, D44). Right after any `defaults`: a `profile` line sets the mixer's
+// (D38, D48). Right after any `defaults`: a `profile` line sets the mixer's
 // output range for the protocol of that moment.
 const char *const kMotorDefaults =
     "set motor_pwm_protocol = DSHOT600\n"

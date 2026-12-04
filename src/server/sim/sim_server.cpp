@@ -160,7 +160,7 @@ bool SimServer::syncVideoSystem(const DronePreset &p) {
 // quad's EEPROM was just switched to or created).
 void SimServer::ensureEssentials(const DronePreset &p, bool reboot) {
     reboot |= syncVideoSystem(p);
-    // the simulated ESCs take DShot and PWM (D44)
+    // the simulated ESCs take DShot and PWM (D48)
     std::string protocol = cliRun("get motor_pwm_protocol");
     bool pwm = protocol.find("= PWM") != std::string::npos;
     if (!pwm && protocol.find("= DSHOT") == std::string::npos) {
@@ -231,7 +231,7 @@ void SimServer::ensureEssentials(const DronePreset &p, bool reboot) {
     }
     if (next <= upgradeIndex("dshot-bidir-6")) {
         // older libfpv forced PWM: DShot600 with bidirectional DShot now
-        // gives dynamic idle and the RPM filter their rpm (D44). The motor
+        // gives dynamic idle and the RPM filter their rpm (D48). The motor
         // driver starts at boot (bfb_features_pending).
         if (cliRun("get motor_pwm_protocol").find("= PWM") != std::string::npos)
             script += "set motor_pwm_protocol = DSHOT600\nset dshot_bidir = ON\n";

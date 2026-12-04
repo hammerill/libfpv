@@ -104,7 +104,7 @@ for v1.
 * `0021-esc-rpm-telemetry.patch`: the simulated ESCs report each motor's
   rpm to Betaflight as bidirectional DShot does, so dynamic idle and the
   RPM filter work (D38). The SITL target compiles `USE_DSHOT` and its
-  telemetry. Patch `0029` adds the DShot ESCs.
+  telemetry. Patch `0031` adds the DShot ESCs.
 * `0022-esc-start-from-standstill.patch`: an ESC starting a stopped motor
   drives nothing for 0.12 s first (D38).
 * `0023-reversed-props-no-duct-thrust.patch`: props spun backwards (turtle
@@ -117,9 +117,9 @@ for v1.
   `USE_OSD` before it), so Betaflight has three OSD profiles like a real
   quad, and the CLI's `osd_profile_2_name`/`_3_name` point at
   Betaflight patch `0019`'s fields (D15).
-* `0029-dshot-motors.patch`: DShot ESCs for the simITL target. The rpm
+* `0031-dshot-motors.patch`: DShot ESCs for the simITL target. The rpm
   telemetry of `0021` only comes back with bidirectional DShot
-  (`dshot_bidir = ON`), as from real ESCs (D44).
+  (`dshot_bidir = ON`), as from real ESCs (D48).
 
 ### D37. Client, server and shared code
 
@@ -386,7 +386,7 @@ reports "busy" instead of interleaving.
 Measured: a fresh EEPROM does not arm. There is no ARM mode, there is a 5 s
 power-on grace (`BOOTGRACE`), and gyro calibration (`CALIB`) takes about
 4 s of sim time. libfpv's defaults set `pwr_on_arm_grace = 0`, DShot600
-with bidirectional DShot (D44), and `aux 0 0 0 1700 2100 0 0` (ARM on
+with bidirectional DShot (D48), and `aux 0 0 0 1700 2100 0 0` (ARM on
 AUX1). The import puts the motor settings right after `defaults nosave`: a
 `profile` line computes the mixer's output range for the protocol of that
 moment.
@@ -447,10 +447,10 @@ such limit.
   warm-up runs Betaflight forward a few simulated seconds before a drone
   appears, which uses up the logo's 4 s; with the option on, `SimServer`
   restarts the OSD after the warm-up and on every spawn.
-* `0025-sitl-dshot-enable-time.patch`: in simulator builds the motors'
+* `0028-sitl-dshot-enable-time.patch`: in simulator builds the motors'
   enable time is at least 1 ms. 0 means "not enabled", and the simulator's
   clock reads 0 at its first boot, so DShot commands never started and
-  `BOOTGRACE` never cleared: a quad on DShot did not arm (D44).
+  `BOOTGRACE` never cleared: a quad on DShot did not arm (D48).
 
 ### D7. One EEPROM per quad preset
 
@@ -1217,9 +1217,9 @@ game's.
 `refreshRaycastProxies` (frame.cpp) and the `standsAt` checks in
 `CollisionWorld`; the movers are independent of them.
 
-### D44. DShot ESCs and the RPM filter
+### D48. DShot ESCs and the RPM filter
 
-The simulated ESCs take DShot (SimITL `0029`). A DShot throttle of 48 to
+The simulated ESCs take DShot (SimITL `0031`). A DShot throttle of 48 to
 2047 drives the simulator like PWM's 1000 to 2000. DShot commands stop the
 motor while they are sent and go out at Betaflight's pace, as the platform
 drivers send them. The ESCs do not act on the commands themselves: turtle
@@ -1241,8 +1241,8 @@ go back to DShot600. A change of the protocol family or of `dshot_bidir`
 reboots Betaflight at the next `ensureEssentials` or import
 (`bfb_features_pending`), because the motor driver starts at boot.
 
-**Flight.** On `main` the motors ran on PWM with the rpm telemetry always
-on. On DShot with bidirectional DShot the same quads fly the same:
+**Flight.** Before this, the motors ran on PWM with the rpm telemetry
+always on. On DShot with bidirectional DShot the same quads fly the same:
 `flight_realism` gives the freestyler-5 126 km/h (125 on PWM), the
 `air65_blackbox` idle 4470 rpm (4422).
 
@@ -1258,8 +1258,8 @@ records it. The `rpm_filter` test hovers the freestyler-5 for 2 s:
   out. The debug values are whole deg/s, so the filtered gyro rounds to 0.
 * `dshot_bidir = OFF`: no telemetry, and the quad still arms and hovers.
 
-**Top speed.** Since the rpm telemetry (D38) the freestyler-5 tops out at
-125 to 126 km/h. The gyro at full
+**Top speed.** From the rpm telemetry (D38) until the 0.3 ms ESC latency
+(D46), the freestyler-5 topped out at 125 to 126 km/h. The gyro at full
 throttle, 80 degrees of tilt (GYRO_FILTERED, every 2 ms over 4 s):
 
 | | Top speed | Roll, RMS | Roll |
@@ -1271,8 +1271,8 @@ throttle, 80 degrees of tilt (GYRO_FILTERED, every 2 ms over 4 s):
 
 So the cap is a roll oscillation at 20 Hz: the notches' phase lag on top
 of SimITL's 2 ms ESC delay. Dynamic idle plays no part (the second row
-keeps it). With a 0.3 ms ESC delay (proposed in hammerill/libfpv#16) the
-RPM filter runs and the oscillation is gone.
+keeps it). With the 0.3 ms ESC delay of D46 the RPM filter runs and the
+oscillation is gone.
 
 ## Presentation
 
@@ -2446,7 +2446,7 @@ more on CPUs with slow double-precision libm.
 
 Betaflight decides crash flip when arming with the FLIP OVER AFTER CRASH
 switch on, then reverses the motors with a DShot command. The simulated
-ESCs do not act on DShot commands, and PWM has none (D5, D44), so instead
+ESCs do not act on DShot commands, and PWM has none (D5, D48), so instead
 `bfb_crash_flip_active()` (armed and `isCrashFlipModeActive()`) feeds
 `StateInput::motorsReversed` every step.
 Betaflight's own crash flip mixer picks the motors from the sticks.

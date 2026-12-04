@@ -1683,7 +1683,7 @@ void testCli() {
     fpv_free(out);
 }
 
-// The simulated ESCs on DShot (D44): with bidirectional DShot they report
+// The simulated ESCs on DShot (D48): with bidirectional DShot they report
 // their rpm, the RPM filter's notches follow it (debug_mode RPM_FILTER: each
 // motor's frequency) and take the motors' noise out of the gyro
 // (GYRO_FILTERED, hovering, against rpm_filter_harmonics = 0). Without it
