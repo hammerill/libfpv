@@ -1756,6 +1756,12 @@ void testRpmFilter() {
         CHECK(std::fabs(on.hz[m] - on.rpm[m]) < 0.05f * on.rpm[m] && on.rpm[m] > 100,
               "motor %d: the notches follow its rpm, %.0f Hz against %.0f", m + 1, on.hz[m], on.rpm[m]);
 
+    std::string restore;  // the quad's own values, put back at the end
+    for (const char *name : {"rpm_filter_harmonics", "debug_mode", "dshot_bidir"}) {
+        std::string got = cli(std::string("get ") + name);
+        size_t at = got.find(std::string(name) + " = ");
+        if (at != std::string::npos) restore += "set " + got.substr(at, got.find_first_of("\r\n", at) - at) + "\n";
+    }
     cli("set debug_mode = GYRO_FILTERED\nsave");
     reboot();
     Hover filtered = hover();
@@ -1775,6 +1781,9 @@ void testRpmFilter() {
     CHECK(info.find("Dshot reads") == std::string::npos, "no telemetry without dshot_bidir: %s", info.c_str());
     Hover plain = hover();
     CHECK(plain.armed, "flies on DShot without telemetry");
+    // later tests fly this quad with bidirectional DShot and no debug mode
+    cli(restore + "save");
+    reboot();
 }
 
 // The overlay's OSD tab lists every osd_*_pos setting the CLI reports; each
