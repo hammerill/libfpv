@@ -523,6 +523,12 @@ private:
     // The input connection's thread: what the simulation asks of the
     // channel source, answered in order.
     void serveInput() {
+        // libfpv-server waits for this thread every simulation step: its
+        // log lines (kLog, below) must not wait for the game's log callback.
+        // Written in place they held the simulation for as long as the
+        // callback took (a console and a flushed file: ~8 ms a line, the
+        // drone's pose held and then jumped).
+        logSetRealtimeThread();
         uint16_t op = 0;
         std::string payload;
         while (wire::recvMessage(m_inputSocket, op, payload)) {

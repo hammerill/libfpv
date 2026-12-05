@@ -100,6 +100,17 @@ private:
     bool m_cooperative = false;
     double m_last = 0, m_acc = 0;  // real-time loop: last pass, unspent time
     double m_manualCarry = 0;      // stepManual: time short of a whole step, for the next call
+    // LIBFPV_PROFILE=1 in the environment: the real-time loop's timing,
+    // logged every 5 s (late wake-ups, catch-up passes, step costs).
+    struct LoopProfile {
+        bool on = false;
+        double since = 0;          // window start, wall seconds
+        uint32_t passes = 0, steps = 0, burstPasses = 0, maxSteps = 0, capped = 0;
+        double lateSum = 0, lateMax = 0, gapMax = 0, stepMaxUs = 0, droppedS = 0;
+        uint32_t late1 = 0, late4 = 0;  // wake-ups more than 1 ms / 4 ms late
+    } m_prof;
+    void profileWake(double target, double now);
+    void profileFlush(double now);
     std::mutex m_jobMutex;
     std::condition_variable m_jobCv;
     std::deque<std::function<void()>> m_jobs;

@@ -716,6 +716,7 @@ FPV_API void fpv_global_terminate(void) {
     saveSettings();
     L.initialized = false;
     FPV_LOGI("libfpv terminated (Betaflight state kept for a later fpv_global_init)");
+    logStopThread();  // the simulation's last lines, and no log thread left running
     logSetSink(nullptr, nullptr, LogLevel::Error);
 }
 

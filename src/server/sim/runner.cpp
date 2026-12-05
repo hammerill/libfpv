@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 
 #include "util/log.h"
 
@@ -79,6 +80,7 @@ private:
     bool m_period = false;
 #endif
 };
+
 }  // namespace
 
 Runner::Runner(Flight &flight, ChannelSource &input) : m_flight(flight), m_input(input) {}
@@ -114,6 +116,7 @@ void Runner::stop() {
         m_stop = true;
         m_jobCv.notify_all();
         m_thread.join();
+        logFlushQueued();  // its last lines, before whatever stopped it goes on
     }
     runJobs();
 }
@@ -180,6 +183,7 @@ void Runner::stepOnce(double wall) {
     m_flight.step(dt, ch, radioLost);
     double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
     m_avgStepUs = m_avgStepUs * 0.99 + us * 0.01;
+    if (m_prof.on && us > m_prof.stepMaxUs) m_prof.stepMaxUs = us;
     const FlightSnapshot &s = m_flight.snapshot();
     if (radioLost && !s.armed) m_input.resetRadioLatch();
 
@@ -202,14 +206,27 @@ void Runner::advance() {
         double scale = std::clamp(m_timeScale.load(), 0.05f, 4.0f);
         m_acc += elapsed * scale;
         // never try to catch up more than 50 ms (host hitch, debugger)
+        if (m_prof.on && m_acc > 0.05) {
+            m_prof.capped++;
+            m_prof.droppedS += m_acc - 0.05;
+        }
         m_acc = std::min(m_acc, 0.05);
+        uint32_t passSteps = 0;
+        if (m_prof.on && elapsed > m_prof.gapMax) m_prof.gapMax = elapsed;
         while (m_acc >= period && !m_stop) {
+            passSteps++;
             // a host call waits for one step, not for a whole catch-up pass
             // (up to 50 ms of steps when they cost more than they simulate)
             if (m_jobsPending.load(std::memory_order_acquire)) runJobs();
             m_acc -= period;
             // each step gets the wall time it represents, for interpolation
             stepOnce(now - m_acc / scale);
+        }
+        if (m_prof.on) {
+            m_prof.passes++;
+            m_prof.steps += passSteps;
+            if (passSteps > 2) m_prof.burstPasses++;
+            if (passSteps > m_prof.maxSteps) m_prof.maxSteps = passSteps;
         }
     } else {
         m_acc = 0;
@@ -218,22 +235,58 @@ void Runner::advance() {
 
 void Runner::threadMain() {
     m_simThreadId = std::this_thread::get_id();
+    logSetRealtimeThread();  // the host's log callback never holds a step
     PreciseSleeper sleeper;
     const double period = 1.0 / m_cfg.simRateHz;
     double next = m_last + period;
-    FPV_LOGI("simulation thread running at %.0f Hz", m_cfg.simRateHz);
+    const char *prof = std::getenv("LIBFPV_PROFILE");
+    m_prof = LoopProfile();
+    m_prof.on = prof && (*prof == '1' || *prof == 't' || *prof == 'T');
+    m_prof.since = wallSeconds();
+    FPV_LOGI("simulation thread running at %.0f Hz%s", m_cfg.simRateHz, m_prof.on ? " (LIBFPV_PROFILE: timing logged)" : "");
+    bool slept = false;
     while (!m_stop) {
+        if (m_prof.on && slept) profileWake(next, wallSeconds());
         advance();
         double now = m_last;
+        if (m_prof.on) profileFlush(now);
         next += period;
         if (next < now - 0.05) next = now + period;  // fell far behind: resync
         std::unique_lock<std::mutex> lock(m_jobMutex);
-        if (m_jobs.empty()) {
+        slept = m_jobs.empty();
+        if (slept) {
             lock.unlock();
             sleeper.sleepUntil(next);
         }
     }
     m_simThreadId = std::thread::id();
+}
+
+void Runner::profileWake(double target, double now) {
+    double late = now - target;
+    if (late < 0) late = 0;
+    m_prof.lateSum += late;
+    if (late > m_prof.lateMax) m_prof.lateMax = late;
+    if (late > 0.001) m_prof.late1++;
+    if (late > 0.004) m_prof.late4++;
+}
+
+void Runner::profileFlush(double now) {
+    if (now - m_prof.since < 5.0) return;
+    if (m_prof.steps) {
+        double s = now - m_prof.since;
+        FPV_LOGI("sim timing: %u steps in %.2f s (%.0f Hz), %u passes; wake late avg %.0f us max %.1f ms, "
+                 ">1 ms %u, >4 ms %u; longest gap %.1f ms; %u catch-up passes (>2 steps, max %u); "
+                 "%u capped (%.0f ms dropped); step max %.0f us, avg %.0f us",
+                 m_prof.steps, s, m_prof.steps / s, m_prof.passes,
+                 m_prof.passes ? m_prof.lateSum / m_prof.passes * 1e6 : 0.0, m_prof.lateMax * 1e3, m_prof.late1,
+                 m_prof.late4, m_prof.gapMax * 1e3, m_prof.burstPasses, m_prof.maxSteps, m_prof.capped,
+                 m_prof.droppedS * 1e3, m_prof.stepMaxUs, m_avgStepUs);
+    }
+    bool on = m_prof.on;
+    m_prof = LoopProfile();
+    m_prof.on = on;
+    m_prof.since = now;
 }
 
 void Runner::stepManual(float seconds) {

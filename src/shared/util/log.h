@@ -19,6 +19,18 @@ void logWrite(LogLevel level, const char *fmt, ...)
     ;
 void logWriteV(LogLevel level, const char *fmt, va_list args);
 
+// Marks the calling thread as real-time: its lines are queued and written to
+// the sink by libfpv's log thread, so a slow host callback (a console, a
+// flushed file) never holds it. For threads the simulation waits on: the
+// simulation thread, and a split build's input thread (libfpv-server waits
+// for it every step). Other threads write in place, as before.
+void logSetRealtimeThread();
+// Writes the queued lines now (logSetSink does too, before the sink changes).
+void logFlushQueued();
+// Writes the queued lines and ends the log thread (a later real-time line
+// starts it again). At fpv_global_shutdown: no libfpv thread may outlive it.
+void logStopThread();
+
 }  // namespace fpv
 
 #define FPV_LOGD(...) ::fpv::logWrite(::fpv::LogLevel::Debug, __VA_ARGS__)

@@ -582,6 +582,37 @@ The alternative, stepping inside the host's tick, would tie radio sampling
 and PID timing to the game's frame rate (16 ms at 60 FPS) and break the
 "radio polled at sim rate" requirement.
 
+### D49. Log lines never hold the simulation
+
+Seen in BeamNG.drive (split build, 2026-12): every libfpv log line during a
+flight held the simulation for about 8 ms. The drone's pose stopped, then
+jumped when the catch-up pass came. libfpv-server reads the radio from the
+game's libfpv once per step, over the input connection, and waits for the
+answer. Its log lines come over the same connection, and the input thread
+called the game's log callback for each one in place. That game's callback
+printed to a console and flushed a file, which took milliseconds. In-process
+builds had the same hazard on the simulation thread itself.
+
+Threads the simulation waits on are now real-time for the log
+(`logSetRealtimeThread`): the simulation thread, and a split build's input
+thread. Their lines go to a queue, and one log thread writes them to the
+callback, in order. Every other thread still writes in place, so a host's
+own calls log before they return, as before. The queue holds 1000 lines.
+Past that a line is dropped and counted, and a warning line says how many.
+`logSetSink` writes the queued lines first, to the sink they were meant for,
+and `fpv_global_terminate` writes them and joins the thread
+(`logStopThread`). Platforms without threads write in place.
+`tests/test_log.cpp` checks this: a callback that takes 20 ms a line must
+not hold a real-time thread, and the lines must still arrive, in order.
+
+Profiling: with `LIBFPV_PROFILE=1` in its environment,
+the simulation thread logs its real-time loop every 5 s ("sim timing:").
+The log covers late wake-ups, catch-up passes, time dropped at the 50 ms
+cap, and step cost. A split build's libfpv-server inherits the variable from
+the game. On a desktop with the game running, wake-ups are at most about
+3 ms late. Time-critical thread priority and opting libfpv-server out of
+Windows power throttling changed nothing measurable, so neither was kept.
+
 ### D12. libfpv does not retune SimITL's aerodynamics (superseded by D25)
 
 Measured with PropEater 5" (6S, 1900 kV): hover at 14 % throttle, and a

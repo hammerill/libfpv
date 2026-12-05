@@ -47,6 +47,15 @@ target_include_directories(fpv_input_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/cli
 target_compile_features(fpv_input_tests PRIVATE cxx_std_17)
 add_test(NAME fpv_input_tests COMMAND fpv_input_tests)
 
+# The log's real-time threads, without the library: a slow log callback
+# never holds the simulation.
+add_executable(fpv_log_tests test_log.cpp ${PROJECT_SOURCE_DIR}/src/shared/util/log.cpp)
+target_include_directories(fpv_log_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/shared)
+target_compile_features(fpv_log_tests PRIVATE cxx_std_17)
+find_package(Threads REQUIRED)
+target_link_libraries(fpv_log_tests PRIVATE Threads::Threads)
+add_test(NAME fpv_log_tests COMMAND fpv_log_tests)
+
 # The client and the shared code never include Betaflight, SimITL or the
 # server's headers (docs/DECISIONS.md, D37).
 add_test(NAME license_boundary

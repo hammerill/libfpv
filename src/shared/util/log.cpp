@@ -4,10 +4,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <utility>
 
 namespace fpv {
 
@@ -31,9 +35,124 @@ struct PendingLine {
     size_t len;
 };
 thread_local PendingLine t_pending;
+
+// Real-time threads' lines (logSetRealtimeThread). The queue is never
+// destroyed, and neither is the thread object (a joinable std::thread
+// destroyed at exit would end the process): logStopThread joins it at
+// fpv_global_shutdown, before the library can be unloaded under it.
+thread_local bool t_realtime = false;  // trivial: safe with MinGW's emulated TLS
+constexpr size_t kQueueMax = 1000;     // past this a line is dropped, and counted
+struct LogQueue {
+    std::mutex mutex;                  // the queue
+    std::mutex deliver;                // one writer at a time, so lines keep their order
+    std::condition_variable cv;
+    std::deque<std::pair<LogLevel, std::string>> lines;
+    size_t dropped = 0;
+    std::thread *thread = nullptr;
+    bool stop = false;
+    bool threadFailed = false;
+};
+LogQueue &queue() {
+    static LogQueue *q = new LogQueue();
+    return *q;
+}
+
+void emitNow(LogLevel level, const char *msg) {
+    std::lock_guard<std::mutex> lock(g_logMutex);
+    if (g_sink) g_sink(g_user, (int)level, msg);
+}
+
+// Writes what is queued; false when there was nothing.
+bool deliverQueued() {
+    LogQueue &q = queue();
+    std::lock_guard<std::mutex> order(q.deliver);
+    bool any = false;
+    for (;;) {
+        std::pair<LogLevel, std::string> l;
+        size_t dropped = 0;
+        {
+            std::lock_guard<std::mutex> lock(q.mutex);
+            dropped = q.dropped;
+            q.dropped = 0;
+            if (!dropped) {
+                if (q.lines.empty()) return any;
+                l = std::move(q.lines.front());
+                q.lines.pop_front();
+            }
+        }
+        any = true;
+        if (dropped) {
+            char buf[128];
+            snprintf(buf, sizeof buf, "%zu log lines dropped (the log callback is slower than they come)", dropped);
+            emitNow(LogLevel::Warn, buf);
+        } else {
+            emitNow(l.first, l.second.c_str());
+        }
+    }
+}
+
+void logThreadMain() {
+    LogQueue &q = queue();
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(q.mutex);
+            q.cv.wait(lock, [&q] { return q.stop || !q.lines.empty() || q.dropped; });
+            if (q.stop && q.lines.empty() && !q.dropped) return;
+        }
+        deliverQueued();
+    }
+}
+
+// false: write it in place (no log thread on this platform)
+bool enqueue(LogLevel level, const char *msg) {
+    LogQueue &q = queue();
+    {
+        std::lock_guard<std::mutex> lock(q.mutex);
+        if (q.threadFailed) return false;
+        if (!q.thread) {
+            q.stop = false;
+            try {
+                q.thread = new std::thread(logThreadMain);
+            } catch (...) {
+                q.threadFailed = true;  // no threads here: in place, as before
+                return false;
+            }
+        }
+        if (q.lines.size() >= kQueueMax) {
+            q.dropped++;
+        } else {
+            q.lines.emplace_back(level, msg);
+        }
+    }
+    q.cv.notify_one();
+    return true;
+}
 }  // namespace
 
+void logSetRealtimeThread() { t_realtime = true; }
+
+void logFlushQueued() { deliverQueued(); }
+
+void logStopThread() {
+    LogQueue &q = queue();
+    std::thread *t = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(q.mutex);
+        t = q.thread;
+        q.thread = nullptr;
+        q.stop = true;
+    }
+    q.cv.notify_one();
+    if (t) {
+        if (t->get_id() != std::this_thread::get_id()) t->join();
+        else t->detach();
+        delete t;
+    }
+    deliverQueued();  // what came in meanwhile
+}
+
 void logSetSink(LogSink sink, void *user, LogLevel minLevel) {
+    deliverQueued();  // to the sink they were written for
     std::lock_guard<std::mutex> lock(g_logMutex);
     g_sink = sink;
     g_user = user;
@@ -44,8 +163,8 @@ LogLevel logMinLevel() { return (LogLevel)g_minLevel.load(); }
 
 static void emit(LogLevel level, const char *msg) {
     if ((int)level < g_minLevel.load()) return;
-    std::lock_guard<std::mutex> lock(g_logMutex);
-    if (g_sink) g_sink(g_user, (int)level, msg);
+    if (t_realtime && enqueue(level, msg)) return;
+    emitNow(level, msg);
 }
 
 void logWriteV(LogLevel level, const char *fmt, va_list args) {
