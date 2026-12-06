@@ -421,6 +421,8 @@ if(LIBFPV_WITH_OVERLAY)
   # 32-bit indices: the collision view draws far more than 65536 vertices
   # in one list, and fpv_draw_cmd indices are 32-bit anyway
   target_compile_definitions(fpv PRIVATE "ImDrawIdx=unsigned int")
+  # ImGui's item hooks: the overlay's layout check names what does not fit
+  target_compile_definitions(fpv PRIVATE IMGUI_ENABLE_TEST_ENGINE)
   if(VITA)
     # no processes to open links with (ImGui's default forks one)
     target_compile_definitions(fpv PRIVATE IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)

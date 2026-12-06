@@ -256,10 +256,29 @@ struct Lib {
     // last frame for the overlay/audio (host thread)
     fpv_frame lastFrame{};
     bool lastFrameValid = false;
-    // How long the flying drone has been out of reach, s (fpv_drone_tick):
-    // failsafe from the simulated RC link, or its analog picture all static.
-    // The overlay's lost signal hint.
-    float signalLostFor = 0;
+    // How long each of the overlay's one-time hints' situations has lasted,
+    // s (fpv_drone_tick, updateHintTimers); 0 while it is not happening.
+    struct HintTimers {
+        // failsafe from the simulated RC link, or the picture gone (analog
+        // all static, digital frozen or in blocks)
+        float signalLost = 0;
+        // Betaflight refusing to arm: the arm switch held on this long, or
+        // this many flips of it in a row that did not arm
+        float armHeld = 0;
+        int armRefusals = 0;
+        float sinceArmRefusal = 0;
+        bool armSwitch = false, armedThisFlip = false, refusedThisFlip = false;
+        std::string armingWhy;  // arming_disable_text of the last refusal
+        float upsideDown = 0;   // lying on its back
+        float crashed = 0;      // FPV_DRONE_CRASHED
+        float batteryEmpty = 0; // the pack drained flat
+        // the pilot view hint: the views seen since FPV (1 << fpv_view),
+        // s back in FPV after a chase and a LOS view (-1: not counting),
+        // and whether the player ever took the goggles off
+        uint32_t viewsSince = 0;
+        float backInFpv = -1;
+        bool pilotViewUsed = false;
+    } hints;
     // Split builds: fpv_global_init found no libfpv-server for this version,
     // neither next to the library nor in the libfpv runtime. The overlay
     // still renders, to tell the player to install or update the runtime.

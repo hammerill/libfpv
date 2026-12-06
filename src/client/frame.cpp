@@ -459,6 +459,71 @@ static bool radioActive(const FlightSnapshot &s) {
     return s.armed || now - L.radioMovedAt < kRadioActiveSeconds;
 }
 
+// A digital picture this far below its receiver's sensitivity, dB, is
+// frozen nearly all the time (or, without buffering, nothing but blocks).
+constexpr float kDigitalGoneDb = 6.0f;
+// Lying on its back: the frame's up at least this far below level (cos).
+constexpr float kUpsideDownCos = -0.5f;
+// A flat pack: resting volts per cell (no sag), as from a crashed or
+// landed drone that has nothing left.
+constexpr float kEmptyCellVolts = 3.3f;
+// Arm switch flips Betaflight refused further apart than this, s, are not
+// one attempt in a row.
+constexpr float kArmRefusalGap = 20.0f;
+
+// The overlay's one-time hints (Lib::hints): how long each situation has
+// lasted. The overlay decides when it is long enough. Nothing counts while
+// paused or with the drone gone.
+static void updateHintTimers(const FlightSnapshot &cur, const fpv_frame &f, bool signalLost, float frameDt) {
+    Lib &L = lib();
+    Lib::HintTimers &h = L.hints;
+    bool paused = (f.flags & FPV_DRONE_PAUSED) != 0;
+    bool wreck = false;  // nothing the player could do to fly it
+#if defined(LIBFPV_KAMIKAZE)
+    wreck = cur.warhead.state == WarheadState::Detonated;
+#endif
+    if (!cur.active || paused || wreck) {
+        h.signalLost = h.armHeld = h.upsideDown = h.crashed = h.batteryEmpty = 0;
+        h.armRefusals = 0;
+        h.armSwitch = false;
+        return;
+    }
+    float dt = std::max(frameDt, 0.0f);
+    auto count = [dt](float &t, bool on) { t = on ? t + dt : 0.0f; };
+    if (h.backInFpv >= 0) h.backInFpv += dt;  // fpv_set_view starts and stops it
+
+    count(h.signalLost, signalLost);
+    count(h.crashed, cur.crashed);
+
+    // Betaflight refusing to arm: only while it says why, and not a broken
+    // drone (the crash hint is the one for that)
+    bool armSwitch = cur.channels[kAux1] > 0.4f;  // ARM is AUX1's 1700..2100
+    bool refusing = !cur.armed && !cur.crashed && f.arming_disable_text[0];
+    if (armSwitch && !h.armSwitch) h.armedThisFlip = h.refusedThisFlip = false;
+    if (armSwitch && cur.armed) h.armedThisFlip = true;
+    if (armSwitch && refusing) {
+        h.refusedThisFlip = true;
+        h.armingWhy = f.arming_disable_text;
+    }
+    if (!armSwitch && h.armSwitch && h.refusedThisFlip && !h.armedThisFlip) {
+        h.armRefusals = h.sinceArmRefusal < kArmRefusalGap ? h.armRefusals + 1 : 1;
+        h.sinceArmRefusal = 0;
+    }
+    h.sinceArmRefusal += dt;
+    if (cur.armed) h.armRefusals = 0;
+    h.armSwitch = armSwitch;
+    count(h.armHeld, armSwitch && refusing);
+
+    // lying on its back, still, not already flipping it back over
+    const Vec3 up = L.gravityUp();
+    bool onBack = dot(rotate(cur.rot, {0, 1, 0}), up) < kUpsideDownCos && length(cur.vel) < 0.5f;
+    count(h.upsideDown, onBack && !cur.crashed && !cur.turtle);
+
+    int cells = std::max<int>(1, (int)f.battery.cell_count);
+    count(h.batteryEmpty, L.settings.batteryDrain && f.battery.cell_count > 0 &&
+                              cur.batVoltage / cells < kEmptyCellVolts);
+}
+
 }  // namespace fpv
 
 using namespace fpv;
@@ -700,11 +765,15 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         L.videoFeed.update(frameDt, videoSpec(p), vin, f.video_feed);
 
         // The overlay's lost signal hint: Betaflight in failsafe because the
-        // simulated RC link dropped, or an analog picture gone to snow (sync
-        // lost, no colour: signal_strength 0). Not a destroyed transmitter.
+        // simulated RC link dropped, an analog picture gone to snow (sync
+        // lost, no colour: signal_strength 0), or a digital one well past
+        // its sensitivity (frozen most of the time, or all blocks). Not a
+        // destroyed transmitter.
         bool rcLost = cur.failsafe && L.settings.rcLink;
-        bool snow = vin.noise && !p.vtx.digital && !vin.lost && cur.videoSignal <= 0.0f;
-        L.signalLostFor = cur.active && (rcLost || snow) ? L.signalLostFor + std::max(frameDt, 0.0f) : 0.0f;
+        bool pictureGone = vin.noise && !vin.lost &&
+                           (p.vtx.digital ? cur.videoRxDbm < p.vtx.sensitivityDbm - kDigitalGoneDb
+                                          : cur.videoSignal <= 0.0f);
+        updateHintTimers(cur, f, rcLost || pictureGone, frameDt);
     }
 
     memcpy(f.osd, cur.osd.data(), sizeof(f.osd));

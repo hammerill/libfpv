@@ -16,6 +16,33 @@
   preset authoring or other things a game never touches; those go in
   `docs/DECISIONS.md` (or code comments).
 
+## Overlay layout
+
+Everything in the F8 overlay must fit its window, at any width: no text or
+widget may run past the window's edge or off the screen.
+
+- Every window wraps its text at its edge: right after `ImGui::Begin`,
+  `BeginChild` or `BeginPopup*`, call `beginWrap()` (and
+  `ImGui::PopTextWrapPos()` before its End). `Text`, `TextDisabled`,
+  `TextColored` and `TextUnformatted` then wrap by themselves.
+- Bullets go through `bulletText()`: `ImGui::BulletText` never wraps.
+- Widget labels stay short (a word or a few): an explanation goes in a
+  `TextDisabled` line under the widget, not in its label.
+- Widgets go through `ui::` (`src/client/overlay/widgets.h`), never
+  ImGui's own: `ui::checkbox`, `ui::combo`, `ui::beginCombo` (with
+  `ui::comboPick` before it), `ui::radioButton`, `ui::selectable`,
+  `ui::collapsingHeader`, `ui::sliderFloat`, `ui::sliderInt`. They narrow
+  a widget so its label fits, and the layout exploration drives them
+  through every state. Another labelled widget calls `ui::fitLabel` first.
+- Nothing has a fixed width that ignores the window: size it from
+  `GetContentRegionAvail()`, or lay it out another way when it is narrow
+  (the OSD tab's preview goes under its list).
+- The `overlay_layout` test opens every tab in every state of those widgets
+  (`LIBFPV_OVERLAY_EXPLORE`), in a window and embedded, at 1280x720,
+  1280x720 at scale 1.5, 1920x1080 at scale 1.5 and 800x600, with and
+  without a drone, and fails on any "overlay layout:" warning, which names
+  the widget. Run it after changing the overlay.
+
 ## No game names in compiled code
 
 Never name a specific game, its publisher or developer, its engine

@@ -451,6 +451,15 @@ such limit.
   enable time is at least 1 ms. 0 means "not enabled", and the simulator's
   clock reads 0 at its first boot, so DShot commands never started and
   `BOOTGRACE` never cleared: a quad on DShot did not arm (D48).
+* `0029-crash-flip-motors-only-armed.patch`: the crash flip mixer runs
+  only while armed. Betaflight keeps `crashFlipModeActive` after a disarm
+  (it decides the quick re-arm when the switch goes off), and while it
+  was set the crash flip mixer filled the motor outputs from the sticks
+  and returned before `mixTable()` put the disarmed values in. So after
+  arming in turtle mode and disarming with the switch still on, the
+  sticks spun the motors of a disarmed quad, and forward, because the
+  simulator reverses them only while armed (D21). The tilt at the start
+  of a flip is now captured again on every arming in turtle mode.
 
 ### D7. One EEPROM per quad preset
 
@@ -2488,7 +2497,9 @@ switch on, then reverses the motors with a DShot command. The simulated
 ESCs do not act on DShot commands, and PWM has none (D5, D48), so instead
 `bfb_crash_flip_active()` (armed and `isCrashFlipModeActive()`) feeds
 `StateInput::motorsReversed` every step.
-Betaflight's own crash flip mixer picks the motors from the sticks.
+Betaflight's own crash flip mixer picks the motors from the sticks, only
+while armed (Betaflight `0029`): disarmed, the motors never answer the
+sticks, whatever the switch says (test `turtle_disarmed`).
 Fresh EEPROMs get turtle on AUX4 (`aux 3 35 3 1700 2100 0 0`). The F8
 radio wizard's turtle switch step binds AUX4, the keyboard fallback toggles
 it with T and the gamepad fallback with Y / Triangle.

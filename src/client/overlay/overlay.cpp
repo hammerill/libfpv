@@ -5,18 +5,20 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <set>
 #include <system_error>
 
 #include "imgui.h"
-#if defined(__vita__)
-#include "imgui_internal.h"
-#endif
+#include "imgui_internal.h"  // checkLayout's windows; touchScroll (Vita)
 #include "lib.h"
 #include "osd/osd.h"
 #include "overlay/osd_element_names.h"
+#include "overlay/widgets.h"
 #include "util/build_info.h"
 #include "util/fs.h"
 #include "util/log.h"
@@ -28,6 +30,61 @@
 #endif
 
 namespace fpv {
+
+// the layout exploration (LIBFPV_OVERLAY_EXPLORE), below
+namespace {
+struct ExploreItem {
+    ImGuiID id;
+    int count, current;
+    bool radio;
+    std::string label;
+};
+struct ExploreAction {
+    enum Kind { Set, Expand, Undo, UndoRadio } kind;
+    ImGuiID id;
+    int value;
+    std::string what;            // Set: "label = value", for the reports
+    std::vector<ImGuiID> wasOn;  // UndoRadio: the radio buttons on before
+};
+struct Explorer {
+    bool on = false;
+    std::vector<ExploreItem> seen;  // registered this frame
+    ImGuiID target = 0;             // the item to set, to `value`
+    int value = 0;
+    bool applied = false;
+    int missing = 0;  // frames the target was not drawn
+    int wait = 0;     // frames to let the layout settle
+    bool tabStarted = false;
+    int tabsDone = 0;
+    int states = 0;
+    std::set<ImGuiID> known;
+    std::deque<ExploreAction> todo;
+    std::vector<std::string> context;  // the states set now
+};
+Explorer g_explore;
+
+// What reaches past its window's edge this frame (ImGui's item hooks, at
+// the end of the file), for checkLayout to name.
+struct LayoutHit {
+    std::string window;
+    ImGuiID id;
+    std::string label;  // its own (ItemInfo), or "after <the last one>"
+    float over;
+};
+std::vector<LayoutHit> g_layoutHits;
+std::string g_lastLabel;
+
+// Registers a widget drawn this frame; the value the exploration sets it
+// to now, or -1.
+int exploreItem(ImGuiID id, int count, int current, bool radio, const char *label) {
+    Explorer &x = g_explore;
+    if (!x.on) return -1;
+    x.seen.push_back({id, count, current, radio, label});
+    if (x.target != id || x.applied) return -1;
+    x.applied = true;
+    return x.value;
+}
+}  // namespace
 
 OsdRenderer &osdRenderer();  // api_present.cpp
 
@@ -129,6 +186,20 @@ const char *armingHelp(const char *flag) {
     return "";
 }
 
+// The overlay's text rule (AGENTS.md): every window wraps its text at its
+// edge (beginWrap after each Begin, BeginChild and BeginPopup*), and
+// bullets go through this, since ImGui::BulletText never wraps.
+void bulletText(const char *fmt, ...) IM_FMTARGS(1);
+void bulletText(const char *fmt, ...) {
+    ImGui::Bullet();
+    va_list args;
+    va_start(args, fmt);
+    ImGui::TextWrappedV(fmt, args);
+    va_end(args);
+}
+// Text, TextDisabled and TextColored wrap at the window's edge from here.
+void beginWrap() { ImGui::PushTextWrapPos(0.0f); }
+
 void sectionTitle(const char *t) {
     ImGui::Spacing();
     ImGui::TextColored(ImVec4(0.55f, 0.8f, 1.0f, 1.0f), "%s", t);
@@ -220,6 +291,12 @@ void Overlay::setOpen(bool open) {
     if (open == m_open) return;
     m_open = open;
     if (open) m_bf.invalidate();
+    if (open && !envUtf8("LIBFPV_OVERLAY_EXPLORE").empty() && envUtf8("LIBFPV_OVERLAY_EXPLORE") != "0") {
+        g_explore = Explorer{};
+        g_explore.on = true;
+        m_tabFrames = 0;
+        g_explore.wait = 3;
+    }
     // A setup in progress survives a close (a game's panel may close the
     // overlay for a moment): flight input is free while closed, held again
     // when it opens.
@@ -292,6 +369,10 @@ void Overlay::key(int k, bool down) {
         return;
     }
     if (k == FPV_KEY_LCTRL || k == FPV_KEY_RCTRL) m_ctrl = down;
+    if (m_open && down && m_ctrl && (k == FPV_KEY_PAGE_DOWN || k == FPV_KEY_PAGE_UP)) {
+        m_tabStep += k == FPV_KEY_PAGE_DOWN ? 1 : -1;
+        return;
+    }
 #if defined(__EMSCRIPTEN__)
     if (m_open && down && m_ctrl && k == 'V') libfpv_web_clipboard_read(0);
 #endif
@@ -340,6 +421,8 @@ void Overlay::channelBars(const float *ch) {
     }
 }
 
+static void respawnDrone();  // the spawn point, repaired
+
 void Overlay::tabFly() {
     Lib &L = lib();
     const fpv_frame &f = L.lastFrame;
@@ -355,7 +438,7 @@ void Overlay::tabFly() {
             snprintf(flags, sizeof flags, "%s", f.arming_disable_text);
             for (char *tok = std::strtok(flags, " "); tok; tok = std::strtok(nullptr, " ")) {
                 const char *h = armingHelp(tok);
-                ImGui::BulletText("%s%s%s", tok, h[0] ? ": " : "", h);
+                bulletText("%s%s%s", tok, h[0] ? ": " : "", h);
             }
         } else if (!armed) {
             ImGui::TextWrapped("Ready: throttle down, flip the arm switch.");
@@ -384,18 +467,10 @@ void Overlay::tabFly() {
         }
         if (ImGui::Button("Repair")) fpv_drone_repair(&L.drone);
         ImGui::SameLine();
-        if (ImGui::Button("Respawn")) {
-            float p[3], q[4];
-            Vec3 hp = L.conv.posToHost(L.spawnPos);
-            Quat hq = L.conv.rotToHost(L.spawnRot);
-            p[0] = hp.x, p[1] = hp.y, p[2] = hp.z;
-            q[0] = hq.x, q[1] = hq.y, q[2] = hq.z, q[3] = hq.w;
-            fpv_drone_repair(&L.drone);
-            fpv_drone_reset(&L.drone, p, q);
-        }
+        if (ImGui::Button("Respawn")) respawnDrone();
         ImGui::SameLine();
         bool paused = L.server->paused();
-        if (ImGui::Checkbox("Pause", &paused)) L.server->setPaused(paused);
+        if (ui::checkbox("Pause", &paused)) L.server->setPaused(paused);
     }
     if (!L.hostActions.empty()) {
         sectionTitle("Game");
@@ -432,7 +507,7 @@ void Overlay::pilotSection() {
     sectionTitle("Pilot");
     bool changed = false;
     if (L.pilotFeatures & FPV_PILOT_STAND_IN) {
-        changed |= ImGui::Checkbox("Stand-in at the piloting spot", &L.settings.pilotStandIn);
+        changed |= ui::checkbox("Stand-in at the piloting spot", &L.settings.pilotStandIn);
         ImGui::TextDisabled(L.settings.pilotStandIn
                                 ? "Far from the drone, the character goes with it (so the world around it loads and "
                                   "reacts) and a stand-in stays where you pilot."
@@ -441,14 +516,14 @@ void Overlay::pilotSection() {
         float start = L.settings.standInDistance > 0 ? L.settings.standInDistance : L.pilotStandInDefault;
         float stop = L.settings.standInReturnDistance > 0 ? L.settings.standInReturnDistance : L.pilotReturnDefault;
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-        if (ImGui::SliderFloat("Stand in beyond", &start, 5, 300, "%.0f m")) {
+        if (ui::sliderFloat("Stand in beyond", &start, 5, 300, "%.0f m")) {
             L.settings.standInDistance = start;
             if (stop > start) L.settings.standInReturnDistance = start;
         }
         changed |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-        if (ImGui::SliderFloat("Back within", &stop, 1, start, "%.0f m")) L.settings.standInReturnDistance = stop;
+        if (ui::sliderFloat("Back within", &stop, 1, start, "%.0f m")) L.settings.standInReturnDistance = stop;
         changed |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine();
         if (ImGui::SmallButton("Game's")) {
@@ -458,7 +533,7 @@ void Overlay::pilotSection() {
         ImGui::EndDisabled();
     }
     if (L.pilotFeatures & FPV_PILOT_POSE) {
-        changed |= ImGui::Checkbox("Piloting pose", &L.settings.pilotPose);
+        changed |= ui::checkbox("Piloting pose", &L.settings.pilotPose);
         ImGui::TextDisabled("While you fly from the drone and use the radio, the character holds it like a pilot.");
     }
     if (changed) saveSettings();
@@ -468,11 +543,11 @@ void Overlay::pilotSection() {
 void Overlay::windSection() {
     Lib &L = lib();
     sectionTitle("Wind");
-    bool changed = ImGui::Checkbox("Wind", &L.settings.windEnabled);
+    bool changed = ui::checkbox("Wind", &L.settings.windEnabled);
     ImGui::SameLine();
     ImGui::BeginDisabled(!L.settings.windEnabled);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-    ImGui::SliderFloat("Weather wind strength", &L.settings.windStrength, 0, 2, "%.2fx");
+    ui::sliderFloat("Weather wind strength", &L.settings.windStrength, 0, 2, "%.2fx");
     changed |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::EndDisabled();
     if (changed) saveSettings();
@@ -548,7 +623,7 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
 #endif
     if (m_wizard.momentaryChoice()) {
         bool momentary = m_wizard.momentary();
-        if (ImGui::Checkbox("It's a button, not a switch (press it, don't hold it)", &momentary))
+        if (ui::checkbox("It's a button, not a switch (press it, don't hold it)", &momentary))
             m_wizard.setMomentary(momentary);
         if (ImGui::IsItemHovered()) {
             if (m_wizard.currentControl() && m_wizard.currentControl()->kind == ControlKind::Instant)
@@ -659,7 +734,7 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
         }
         if (!m_wizardHint.empty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%s", m_wizardHint.c_str());
     }
-    ImGui::Checkbox("Show raw axes", &m_showRawAxes);
+    ui::checkbox("Show raw axes", &m_showRawAxes);
     if (m_showRawAxes) {
         for (size_t i = 0; i < dev->axes.size(); i++) {
             char lbl[16];
@@ -696,11 +771,17 @@ void Overlay::tabRadio() {
         const InputStatus st = L.input.status();
         std::string label = pref.empty() ? "Automatic" : st.preferredName;
         if (st.preferredMissing) label += " (not connected)";
-        if (ImGui::BeginCombo("Fly with", label.c_str())) {
-            if (ImGui::Selectable("Automatic", pref.empty())) L.input.setPreferred("", "");
+        int cur = 0;
+        for (size_t i = 0; i < devs.size(); i++)
+            if (!pref.empty() && devs[i].guid == pref) cur = (int)i + 1;
+        int pick = ui::comboPick("Fly with", (int)devs.size() + 1, cur);
+        if (pick == 0) L.input.setPreferred("", "");
+        else if (pick > 0) L.input.setPreferred(devs[pick - 1].guid, devs[pick - 1].name);
+        if (ui::beginCombo("Fly with", label.c_str())) {
+            if (ui::selectable("Automatic", pref.empty())) L.input.setPreferred("", "");
             for (auto &d : devs) {
                 ImGui::PushID(d.guid.c_str());
-                if (ImGui::Selectable(d.name.c_str(), d.guid == pref)) L.input.setPreferred(d.guid, d.name);
+                if (ui::selectable(d.name.c_str(), d.guid == pref)) L.input.setPreferred(d.guid, d.name);
                 ImGui::PopID();
             }
             ImGui::EndCombo();
@@ -928,7 +1009,7 @@ void Overlay::tabKamikaze() {
     Lib &L = lib();
     Settings &st = L.settings;
     bool installed = fpv_kamikaze_is_installed() != 0;
-    if (ImGui::Checkbox("Bomb installed", &installed)) fpv_kamikaze_set_installed(installed);
+    if (ui::checkbox("Bomb installed", &installed)) fpv_kamikaze_set_installed(installed);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Carry the warhead: its weight, its OSD line and the bomb arm (AUX7) and explode (AUX8) "
                           "switches. Saved for this quad (each quad has its own), also on respawned drones.");
@@ -943,24 +1024,24 @@ void Overlay::tabKamikaze() {
         ImGui::Text("Payload %.0f g, all-up weight %.0f g", ks.payload_mass * 1000, ks.total_mass * 1000);
     // the payload is real weight; the player can tune it
     bool autoMass = st.kamikazePayloadKg < 0;
-    if (ImGui::Checkbox("Automatic payload (the quad's preset)", &autoMass)) {
+    if (ui::checkbox("Automatic payload (the quad's preset)", &autoMass)) {
         st.kamikazePayloadKg = autoMass ? -1.0f : (ks.payload_mass > 0 ? ks.payload_mass : 0.3f);
         changed = true;
     }
     if (!autoMass) {
         float g = st.kamikazePayloadKg * 1000;
         ImGui::SetNextItemWidth(w);
-        if (ImGui::SliderFloat("Payload (g)", &g, 0, 3000, "%.0f")) {
+        if (ui::sliderFloat("Payload (g)", &g, 0, 3000, "%.0f")) {
             st.kamikazePayloadKg = g / 1000;
             changed = true;
         }
     }
     ImGui::SetNextItemWidth(w);
-    if (ImGui::SliderFloat("Arming delay (s)", &st.kamikazeArmingDelay, 0, 10, "%.1f")) changed = true;
+    if (ui::sliderFloat("Arming delay (s)", &st.kamikazeArmingDelay, 0, 10, "%.1f")) changed = true;
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("From the bomb arm switch (motors armed) to a live warhead. 0 = live at once.");
     ImGui::SetNextItemWidth(w);
-    if (ImGui::SliderFloat("Impact fuse (m/s)", &st.kamikazeMinImpactSpeed, 0.1f, 30.0f, "%.2f",
+    if (ui::sliderFloat("Impact fuse (m/s)", &st.kamikazeMinImpactSpeed, 0.1f, 30.0f, "%.2f",
                            ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
         changed = true;
     if (ImGui::IsItemHovered())
@@ -968,14 +1049,14 @@ void Overlay::tabKamikaze() {
                           "needs a real hit.");
     int ignitionMs = (int)std::lround(st.kamikazeIgnitionDelay * 1000);
     ImGui::SetNextItemWidth(w);
-    if (ImGui::SliderInt("Ignition delay (ms)", &ignitionMs, 0, 1000, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+    if (ui::sliderInt("Ignition delay (ms)", &ignitionMs, 0, 1000, "%d", ImGuiSliderFlags_AlwaysClamp)) {
         st.kamikazeIgnitionDelay = ignitionMs / 1000.0f;
         changed = true;
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("From the impact or the explode switch to the blast. The motors are cut at once and the OSD "
                           "shows \"!...BOOM...!\". 0 = at once.");
-    if (ImGui::Checkbox("Warhead state on the OSD", &st.kamikazeOsd)) changed = true;
+    if (ui::checkbox("Warhead state on the OSD", &st.kamikazeOsd)) changed = true;
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Its place: \"Bomb status\" in the OSD tab (\"Custom message 1\" in the Betaflight "
                           "Configurator).");
@@ -993,7 +1074,7 @@ void Overlay::tabKamikaze() {
     ImGui::BeginDisabled(skipView);
     for (uint32_t i = 0; i < 2; i++) {
         if (!(L.kamikazeViewMask & (1u << i))) continue;
-        if (ImGui::RadioButton(views[i], view == i) && view != i) {
+        if (ui::radioButton(views[i], view == i) && view != i) {
             st.kamikazeEndingView = (int)i;
             changed = true;
         }
@@ -1003,7 +1084,7 @@ void Overlay::tabKamikaze() {
     ImGui::TextUnformatted("2.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(w);
-    if (ImGui::SliderFloat("View duration (s)", &st.kamikazeEndingDuration, 0, 30, "%.1f",
+    if (ui::sliderFloat("View duration (s)", &st.kamikazeEndingDuration, 0, 30, "%.1f",
                            ImGuiSliderFlags_AlwaysClamp))
         changed = true;
     if (ImGui::IsItemHovered())
@@ -1017,7 +1098,7 @@ void Overlay::tabKamikaze() {
     ImGui::Indent();
     for (uint32_t i = 0; i < 3; i++) {
         if (!(L.kamikazeThenMask & (1u << i))) continue;
-        if (ImGui::RadioButton(thens[i], then == i) && then != i) {
+        if (ui::radioButton(thens[i], then == i) && then != i) {
             st.kamikazeEndingThen = (int)i;
             changed = true;
         }
@@ -1093,7 +1174,7 @@ void Overlay::tabDrone() {
         const DronePreset &p = L.presets[i];
         ImGui::PushID((int)i);
         bool sel = (int)i == L.presetIndex;
-        if (ImGui::RadioButton(p.name.c_str(), sel) && !sel) {
+        if (ui::radioButton(p.name.c_str(), sel) && !sel) {
             if (armed) {
                 m_status = "Disarm before switching drones.";
             } else {
@@ -1126,10 +1207,10 @@ void Overlay::tabDrone() {
 #endif
 
     sectionTitle("Simulation");
-    bool changed = ImGui::Checkbox("Battery drains", &L.settings.batteryDrain);
+    bool changed = ui::checkbox("Battery drains", &L.settings.batteryDrain);
     ImGui::TextDisabled(L.settings.batteryDrain ? "The pack empties as you fly."
                                                 : "The pack stays at its current charge (a respawn brings a full one); its voltage still dips under load.");
-    changed |= ImGui::Checkbox("Props, motors and VTX take damage", &L.settings.damage);
+    changed |= ui::checkbox("Props, motors and VTX take damage", &L.settings.damage);
     ImGui::TextDisabled(L.settings.damage ? "Hits, water, fire and bullets break props; overheated motors burn out; hard "
                                             "hits, fire and blasts weaken the video transmitter."
                                           : "Props, motors and the VTX are never damaged (a hit still shakes the picture).");
@@ -1140,19 +1221,24 @@ void Overlay::tabDrone() {
 
     // the RC link (D36), off by default
     sectionTitle("RC link");
-    bool rcChanged = ImGui::Checkbox("Simulate the radio link (ExpressLRS)", &L.settings.rcLink);
+    bool rcChanged = ui::checkbox("Simulate the radio link (ExpressLRS)", &L.settings.rcLink);
     ImGui::TextDisabled(L.settings.rcLink
                             ? "Range, walls, trees and the frame cost packets: stale sticks, RXLOSS, failsafe."
                             : "A perfect link: every packet arrives, however far. The OSD hides its link elements.");
     if (L.settings.rcLink) {
         const char *modeName = rcLinkMode(L.settings.rcLinkMode).name;
+        int pick = ui::comboPick("Packet rate", FPV_RC_LINK_MODE_COUNT, L.settings.rcLinkMode);
+        if (pick >= 0) {
+            L.settings.rcLinkMode = pick;
+            rcChanged = true;
+        }
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
-        if (ImGui::BeginCombo("Packet rate", modeName)) {
+        if (ui::beginCombo("Packet rate", modeName)) {
             for (int m = 0; m < FPV_RC_LINK_MODE_COUNT; m++) {
                 const RcLinkMode &mode = rcLinkMode(m);
                 char label[96];
                 std::snprintf(label, sizeof label, "%s, %.0f dBm", mode.name, mode.sensitivityDbm);
-                if (ImGui::Selectable(label, m == L.settings.rcLinkMode)) {
+                if (ui::selectable(label, m == L.settings.rcLinkMode)) {
                     L.settings.rcLinkMode = m;
                     rcChanged = true;
                 }
@@ -1163,11 +1249,11 @@ void Overlay::tabDrone() {
         char power[16];
         std::snprintf(power, sizeof power, "%d mW", kRcPowerLevels[level]);
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
-        if (ImGui::SliderInt(L.settings.rcLinkDynamic ? "Max power" : "Power", &level, 0, kRcPowerLevelCount - 1, power)) {
+        if (ui::sliderInt(L.settings.rcLinkDynamic ? "Max power" : "Power", &level, 0, kRcPowerLevelCount - 1, power)) {
             L.settings.rcLinkMaxPowerMw = kRcPowerLevels[level];
             rcChanged = true;
         }
-        rcChanged |= ImGui::Checkbox("Dynamic power", &L.settings.rcLinkDynamic);
+        rcChanged |= ui::checkbox("Dynamic power", &L.settings.rcLinkDynamic);
         ImGui::TextDisabled(L.settings.rcLinkDynamic ? "From 10 mW close by up to the maximum as the link needs it."
                                                      : "Always at that power.");
         FlightSnapshot prev, cur;
@@ -1199,6 +1285,7 @@ void Overlay::tabDrone() {
         }
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            // auto-resized: a width of its own, not the window's edge
             ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
             ImGui::TextWrapped("%s", text);
             ImGui::PopTextWrapPos();
@@ -1235,13 +1322,13 @@ void Overlay::tabRates() {
     int t = 3;
     for (int i = 0; i < 5; i++)
         if (cur == types[i]) t = i;
-    if (ImGui::Combo("Rates type", &t, types, 5)) m_bf.set("rates_type", types[t], true);
+    if (ui::combo("Rates type", &t, types, 5)) m_bf.set("rates_type", types[t], true);
     static const char *axes[] = {"roll", "pitch", "yaw"};
-    ImGui::RadioButton("Roll", &m_rateAxis, 0);
+    ui::radioButton("Roll", &m_rateAxis, 0);
     ImGui::SameLine();
-    ImGui::RadioButton("Pitch", &m_rateAxis, 1);
+    ui::radioButton("Pitch", &m_rateAxis, 1);
     ImGui::SameLine();
-    ImGui::RadioButton("Yaw", &m_rateAxis, 2);
+    ui::radioButton("Yaw", &m_rateAxis, 2);
     std::string ax = axes[m_rateAxis];
     // labels and ranges per rates type (as in Betaflight Configurator)
     const char *l1 = "RC rate", *l2 = "Super rate", *l3 = "Expo";
@@ -1251,7 +1338,7 @@ void Overlay::tabRates() {
     if (t == 1) l1 = "Rate (x10 deg/s)", l2 = "Acro+", max2 = 255;
     int rc = m_bf.num(ax + "_rc_rate", 7), sr = m_bf.num(ax + "_srate", 67), ex = m_bf.num(ax + "_expo", 0);
     auto slider = [&](const char *label, const std::string &name, int &v, int maxv) {
-        if (ImGui::SliderInt(label, &v, 0, maxv)) m_bf.set(name, v, false);
+        if (ui::sliderInt(label, &v, 0, maxv)) m_bf.set(name, v, false);
         if (ImGui::IsItemDeactivatedAfterEdit()) m_bf.set(name, v, true);
     };
     slider(l1, ax + "_rc_rate", rc, max1);
@@ -1318,7 +1405,7 @@ void Overlay::tabTuning() {
     bool changed = false, release = false;
     for (auto &s : sliders) {
         int v = m_bf.num(s.name, 100);
-        if (ImGui::SliderInt(s.label, &v, s.lo, s.hi)) {
+        if (ui::sliderInt(s.label, &v, s.lo, s.hi)) {
             m_bf.set(s.name, v, false);
             changed = true;
         }
@@ -1326,12 +1413,12 @@ void Overlay::tabTuning() {
     }
     sectionTitle("Filters");
     int gyro = m_bf.num("simplified_gyro_filter_multiplier", 100), dterm = m_bf.num("simplified_dterm_filter_multiplier", 100);
-    if (ImGui::SliderInt("Gyro filter multiplier", &gyro, 10, 200)) {
+    if (ui::sliderInt("Gyro filter multiplier", &gyro, 10, 200)) {
         m_bf.set("simplified_gyro_filter_multiplier", gyro, false);
         changed = true;
     }
     if (ImGui::IsItemDeactivatedAfterEdit()) release = true;
-    if (ImGui::SliderInt("D-term filter multiplier", &dterm, 10, 200)) {
+    if (ui::sliderInt("D-term filter multiplier", &dterm, 10, 200)) {
         m_bf.set("simplified_dterm_filter_multiplier", dterm, false);
         changed = true;
     }
@@ -1339,7 +1426,7 @@ void Overlay::tabTuning() {
     if (changed || release) m_bf.run(std::string("simplified_tuning apply\n") + (release ? "save noreboot\n" : ""));
     sectionTitle("Angle mode");
     int angle = m_bf.num("angle_limit", 60);
-    if (ImGui::SliderInt("Max angle", &angle, 10, 85)) m_bf.set("angle_limit", angle, false);
+    if (ui::sliderInt("Max angle", &angle, 10, 85)) m_bf.set("angle_limit", angle, false);
     if (ImGui::IsItemDeactivatedAfterEdit()) m_bf.set("angle_limit", angle, true);
     if (ImGui::Button("Reset tuning to defaults")) {
         for (auto &s : sliders) m_bf.set(s.name, 100, false);
@@ -1354,9 +1441,9 @@ void Overlay::tabOsd() {
     Lib &L = lib();
     m_bf.refresh(wallSeconds());
     int style = L.settings.osdStyle;
-    if (ImGui::RadioButton("Analog look", style == FPV_OSD_STYLE_ANALOG)) style = FPV_OSD_STYLE_ANALOG;
+    if (ui::radioButton("Analog look", style == FPV_OSD_STYLE_ANALOG)) style = FPV_OSD_STYLE_ANALOG;
     ImGui::SameLine();
-    if (ImGui::RadioButton("HD look", style == FPV_OSD_STYLE_HD)) style = FPV_OSD_STYLE_HD;
+    if (ui::radioButton("HD look", style == FPV_OSD_STYLE_HD)) style = FPV_OSD_STYLE_HD;
     if (style != L.settings.osdStyle) {
         L.settings.osdStyle = style;
         saveSettings();
@@ -1392,7 +1479,7 @@ void Overlay::tabOsd() {
             else
                 std::snprintf(label, sizeof label, "%d: %s###osdprofile%d", p, name.c_str(), p);
             ImGui::SameLine();
-            if (ImGui::RadioButton(label, activeProfile == p) && activeProfile != p) m_bf.set("osd_profile", p, true);
+            if (ui::radioButton(label, activeProfile == p) && activeProfile != p) m_bf.set("osd_profile", p, true);
         }
         ImGui::SameLine();
         ImGui::TextDisabled("(?)");
@@ -1412,13 +1499,29 @@ void Overlay::tabOsd() {
         return filter.empty() || lower(e.label).find(filter) != std::string::npos ||
                e.name.find(filter) != std::string::npos;
     };
-    const float listW = ImGui::GetFontSize() * 16;
+    // as wide as its widest line, a group's header or an element
+    const ImGuiStyle &st = ImGui::GetStyle();
+    float widest = 0;
+    for (int g = 0; g < OSD_GROUP_COUNT; g++) {
+        char head[96];
+        std::snprintf(head, sizeof head, "%s (99/99 shown)", osdGroupName(g));
+        widest = std::max(widest, ImGui::CalcTextSize(head).x + ImGui::GetFontSize() + st.FramePadding.x * 4);
+    }
+    for (auto &e : elems)
+        widest = std::max(widest, ImGui::CalcTextSize(e.label.c_str()).x + ImGui::GetFrameHeight() + st.ItemSpacing.x);
+    const float listW = std::max(ImGui::GetFontSize() * 16,
+                                 widest + st.WindowPadding.x * 2 + st.ScrollbarSize + st.ChildBorderSize * 2);
+    // the preview beside the list while its cells get at least 0.6 em,
+    // under it on a narrow window
+    const bool stacked = ImGui::GetContentRegionAvail().x - listW - st.ItemSpacing.x <
+                         ImGui::GetFontSize() * 0.6f * FPV_OSD_COLS;
     ImGui::BeginGroup();
     char fbuf[64];
     std::snprintf(fbuf, sizeof fbuf, "%s", m_osdFilter.c_str());
     ImGui::SetNextItemWidth(listW);
     if (ImGui::InputTextWithHint("##osdfilter", "Filter elements", fbuf, sizeof fbuf)) m_osdFilter = fbuf;
-    ImGui::BeginChild("elems", ImVec2(listW, 0), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("elems", ImVec2(listW, stacked ? ImGui::GetFontSize() * 14 : 0), ImGuiChildFlags_Borders);
+    beginWrap();
     if (elems.empty())
         ImGui::TextWrapped("%s", m_bf.busy() ? "The Betaflight Configurator is in CLI mode; leave its CLI tab to edit "
                                                "the OSD here."
@@ -1434,28 +1537,29 @@ void Overlay::tabOsd() {
         char head[96];
         std::snprintf(head, sizeof head, "%s (%d/%d shown)###osdgroup%d", osdGroupName(g), on, shown, g);
         if (!filter.empty()) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-        if (!ImGui::CollapsingHeader(head, g == OSD_GROUP_GOGGLES || g == OSD_GROUP_OTHER ? 0 : ImGuiTreeNodeFlags_DefaultOpen))
+        if (!ui::collapsingHeader(head, g == OSD_GROUP_GOGGLES || g == OSD_GROUP_OTHER ? 0 : ImGuiTreeNodeFlags_DefaultOpen))
             continue;
         for (auto &e : elems) {
             if (e.group != g || !matches(e)) continue;
             bool vis = (e.pos & profileFlag) != 0;
             ImGui::PushID(e.name.c_str());
-            if (ImGui::Checkbox("##v", &vis)) m_bf.set(e.name, vis ? (e.pos | profileFlag) : (e.pos & ~profileFlag), true);
+            if (ui::checkbox("##v", &vis)) m_bf.set(e.name, vis ? (e.pos | profileFlag) : (e.pos & ~profileFlag), true);
             ImGui::SameLine();
-            if (ImGui::Selectable(e.label.c_str(), m_osdSelected == e.name)) m_osdSelected = e.name;
+            if (ui::selectable(e.label.c_str(), m_osdSelected == e.name)) m_osdSelected = e.name;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.name.c_str());
             ImGui::PopID();
         }
     }
+    ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::EndGroup();
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
     ImGui::BeginGroup();
     ImGui::TextWrapped("Select an element, then click where it should go. Live preview:");
     // preview grid drawn with the OSD font texture
     // NTSC cameras show 13 rows: Betaflight keeps elements within them
     const int rows = osdVisibleRows();
-    float cw = ImGui::GetFontSize() * 0.9f, chh = cw * 1.5f;
+    float cw = std::min(ImGui::GetFontSize() * 0.9f, ImGui::GetContentRegionAvail().x / FPV_OSD_COLS), chh = cw * 1.5f;
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImVec2 size(cw * FPV_OSD_COLS, chh * rows);
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -1527,7 +1631,9 @@ void Overlay::tabImport() {
 #endif
     if (!m_importReport.empty()) {
         ImGui::BeginChild("report", ImVec2(0, ImGui::GetFontSize() * 10), ImGuiChildFlags_Borders);
+        beginWrap();
         ImGui::TextUnformatted(m_importReport.c_str());
+        ImGui::PopTextWrapPos();
         ImGui::EndChild();
     }
     sectionTitle("Betaflight CLI");
@@ -1544,7 +1650,9 @@ void Overlay::tabImport() {
     }
     if (!m_cliOutput.empty()) {
         ImGui::BeginChild("cliout", ImVec2(0, 0), ImGuiChildFlags_Borders);
+        beginWrap();
         ImGui::TextUnformatted(m_cliOutput.c_str());
+        ImGui::PopTextWrapPos();
         ImGui::EndChild();
     }
 }
@@ -1554,9 +1662,9 @@ void Overlay::tabCamera() {
     const DronePreset &p = currentPreset();
     float tilt = L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg;
     float fov = L.settings.cameraFov > 0 ? L.settings.cameraFov : p.camera.fovYDeg;
-    bool changed = ImGui::SliderFloat("Camera uptilt (deg)", &tilt, 0, 70, "%.0f");
+    bool changed = ui::sliderFloat("Camera uptilt (deg)", &tilt, 0, 70, "%.0f");
     bool done = ImGui::IsItemDeactivatedAfterEdit();
-    changed |= ImGui::SliderFloat("Field of view (vertical, deg)", &fov, 60, 150, "%.0f");
+    changed |= ui::sliderFloat("Field of view (vertical, deg)", &fov, 60, 150, "%.0f");
     done |= ImGui::IsItemDeactivatedAfterEdit();
     if (changed) {
         L.settings.cameraUptilt = tilt;
@@ -1565,7 +1673,7 @@ void Overlay::tabCamera() {
     if (L.config.flags & FPV_INIT_NO_LENS_DISTORTION) {
         ImGui::TextDisabled("Fisheye lens: not drawn by this game");
     } else {
-        ImGui::SliderFloat("Fisheye lens", &L.settings.cameraFisheye, 0, 1, L.settings.cameraFisheye > 0 ? "%.2f" : "off");
+        ui::sliderFloat("Fisheye lens", &L.settings.cameraFisheye, 0, 1, L.settings.cameraFisheye > 0 ? "%.2f" : "off");
         done |= ImGui::IsItemDeactivatedAfterEdit();
     }
     if (done) saveSettings();
@@ -1592,12 +1700,13 @@ void Overlay::tabCamera() {
     if (m_cameraAnglePending) ImGui::TextDisabled("Betaflight's FPV camera angle follows when you disarm");
     sectionTitle("Chase camera");
     bool chaseDone = false;
-    ImGui::SliderFloat("Distance behind (m)", &L.settings.chaseDistance, 0.5f, 6.0f, "%.1f");
+    ui::sliderFloat("Distance behind (m)", &L.settings.chaseDistance, 0.5f, 6.0f, "%.1f");
     chaseDone |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SliderFloat("Height above (m)", &L.settings.chaseHeight, 0.0f, 3.0f, "%.2f");
+    ui::sliderFloat("Height above (m)", &L.settings.chaseHeight, 0.0f, 3.0f, "%.2f");
     chaseDone |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SliderFloat("Follow (higher: tighter on the heading)", &L.settings.chaseFollow, 1.0f, 30.0f, "%.0f");
+    ui::sliderFloat("Follow", &L.settings.chaseFollow, 1.0f, 30.0f, "%.0f");
     chaseDone |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::TextDisabled("Higher: tighter on the heading.");
     if (chaseDone) saveSettings();
     if (ImGui::Button("Chase camera defaults")) {
         const Settings d;
@@ -1607,19 +1716,19 @@ void Overlay::tabCamera() {
         saveSettings();
     }
     sectionTitle("Sound");
-    if (ImGui::SliderFloat("Motor sound volume", &L.settings.audioVolume, 0, 1.5f)) fpv_audio_set_volume(L.settings.audioVolume);
+    if (ui::sliderFloat("Motor sound volume", &L.settings.audioVolume, 0, 1.5f)) fpv_audio_set_volume(L.settings.audioVolume);
     if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
     ImGui::TextDisabled("With the beeper switch's beeps: the ESCs beep through the motors.");
-    if (ImGui::SliderFloat("Beep volume", &L.settings.beepVolume, 0, 1.5f)) fpv_audio_set_beep_volume(L.settings.beepVolume);
+    if (ui::sliderFloat("Beep volume", &L.settings.beepVolume, 0, 1.5f)) fpv_audio_set_beep_volume(L.settings.beepVolume);
     if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
     ImGui::TextDisabled("Betaflight's other beeps: arming, low battery, failsafe.");
-    if (ImGui::SliderFloat("Wind noise volume", &L.settings.windNoiseVolume, 0, 1.5f))
+    if (ui::sliderFloat("Wind noise volume", &L.settings.windNoiseVolume, 0, 1.5f))
         fpv_audio_set_wind_noise_volume(L.settings.windNoiseVolume);
     if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
     ImGui::TextDisabled("The air over the camera's microphone, heard onboard: louder with airspeed and throttle.");
     const char *hearModes[] = {"Auto", "The drone", "The pilot"};
     int hear = (int)L.settings.hearFrom;
-    if (ImGui::Combo("Hear the drone from", &hear, hearModes, 3)) {
+    if (ui::combo("Hear the drone from", &hear, hearModes, 3)) {
         L.settings.hearFrom = (HearFrom)hear;
         saveSettings();
     }
@@ -1638,11 +1747,11 @@ void Overlay::tabCamera() {
         ImGui::TextDisabled("Video noise and camera resolution: not drawn by this game");
 #endif
     } else {
-        if (ImGui::Checkbox(analog ? "Analog video noise" : "Digital link breakup", &L.settings.videoNoise)) saveSettings();
+        if (ui::checkbox(analog ? "Analog video noise" : "Digital link breakup", &L.settings.videoNoise)) saveSettings();
         ImGui::TextDisabled(analog ? "Snow, sparkles, torn and rolling lines, colour loss: with range, walls, "
                                      "flips, speed, crashes and motor noise."
                                    : "Broken blocks and frozen frames when the link is weak.");
-        if (ImGui::Checkbox("Camera resolution and aspect", &L.settings.videoResolution)) saveSettings();
+        if (ui::checkbox("Camera resolution and aspect", &L.settings.videoResolution)) saveSettings();
         ImGui::TextDisabled("The picture at the feed's resolution and the camera's aspect, with black bars.");
     }
     char aspect[16];
@@ -1682,15 +1791,15 @@ void Overlay::tabControls() {
     bool hoverOn = L.settings.keyboardHover == KeyboardHover::On ||
                    (L.settings.keyboardHover == KeyboardHover::Auto && !radio);
     if (hoverOn)
-        ImGui::BulletText("W: climb, S: cut throttle, neither (or both): hover");
+        bulletText("W: climb, S: cut throttle, neither (or both): hover");
     else
-        ImGui::BulletText("W / S: throttle up / down");
-    ImGui::BulletText("A / D: yaw (grows while held)");
-    ImGui::BulletText("Arrow keys: pitch and roll (self-level mode)");
-    ImGui::BulletText("Enter: arm / disarm, B: beeper, T: turtle mode on / off");
+        bulletText("W / S: throttle up / down");
+    bulletText("A / D: yaw (grows while held)");
+    bulletText("Arrow keys: pitch and roll (self-level mode)");
+    bulletText("Enter: arm / disarm, B: beeper, T: turtle mode on / off");
     const char *hoverModes[] = {"Auto", "On", "Off"};
     int hoverMode = (int)L.settings.keyboardHover;
-    if (ImGui::Combo("Automatic hover throttle", &hoverMode, hoverModes, 3)) {
+    if (ui::combo("Automatic hover throttle", &hoverMode, hoverModes, 3)) {
         L.settings.keyboardHover = (KeyboardHover)hoverMode;
         L.input.setKeyboardHover(L.settings.keyboardHover);
         saveSettings();
@@ -1698,19 +1807,19 @@ void Overlay::tabControls() {
     if (L.settings.keyboardHover == KeyboardHover::Auto)
         ImGui::TextDisabled(radio ? "Auto: off, a radio is connected." : "Auto: on while no radio is connected.");
     if (hoverOn) {
-        if (ImGui::SliderFloat("W throttle exponent", &L.settings.keyboardThrottleExpo, 0.5f, 10.0f, "%.1f"))
+        if (ui::sliderFloat("W throttle exponent", &L.settings.keyboardThrottleExpo, 0.5f, 10.0f, "%.1f"))
             L.input.setKeyboardThrottleExpo(L.settings.keyboardThrottleExpo);
         if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
         ImGui::TextDisabled("How fast W raises the throttle from hover to full. The hover throttle is learned in flight.");
     }
-    if (ImGui::SliderFloat("A / D yaw exponent", &L.settings.keyboardYawExpo, 0.5f, 20.0f, "%.1f"))
+    if (ui::sliderFloat("A / D yaw exponent", &L.settings.keyboardYawExpo, 0.5f, 20.0f, "%.1f"))
         L.input.setKeyboardYawExpo(L.settings.keyboardYawExpo);
     if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
     ImGui::TextDisabled("How fast A / D raise the yaw from a slow turn to full.");
     sectionTitle("Gamepad (degraded fallback)");
-    ImGui::BulletText("Left stick up: throttle (centre = idle), left stick sideways: yaw");
-    ImGui::BulletText("Right stick: pitch and roll (self-level mode)");
-    ImGui::BulletText("A / Cross: arm / disarm, B / Circle: beeper, Y / Triangle: turtle mode on / off");
+    bulletText("Left stick up: throttle (centre = idle), left stick sideways: yaw");
+    bulletText("Right stick: pitch and roll (self-level mode)");
+    bulletText("A / Cross: arm / disarm, B / Circle: beeper, Y / Triangle: turtle mode on / off");
     ImGui::TextWrapped("For real FPV flying use a radio in USB joystick mode: see the Radio tab.");
     gameControlsSection();
 }
@@ -1720,7 +1829,7 @@ void Overlay::tabConfigurator() {
     // libfpv's own, for every quad (settings.json): off by default
     sectionTitle("Power-up");
     Lib &L = lib();
-    if (ImGui::Checkbox("Boot logo on every spawn", &L.settings.bootLogoOnSpawn)) {
+    if (ui::checkbox("Boot logo on every spawn", &L.settings.bootLogoOnSpawn)) {
         applySimOptions();
         saveSettings();
     }
@@ -2023,12 +2132,32 @@ void Overlay::tabKamikaze() {
 
 // --- hints and notices -----------------------------------------------------------
 
-// Settings::hintsSeen names
-static const char *const kHintSignalLost = "signal_lost";
-// the lost signal hint: out of reach this long first, s, and up this long
-// after the signal is back (the overlay closed)
-constexpr float kSignalHintAfter = 1.0f;
-constexpr float kSignalHintLinger = 10.0f;
+// The one-time hints, in the order their boxes take turns (one at a time).
+// Each shows once its situation has lasted `after` seconds (Lib::hints,
+// frame.cpp), long enough that it is not a moment's trouble but something
+// in the player's way. With the overlay closed its box stays up while the
+// situation lasts and `kHintLinger` after; it goes for good when the
+// player presses "Got it" in the overlay (Settings::hintsSeen).
+enum HintId { kHintCrashed, kHintArming, kHintUpsideDown, kHintBattery, kHintSignalLost, kHintPilotView };
+struct HintDef {
+    const char *name;  // Settings::hintsSeen
+    int notice;        // fpv_overlay_notice
+    float after;
+};
+static const HintDef kHints[] = {
+    {"crashed", FPV_OVERLAY_NOTICE_CRASHED, 10.0f},
+    // the arm switch held on 15 s, or flipped 5 times in a row (below)
+    {"arming", FPV_OVERLAY_NOTICE_ARMING, 15.0f},
+    {"upside_down", FPV_OVERLAY_NOTICE_UPSIDE_DOWN, 10.0f},
+    {"battery_empty", FPV_OVERLAY_NOTICE_BATTERY_EMPTY, 15.0f},
+    {"signal_lost", FPV_OVERLAY_NOTICE_SIGNAL_LOST, 1.0f},
+    // back in FPV this long after going through every camera view, never
+    // having taken the goggles off; its box only lingers, nothing to fix
+    {"pilot_view", FPV_OVERLAY_NOTICE_PILOT_VIEW, 3.0f},
+};
+static_assert(std::size(kHints) == 6, "Overlay::kHintCount");
+constexpr int kArmRefusalsHint = 5;
+constexpr float kHintLinger = 10.0f;
 static const char *const kRuntimeUrl = "https://github.com/hammerill/libfpv/releases/latest";
 
 static bool hintSeen(const char *name) {
@@ -2043,30 +2172,91 @@ static void openUrl(const char *url) {
 }
 
 void Overlay::previewNotice(int notice) {
-    if (notice == FPV_OVERLAY_NOTICE_SIGNAL_LOST) {
-        m_signalHint = true;
-        m_signalHintToast = kSignalHintLinger;
-    } else if (notice == FPV_OVERLAY_NOTICE_RUNTIME_MISSING) {
-        m_runtimePreview = true;
+    for (int i = 0; i < kHintCount; i++) {
+        if (kHints[i].notice != notice) continue;
+        m_hint[i] = true;
+        m_hintToast[i] = kHintLinger;
+        if (i == kHintArming && m_armingWhy.empty())
+            m_armingWhy = lib().hints.armingWhy.empty() ? "THROTTLE" : lib().hints.armingWhy;
+    }
+    if (notice == FPV_OVERLAY_NOTICE_RUNTIME_MISSING) m_runtimePreview = true;
+}
+
+void Overlay::updateHints(float dt) {
+    Lib &L = lib();
+    const Lib::HintTimers &h = L.hints;
+    bool live = L.initialized && L.droneExists;
+    for (int i = 0; i < kHintCount; i++) {
+        float t = 0;
+        switch (i) {
+        case kHintCrashed: t = h.crashed; break;
+        case kHintArming: t = h.armRefusals >= kArmRefusalsHint ? kHints[i].after + 1 : h.armHeld; break;
+        case kHintUpsideDown: t = h.upsideDown; break;
+        case kHintBattery: t = h.batteryEmpty; break;
+        case kHintSignalLost: t = h.signalLost; break;
+        case kHintPilotView: t = h.pilotViewUsed ? 0 : h.backInFpv; break;
+        }
+        bool on = live && t > kHints[i].after;
+        if (on && i == kHintPilotView) L.hints.backInFpv = -1;  // once per round of views
+        if (on && !m_hint[i] && !hintSeen(kHints[i].name)) {
+            m_hint[i] = true;
+            if (i == kHintArming) m_armingWhy = h.armingWhy;
+        }
+        if (on && m_hint[i]) m_hintToast[i] = kHintLinger;
+        else m_hintToast[i] = std::max(m_hintToast[i] - dt, 0.0f);
     }
 }
 
-void Overlay::updateSignalHint(float dt) {
-    Lib &L = lib();
-    bool lost = L.initialized && L.droneExists && L.signalLostFor > kSignalHintAfter;
-    if (lost && !hintSeen(kHintSignalLost)) m_signalHint = true;
-    if (lost && m_signalHint) m_signalHintToast = kSignalHintLinger;
-    else m_signalHintToast = std::max(m_signalHintToast - dt, 0.0f);
+int Overlay::toastHint() const {
+    for (int i = 0; i < kHintCount; i++)
+        if (m_hint[i] && m_hintToast[i] > 0) return i;
+    return -1;
 }
 
-static void signalHintText(int toggleKey) {
-    const char *key = keyName(toggleKey);
-    ImGui::TextWrapped("Lost signal? Go to %s > Drone to disable RC link and to %s > Camera & sound to disable "
-                       "\"Analog video noise\" to fly further.",
-                       key, key);
+void Overlay::hintText(int hint) {
+    const char *key = keyName(lib().settings.overlayToggleKey);
+    switch (hint) {
+    case kHintCrashed:
+        ImGui::TextWrapped("Crashed: broken props or a burned motor, so it won't fly. Press R in the PC ports or "
+                           "Repair in %s > Fly, or turn off \"Props, motors and VTX take damage\" in %s > Drone.",
+                           key, key);
+        break;
+    case kHintArming: {
+        ImGui::TextWrapped("Won't arm? Betaflight refuses to, and says why:");
+        char flags[96];
+        snprintf(flags, sizeof flags, "%s", m_armingWhy.c_str());
+        for (char *tok = std::strtok(flags, " "); tok; tok = std::strtok(nullptr, " ")) {
+            const char *h = armingHelp(tok);
+            bulletText("%s%s%s", tok, h[0] ? ": " : "", h);
+        }
+        ImGui::TextWrapped("%s > Fly shows it live.", key);
+        break;
+    }
+    case kHintUpsideDown:
+        ImGui::TextWrapped("Upside down? Turtle mode flips it back: switch it on (T on the keyboard, Y / Triangle on "
+                           "a gamepad, AUX4 on a radio), arm, push the roll or pitch stick to roll it over, then "
+                           "disarm and switch turtle off. Or press Respawn in %s > Fly.",
+                           key);
+        break;
+    case kHintBattery:
+        ImGui::TextWrapped("Battery empty? Repair in %s > Fly puts in a fresh pack, or turn off \"Battery drains\" "
+                           "in %s > Drone to fly as long as you like.",
+                           key, key);
+        break;
+    case kHintSignalLost:
+        ImGui::TextWrapped("Lost signal? Go to %s > Drone to disable RC link and to %s > Camera & sound to disable "
+                           "\"Analog video noise\" to fly further.",
+                           key, key);
+        break;
+    case kHintPilotView:
+        ImGui::TextWrapped("Take the goggles off: F (or your platform's pilot view button) brings you back to your "
+                           "character while the drone stays where it is, just like taking real FPV goggles off. "
+                           "F7 (or your platform's launch button) puts them back on.");
+        break;
+    }
 }
 
-void Overlay::signalHintToast() {
+void Overlay::hintToast(int hint) {
     Lib &L = lib();
     float w = std::min(m_w - 20, 560 * m_scale);
     ImGui::SetNextWindowPos(ImVec2(m_w * 0.5f, 10 * m_scale), ImGuiCond_Always, ImVec2(0.5f, 0));
@@ -2075,31 +2265,65 @@ void Overlay::signalHintToast() {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_AlwaysAutoResize;
-    if (ImGui::Begin("##signal hint", nullptr, flags)) {
-        signalHintText(L.settings.overlayToggleKey);
+    if (ImGui::Begin("##hint", nullptr, flags)) {
+        beginWrap();
+        hintText(hint);
         ImGui::TextDisabled("Open %s and press \"Got it\" to stop this hint.", keyName(L.settings.overlayToggleKey));
+        ImGui::PopTextWrapPos();
     }
     ImGui::End();
 }
 
-void Overlay::signalHintSection() {
+static void respawnDrone() {
     Lib &L = lib();
+    float p[3], q[4];
+    Vec3 hp = L.conv.posToHost(L.spawnPos);
+    Quat hq = L.conv.rotToHost(L.spawnRot);
+    p[0] = hp.x, p[1] = hp.y, p[2] = hp.z;
+    q[0] = hq.x, q[1] = hq.y, q[2] = hq.z, q[3] = hq.w;
+    fpv_drone_repair(&L.drone);
+    fpv_drone_reset(&L.drone, p, q);
+}
+
+void Overlay::hintSection(int hint) {
+    Lib &L = lib();
+    ImGui::PushID(hint);
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.8f, 0.3f, 1));
-    signalHintText(L.settings.overlayToggleKey);
+    hintText(hint);
     ImGui::PopStyleColor();
-    if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Camera & sound")) m_requestTab = &Overlay::tabCamera;
-    ImGui::SameLine();
+    bool drone = L.droneExists;
+    switch (hint) {
+    case kHintCrashed:
+    case kHintBattery:
+        if (drone && ImGui::SmallButton("Repair")) fpv_drone_repair(&L.drone);
+        if (drone) ImGui::SameLine();
+        if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
+        break;
+    case kHintArming:
+        if (ImGui::SmallButton("Fly")) m_requestTab = &Overlay::tabFly;
+        break;
+    case kHintUpsideDown:
+        if (drone && ImGui::SmallButton("Respawn")) respawnDrone();
+        if (drone) ImGui::SameLine();
+        if (ImGui::SmallButton("Controls")) m_requestTab = &Overlay::tabControls;
+        break;
+    case kHintSignalLost:
+        if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Camera & sound")) m_requestTab = &Overlay::tabCamera;
+        break;
+    }
+    if (hint != kHintPilotView) ImGui::SameLine();
     if (ImGui::SmallButton("Got it")) {
-        m_signalHint = false;
-        m_signalHintToast = 0;
-        if (!hintSeen(kHintSignalLost)) {
-            L.settings.hintsSeen.push_back(kHintSignalLost);
+        m_hint[hint] = false;
+        m_hintToast[hint] = 0;
+        if (!hintSeen(kHints[hint].name)) {
+            L.settings.hintsSeen.push_back(kHints[hint].name);
             saveSettings();
         }
     }
     ImGui::Separator();
+    ImGui::PopID();
 }
 
 bool Overlay::runtimeNoticeUp() const {
@@ -2119,6 +2343,7 @@ void Overlay::runtimeNotice() {
     ImGui::SetNextWindowSize(ImVec2(std::min(m_w - 20, 600 * m_scale), 0));
     bool close = false;
     if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+        beginWrap();
         if (installed)
             ImGui::TextWrapped("This mod needs libfpv " LIBFPV_VERSION_STRING ", and the libfpv runtime on this "
                                "computer is older: update it to fly.");
@@ -2136,6 +2361,7 @@ void Overlay::runtimeNotice() {
         ImGui::SameLine();
         if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) close = true;
         if (close) ImGui::CloseCurrentPopup();
+        ImGui::PopTextWrapPos();
         ImGui::EndPopup();
     }
     if (close) {
@@ -2145,6 +2371,253 @@ void Overlay::runtimeNotice() {
 }
 
 // --- frame -------------------------------------------------------------------------
+
+// --- layout exploration ------------------------------------------------------------
+//
+// LIBFPV_OVERLAY_EXPLORE=1 (the overlay_layout test): when the overlay
+// opens, it goes through every tab, and on each through every state of its
+// widgets (ui:: in widgets.h): each checkbox both ways, each combo option,
+// each radio button, every header open. A state that shows new widgets has
+// those explored too, before it is undone. checkLayout logs whatever does
+// not fit on the way; "overlay explore: done" ends it.
+
+
+namespace ui {
+
+bool checkbox(const char *label, bool *v) {
+    int f = exploreItem(ImGui::GetID(label), 2, *v ? 1 : 0, false, label);
+    if (f >= 0 && (f != 0) != *v) {
+        *v = f != 0;
+        ImGui::Checkbox(label, v);
+        return true;
+    }
+    return ImGui::Checkbox(label, v);
+}
+
+void fitLabel(const char *label) {
+    ImGuiContext &g = *ImGui::GetCurrentContext();
+    float labelW = ImGui::CalcTextSize(label, nullptr, true).x;
+    if (labelW <= 0) return;
+    float avail = ImGui::GetContentRegionAvail().x;
+    float w = (g.NextItemData.HasFlags & ImGuiNextItemDataFlags_HasWidth) ? g.NextItemData.Width : ImGui::CalcItemWidth();
+    if (w <= 0) w = std::max(1.0f, avail + w);  // relative to the right edge
+    float fit = avail - labelW - g.Style.ItemInnerSpacing.x;
+    ImGui::SetNextItemWidth(std::max(std::min(w, fit), g.FontSize * 4));
+}
+
+bool sliderFloat(const char *label, float *v, float lo, float hi, const char *format, ImGuiSliderFlags flags) {
+    fitLabel(label);
+    return ImGui::SliderFloat(label, v, lo, hi, format, flags);
+}
+
+bool sliderInt(const char *label, int *v, int lo, int hi, const char *format, ImGuiSliderFlags flags) {
+    fitLabel(label);
+    return ImGui::SliderInt(label, v, lo, hi, format, flags);
+}
+
+bool beginCombo(const char *label, const char *preview, ImGuiComboFlags flags) {
+    fitLabel(label);
+    return ImGui::BeginCombo(label, preview, flags);
+}
+
+bool combo(const char *label, int *current, const char *const items[], int count) {
+    fitLabel(label);
+    int f = exploreItem(ImGui::GetID(label), count, *current, false, label);
+    if (f >= 0 && f != *current) {
+        *current = f;
+        ImGui::Combo(label, current, items, count);
+        return true;
+    }
+    return ImGui::Combo(label, current, items, count);
+}
+
+bool radioButton(const char *label, bool active) {
+    int f = exploreItem(ImGui::GetID(label), 2, active ? 1 : 0, true, label);
+    bool clicked = ImGui::RadioButton(label, active);
+    return clicked || (f == 1 && !active);
+}
+
+bool radioButton(const char *label, int *v, int button) {
+    if (radioButton(label, *v == button)) {
+        *v = button;
+        return true;
+    }
+    return false;
+}
+
+bool selectable(const char *label, bool selected) {
+    int f = exploreItem(ImGui::GetID(label), 2, selected ? 1 : 0, true, label);
+    bool clicked = ImGui::Selectable(label, selected);
+    return clicked || (f == 1 && !selected);
+}
+
+bool collapsingHeader(const char *label, ImGuiTreeNodeFlags flags) {
+    if (g_explore.on) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+    return ImGui::CollapsingHeader(label, flags);
+}
+
+int comboPick(const char *label, int count, int current) {
+    int f = exploreItem(ImGui::GetID(label), count, current, false, label);
+    return f >= 0 && f != current ? f : -1;
+}
+
+}  // namespace ui
+
+void Overlay::exploreStep() {
+    Explorer &x = g_explore;
+    if (!x.on) return;
+    std::vector<ExploreItem> seen;
+    seen.swap(x.seen);
+    if (!m_open) return;
+    if (x.target) {
+        if (!x.applied && ++x.missing < 10) return;  // gone (a state hid it): skip it
+        if (x.applied) {
+            m_tabFrames = 0;  // checkLayout waits for the new state to settle
+            x.wait = 3;
+            x.states++;
+        }
+        x.target = 0;
+        return;
+    }
+    if (x.wait > 0) {
+        x.wait--;
+        return;
+    }
+    // every widget's other states: set, explore what it shows, undo
+    auto queue = [&](const ExploreItem &it, bool front) {
+        std::vector<ExploreAction> acts;
+        for (int v = 0; v < it.count; v++) {
+            if (v == it.current || (it.radio && v == 0)) continue;
+            char what[160];
+            snprintf(what, sizeof what, "%s = %d", it.label.c_str(), v);
+            acts.push_back({ExploreAction::Set, it.id, v, what});
+            acts.push_back({ExploreAction::Expand, 0, 0, ""});
+            if (!it.radio) {
+                acts.push_back({ExploreAction::Undo, it.id, it.current, ""});
+            } else {
+                // back to the one of its group picked before: the radio
+                // button on now that goes off when this one is picked
+                ExploreAction undo{ExploreAction::UndoRadio, 0, 1, ""};
+                for (const ExploreItem &o : seen)
+                    if (o.radio && o.current == 1) undo.wasOn.push_back(o.id);
+                acts.push_back(undo);
+            }
+        }
+        if (front) x.todo.insert(x.todo.begin(), acts.begin(), acts.end());
+        else x.todo.insert(x.todo.end(), acts.begin(), acts.end());
+    };
+    if (!x.tabStarted) {
+        x.tabStarted = true;
+        for (const ExploreItem &it : seen) x.known.insert(it.id);
+        for (const ExploreItem &it : seen) queue(it, false);
+    }
+    while (!x.todo.empty()) {
+        ExploreAction a = x.todo.front();
+        x.todo.pop_front();
+        if (a.kind == ExploreAction::Expand) {
+            // what this state shows that the tab did not: explored in it
+            std::vector<ExploreItem> fresh;
+            for (const ExploreItem &it : seen)
+                if (x.known.insert(it.id).second) fresh.push_back(it);
+            for (auto it = fresh.rbegin(); it != fresh.rend(); ++it) queue(*it, true);
+            continue;
+        }
+        if (a.kind == ExploreAction::Set) {
+            x.context.push_back(a.what);
+            FPV_LOGD("overlay explore: tab %s, %s", m_tabName, exploreContext().c_str());
+        } else if (!x.context.empty()) {
+            x.context.pop_back();
+        }
+        if (a.kind == ExploreAction::UndoRadio) {
+            a.id = 0;
+            for (ImGuiID id : a.wasOn)
+                for (const ExploreItem &it : seen)
+                    if (it.id == id && it.current == 0) a.id = id;
+            if (!a.id) continue;  // nothing went off
+        }
+        x.target = a.id;
+        x.value = a.value;
+        x.applied = false;
+        x.missing = 0;
+        return;
+    }
+    // this tab is done: the next one, or the end
+    x.tabStarted = false;
+    x.known.clear();
+    x.context.clear();
+    if (++x.tabsDone >= m_tabCount) {
+        x.on = false;
+        FPV_LOGI("overlay explore: done, %d states in %d tabs", x.states, x.tabsDone);
+        return;
+    }
+    m_tabStep = 1;
+    m_tabFrames = 0;
+    x.wait = 3;
+}
+
+std::string Overlay::exploreContext() const {
+    std::string s;
+    for (const std::string &c : g_explore.context) s += (s.empty() ? "" : ", ") + c;
+    return s;
+}
+
+// ImGui's item hooks (IMGUI_ENABLE_TEST_ENGINE), from the end of the file
+void layoutItem(ImGuiContext *ctx, ImGuiID id, const ImRect &bb) {
+    ImGuiWindow *w = ctx->CurrentWindow;
+    if (!w || !id || id == w->ID || id == w->MoveId) return;
+    if (w->DC.NavLayerCurrent == ImGuiNavLayer_Menu) return;  // the title bar's buttons
+    // a Selectable reaches half the item spacing past the edge by design
+    float over = bb.Max.x - w->WorkRect.Max.x - ctx->Style.ItemSpacing.x * 0.5f;
+    if (over <= 1.0f) return;
+    if (!g_layoutHits.empty() && g_layoutHits.back().id == id) return;
+    g_layoutHits.push_back({w->Name, id, g_lastLabel.empty() ? "?" : "after " + g_lastLabel, over});
+}
+
+void layoutLabel(ImGuiContext *ctx, ImGuiID id, const char *label) {
+    ImGuiWindow *w = ctx->CurrentWindow;
+    if (!label || (w && (id == w->ID || id == w->MoveId))) return;
+    const char *end = std::strstr(label, "##");
+    std::string text = end ? std::string(label, end) : std::string(label);
+    if (!g_layoutHits.empty() && g_layoutHits.back().id == id) g_layoutHits.back().label = text;
+    if (!text.empty()) g_lastLabel = text;
+}
+
+void Overlay::checkLayout() {
+    ImGuiContext &g = *ImGui::GetCurrentContext();
+    // a tab's first frames lay out against the last one's scrollbar and size
+    if (++m_tabFrames < 3) return;
+    for (ImGuiWindow *w : g.Windows) {
+        if (!w->Active || w->Hidden || w->Appearing || w->IsFallbackWindow) continue;
+        if (w->Flags & ImGuiWindowFlags_Tooltip) continue;  // ImGui keeps them on the display
+        bool child = (w->Flags & ImGuiWindowFlags_ChildWindow) != 0;
+        // wider than its content region: an item that does not wrap
+        float over = w->DC.CursorMaxPos.x - w->WorkRect.Max.x;
+        // off the display (child windows scroll out of their parents)
+        bool off = !child && (w->Pos.x < -0.5f || w->Pos.y < -0.5f || w->Pos.x + w->Size.x > m_w + 0.5f ||
+                              w->Pos.y + w->Size.y > m_h + 0.5f);
+        if (over <= 1.0f && !off) continue;
+        char what[256];
+        snprintf(what, sizeof what, "%s|%s|%.0fx%.0f@%.2f", w->Name, m_open ? m_tabName : "", m_w, m_h, m_scale);
+        if (std::find(m_layoutReported.begin(), m_layoutReported.end(), what) != m_layoutReported.end()) continue;
+        m_layoutReported.push_back(what);
+        std::string state = exploreContext();
+        if (!state.empty()) state = ", with " + state;
+        std::string items;
+        for (const LayoutHit &h : g_layoutHits) {
+            if (h.window != w->Name || items.size() > 300) continue;
+            char one[160];
+            snprintf(one, sizeof one, "%s\"%s\" (%.0f px)", items.empty() ? "" : ", ", h.label.c_str(), h.over);
+            items += one;
+        }
+        if (items.empty()) items = "an item without a label (text that does not wrap?)";
+        if (over > 1.0f)
+            FPV_LOGW("overlay layout: \"%s\" (tab %s%s) is %.0f px wider than its window, %.0fx%.0f at scale %.2f: %s",
+                     w->Name, m_tabName, state.c_str(), over, m_w, m_h, m_scale, items.c_str());
+        if (off)
+            FPV_LOGW("overlay layout: \"%s\" (tab %s%s) reaches off the %.0fx%.0f display: %.0f,%.0f %.0fx%.0f",
+                     w->Name, m_tabName, state.c_str(), m_w, m_h, w->Pos.x, w->Pos.y, w->Size.x, w->Size.y);
+    }
+}
 
 void Overlay::buildUi() {
     Lib &L = lib();
@@ -2168,8 +2641,11 @@ void Overlay::buildUi() {
         ImGui::SetNextWindowSize(size, cond);
     }
     if (ImGui::Begin("libfpv - FPV drone", m_embedded ? nullptr : &open, flags)) {
-        if (m_signalHint) signalHintSection();
-        if (ImGui::BeginTabBar("tabs")) {
+        beginWrap();
+        for (int i = 0; i < kHintCount; i++)
+            if (m_hint[i]) hintSection(i);
+        // tabs shrink to fit a narrow window rather than scroll out of it
+        if (ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_FittingPolicyShrink)) {
             struct Tab {
                 const char *name;
                 void (Overlay::*fn)();
@@ -2187,12 +2663,25 @@ void Overlay::buildUi() {
                                      {"Controls", &Overlay::tabControls},
                                      {"Configurator", &Overlay::tabConfigurator},
                                      {"About", &Overlay::tabAbout}};
+            constexpr int n = (int)std::size(tabs);
+            m_tabCount = n;
+            // Ctrl+Page Down / Up: the next or previous tab
+            if (m_tabStep && !m_requestTab) {
+                int cur = 0;
+                for (int i = 0; i < n; i++)
+                    if (tabs[i].fn == m_tab) cur = i;
+                m_requestTab = tabs[((cur + m_tabStep) % n + n) % n].fn;
+            }
+            m_tabStep = 0;
             // a tab may ask for another one while it draws: kept for the next frame
             TabFn request = m_requestTab;
             m_requestTab = nullptr;
             for (const Tab &t : tabs) {
                 ImGuiTabItemFlags fl = request == t.fn ? ImGuiTabItemFlags_SetSelected : 0;
                 if (ImGui::BeginTabItem(t.name, nullptr, fl)) {
+                    if (m_tab != t.fn) m_tabFrames = 0;
+                    m_tab = t.fn;
+                    m_tabName = t.name;
                     (this->*t.fn)();
                     ImGui::EndTabItem();
                 }
@@ -2202,6 +2691,7 @@ void Overlay::buildUi() {
         if (m_bf.busy())
             ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1),
                                "The Configurator is in CLI mode: values here are paused until you leave its CLI tab.");
+        ImGui::PopTextWrapPos();
     }
     ImGui::End();
     (void)io;
@@ -2299,15 +2789,15 @@ const fpv_draw_data *Overlay::render(float dt) {
         }
     }
     float step = (dt > 0 && std::isfinite(dt)) ? std::min(dt, 0.25f) : 1.0f / 60.0f;
-    updateSignalHint(step);
+    updateHints(step);
     // Without libfpv running (split builds missing their runtime) only the
     // runtime's dialog. The collision view and the hints draw with the
     // overlay closed too.
     bool ui = m_open && L.initialized;
-    bool toast = !ui && m_signalHint && m_signalHintToast > 0 && L.initialized;
+    int toast = !ui && L.initialized ? toastHint() : -1;
     bool notice = runtimeNoticeUp();
     bool collision = m_collision.on() && L.initialized;
-    if (!ui && !toast && !notice && !collision) return nullptr;
+    if (!ui && toast < 0 && !notice && !collision) return nullptr;
     WITH_CTX;
     ImGuiIO &io = ImGui::GetIO();
     io.MouseDrawCursor = ui || notice;  // games usually hide the OS cursor
@@ -2315,15 +2805,20 @@ const fpv_draw_data *Overlay::render(float dt) {
     io.DeltaTime = step;
     ImGui::GetStyle().FontScaleMain = m_scale;
     m_time += io.DeltaTime;
+    g_layoutHits.clear();
+    g_lastLabel.clear();
+    ImGui::GetCurrentContext()->TestEngineHookItems = true;  // layoutItem, layoutLabel
     ImGui::NewFrame();
 #if defined(__vita__)
     if (ui) touchScroll();
 #endif
     if (collision) m_collision.draw(ImGui::GetBackgroundDrawList(), m_w, m_h, m_time);
     if (ui) buildUi();
-    if (toast) signalHintToast();
+    if (toast >= 0) hintToast(toast);
     runtimeNotice();
     ImGui::Render();
+    checkLayout();
+    exploreStep();
     const fpv_draw_data *out = convert();
     END_CTX;
     return out;
@@ -2339,3 +2834,14 @@ extern "C" FPV_API EMSCRIPTEN_KEEPALIVE void libfpv_web_on_paste(const char *utf
     if (L.initialized && utf8) fpv::overlay().paste(utf8, toImport != 0);
 }
 #endif
+
+// ImGui's item hooks (IMGUI_ENABLE_TEST_ENGINE): what overlay layout checks
+// need of them, for every item drawn
+void ImGuiTestEngineHook_ItemAdd(ImGuiContext *ctx, ImGuiID id, const ImRect &bb, const ImGuiLastItemData *item) {
+    fpv::layoutItem(ctx, id, item ? item->Rect : bb);  // with its label, not only what takes the mouse
+}
+void ImGuiTestEngineHook_ItemInfo(ImGuiContext *ctx, ImGuiID id, const char *label, ImGuiItemStatusFlags) {
+    fpv::layoutLabel(ctx, id, label);
+}
+void ImGuiTestEngineHook_Log(ImGuiContext *, const char *, ...) {}
+const char *ImGuiTestEngine_FindItemDebugLabel(ImGuiContext *, ImGuiID) { return nullptr; }

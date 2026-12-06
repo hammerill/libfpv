@@ -80,14 +80,24 @@ private:
     void tabKamikaze();
 #endif
     void wizardUi(const std::vector<RawDevice> &devs);
-    // the lost signal hint: once, until the player acknowledges it
-    void updateSignalHint(float dt);
-    void signalHintToast();     // closed: a box at the top, no input
-    void signalHintSection();   // open: at the top of the window, with its buttons
+    // The one-time hints (overlay.cpp, kHints): each once, until the player
+    // acknowledges it in the overlay.
+    void updateHints(float dt);
+    int toastHint() const;       // the hint whose box shows, -1 none
+    void hintToast(int hint);    // closed: a box at the top, no input
+    void hintSection(int hint);  // open: at the top of the window, with its buttons
+    void hintText(int hint);
     // split builds: no libfpv-server for this version in the runtime
     bool runtimeNoticeUp() const;
     void runtimeNotice();
     void channelBars(const float *ch);
+    // Logs, once each, a window wider than its content region (text that
+    // should wrap) or reaching off the display: the overlay_layout test.
+    void checkLayout();
+    // LIBFPV_OVERLAY_EXPLORE: the next step through every tab's states
+    void exploreStep();
+    std::string exploreContext() const;  // the states set now, for checkLayout
+    int m_tabCount = 0;
     const fpv_draw_data *convert();
 
     ImGuiContext *m_ctx = nullptr;
@@ -118,6 +128,11 @@ private:
     std::vector<std::string> m_promptedRadios;
     using TabFn = void (Overlay::*)();
     TabFn m_requestTab = nullptr;  // the tab to bring to the front
+    TabFn m_tab = nullptr;         // the tab shown
+    const char *m_tabName = "";
+    int m_tabFrames = 0;           // frames it has been shown
+    int m_tabStep = 0;             // Ctrl+Page Down / Up, for the next frame
+    std::vector<std::string> m_layoutReported;
     bool m_showRawAxes = false;
     CollisionView m_collision;  // F8 > Camera & sound, drawn under the windows
 
@@ -135,8 +150,12 @@ private:
     bool m_ctrl = false;
     std::string m_status;
 
-    bool m_signalHint = false;       // the signal was lost, the hint not yet acknowledged
-    float m_signalHintToast = 0;     // s the box stays up with the overlay closed
+    // per kHints entry: its situation happened, not yet acknowledged; and
+    // how long its box stays up with the overlay closed, s
+    static constexpr int kHintCount = 6;
+    bool m_hint[kHintCount] = {};
+    float m_hintToast[kHintCount] = {};
+    std::string m_armingWhy;  // the won't arm hint: Betaflight's flags then
     bool m_runtimePreview = false;   // fpv_overlay_preview_notice
     bool m_runtimeNoticeClosed = false;
 };

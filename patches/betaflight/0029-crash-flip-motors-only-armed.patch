@@ -1,0 +1,16 @@
+diff --git a/src/main/flight/mixer.c b/src/main/flight/mixer.c
+index a2d5bc8b9..fff5b4b8b 100644
+--- a/src/main/flight/mixer.c
++++ b/src/main/flight/mixer.c
+@@ -282,7 +282,10 @@ static bool applyCrashFlipModeToMotors(void)
+     static float tiltAngleAtStart = 1.0f;
+ #endif
+ 
+-    if (!isCrashFlipModeActive()) {
++    // crashFlipModeActive outlives disarming (it gates the quick re-arm), so
++    // a disarmed quad with the switch still on would mix the sticks into the
++    // motors here and skip mixTable()'s disarmed motor values
++    if (!isCrashFlipModeActive() || !ARMING_FLAG(ARMED)) {
+ #ifdef USE_ACC
+         // trigger the capture of initial tilt angle on next activation of crashflip mode
+         isTiltAngleAtStartSet = false;

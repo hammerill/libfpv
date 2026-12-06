@@ -1411,11 +1411,15 @@ the game's walls and move with its platforms.
 
 - libfpv draws it through `fpv_overlay_render`, **also while the overlay
   is closed**. Call it and draw what it returns every frame, not only while
-  `fpv_overlay_is_open()`. The one-time hints draw that way too: the first
-  time the simulated RC link drops into failsafe or the analog picture
-  turns to snow, a box at the top of the screen tells the player where to
-  turn those off (`fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_SIGNAL_LOST)`
-  shows it). It takes no input; the player acknowledges it in the overlay.
+  `fpv_overlay_is_open()`. The one-time hints draw that way too: when the
+  player is stuck for a while (the signal lost, a drone that won't arm,
+  lies on its back, is crashed or has a flat battery), a box at the top of
+  the screen tells them what to do. One more, from `fpv_set_view`: back in
+  `FPV_VIEW_FPV` after going through the chase and LOS views, a player who
+  never used `FPV_VIEW_PILOT` is told about it (F, as the PC integrations
+  bind it, "or your platform's pilot view button"). It takes no input; the player
+  acknowledges it in the overlay. `fpv_overlay_preview_notice` with an
+  `FPV_OVERLAY_NOTICE_*` hint shows one.
 - It uses the camera of the view set with `fpv_set_view`. In
   `FPV_VIEW_PILOT` that is the camera you pass to `fpv_audio_set_listener`
   (the pilot's head without one). If your camera uses an FOV of its own,

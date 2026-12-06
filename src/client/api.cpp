@@ -1056,7 +1056,21 @@ FPV_API fpv_result fpv_drone_set_pilot_position(fpv_drone *d, const float positi
 FPV_API void fpv_set_view(fpv_view view) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
-    L.view = view >= FPV_VIEW_FPV && view <= FPV_VIEW_PILOT ? (int)view : FPV_VIEW_FPV;
+    int v = view >= FPV_VIEW_FPV && view <= FPV_VIEW_PILOT ? (int)view : FPV_VIEW_FPV;
+    // the pilot view hint: the whole round of views and back to FPV
+    Lib::HintTimers &h = L.hints;
+    if (v == FPV_VIEW_PILOT) h.pilotViewUsed = true;
+    if (v != L.view) {
+        if (v != FPV_VIEW_FPV) {
+            h.viewsSince |= 1u << v;
+            h.backInFpv = -1;
+        } else {
+            const uint32_t round = (1u << FPV_VIEW_CHASE) | (1u << FPV_VIEW_LOS);
+            if ((h.viewsSince & round) == round) h.backInFpv = 0;
+            h.viewsSince = 0;
+        }
+    }
+    L.view = v;
 }
 
 // --- simulation options and the pilot ---------------------------------------------

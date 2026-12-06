@@ -28,7 +28,8 @@
 // --frames N (save the N-th frame and exit), --overlay (open it), --camera,
 // --pilot X,Z (the pilot stands X, Z metres from the spawn: the video range).
 // --notice-keys: F7 shows the dialog a split build shows when the libfpv
-// runtime is missing, F6 the lost signal hint (fpv_overlay_preview_notice).
+// runtime is missing, F6 the overlay's hints, the next one each press
+// (fpv_overlay_preview_notice).
 //
 // Web builds (Emscripten) run the same game in a browser page: WebGL 2,
 // the page's audio, the browser's Gamepad API for radios (docs/WEB.md).
@@ -898,8 +899,16 @@ int main(int argc, char **argv) {
                     break;
                 }
                 if (noticeKeys && down && !e.key.repeat && (e.key.key == SDLK_F7 || e.key.key == SDLK_F6)) {
-                    fpv_overlay_preview_notice(e.key.key == SDLK_F7 ? FPV_OVERLAY_NOTICE_RUNTIME_MISSING
-                                                                    : FPV_OVERLAY_NOTICE_SIGNAL_LOST);
+                    static const int kHints[] = {FPV_OVERLAY_NOTICE_SIGNAL_LOST, FPV_OVERLAY_NOTICE_ARMING,
+                                                 FPV_OVERLAY_NOTICE_UPSIDE_DOWN, FPV_OVERLAY_NOTICE_CRASHED,
+                                                 FPV_OVERLAY_NOTICE_BATTERY_EMPTY, FPV_OVERLAY_NOTICE_PILOT_VIEW};
+                    static int nextHint = 0;
+                    if (e.key.key == SDLK_F7) {
+                        fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_RUNTIME_MISSING);
+                    } else {
+                        fpv_overlay_preview_notice(kHints[nextHint]);
+                        nextHint = (nextHint + 1) % (int)(sizeof kHints / sizeof kHints[0]);
+                    }
                     break;
                 }
                 if (k != FPV_KEY_NONE && !e.key.repeat) fpv_input_key(k, down);

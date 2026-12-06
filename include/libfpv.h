@@ -58,7 +58,7 @@
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
 #define LIBFPV_VERSION_MINOR 5
-#define LIBFPV_VERSION_PATCH 2
+#define LIBFPV_VERSION_PATCH 3
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -1475,14 +1475,28 @@ FPV_API uint32_t fpv_overlay_poll_action(void);
  * to show it; fpv_overlay_wants_input() is non-zero while it is up. */
 FPV_API const fpv_draw_data *fpv_overlay_render(float frame_dt);
 
-/* The overlay's notices. */
+/* The overlay's notices. The hints show once each, the first time their
+ * situation has gone on long enough to be in the player's way, until the
+ * player acknowledges them in the overlay. */
 enum fpv_overlay_notice {
-    /* "Lost signal?": once, the first time the simulated RC link drops into
-     * failsafe or the analog picture turns to snow, until the player
-     * acknowledges it. */
+    /* "Lost signal?": the simulated RC link dropped into failsafe, or the
+     * picture is gone (analog snow, digital frozen or in blocks). */
     FPV_OVERLAY_NOTICE_SIGNAL_LOST = 1,
     /* Split builds: the libfpv runtime must be installed or updated. */
-    FPV_OVERLAY_NOTICE_RUNTIME_MISSING = 2
+    FPV_OVERLAY_NOTICE_RUNTIME_MISSING = 2,
+    /* "Won't arm?": the arm switch held on, or flipped again and again,
+     * while Betaflight refuses to arm; with its reasons. */
+    FPV_OVERLAY_NOTICE_ARMING = 3,
+    /* "Upside down?": lying on its back; turtle mode or Respawn. */
+    FPV_OVERLAY_NOTICE_UPSIDE_DOWN = 4,
+    /* "Crashed": broken props or a burned motor; Repair. */
+    FPV_OVERLAY_NOTICE_CRASHED = 5,
+    /* "Battery empty?": the pack drained flat; Repair. */
+    FPV_OVERLAY_NOTICE_BATTERY_EMPTY = 6,
+    /* "Take the goggles off": 3 s back in FPV after the player went
+     * through the chase and LOS views (fpv_set_view) without ever using
+     * FPV_VIEW_PILOT; the game's pilot view key (F on PC). */
+    FPV_OVERLAY_NOTICE_PILOT_VIEW = 7
 };
 /* Shows a notice (fpv_overlay_notice) now, whether the player saw it
  * before or not: for testing how the game draws it and passes it input. */

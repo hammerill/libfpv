@@ -9,6 +9,7 @@
 // drawn, so a large level stays fast enough to fly in.
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #include "overlay/collision_view.h"
+#include "overlay/widgets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -121,7 +122,7 @@ CollisionView::CollisionView() {
 
 void CollisionView::ui() {
     const char *modes[] = {"Off", "Instead of the game's picture", "Over the game's picture (x-ray)"};
-    if (ImGui::Combo("Show collision", &m_mode, modes, 3) && on()) {
+    if (ui::combo("Show collision", &m_mode, modes, 3) && on()) {
         // choosing a view shows the legend again for a while
         m_legend = true;
         m_legendUntil = -1;
@@ -129,10 +130,10 @@ void CollisionView::ui() {
     ImGui::TextDisabled("What the drone collides with, seen from the view the game shows.");
     ImGui::TextDisabled("Red surfaces break the props; hits faster than %.0f m/s damage the VTX.", kVtxHitSpeed);
     if (!on()) return;
-    ImGui::Checkbox("The drone's collision spheres and prop discs", &m_colliders);
-    ImGui::Checkbox("Contacts and impacts", &m_contacts);
-    ImGui::SliderFloat("Draw distance (m)", &m_distance, 10, 2000, "%.0f", ImGuiSliderFlags_Logarithmic);
-    ImGui::SliderInt("Triangles at most", &m_budget, 2000, 300000, "%d", ImGuiSliderFlags_Logarithmic);
+    ui::checkbox("The drone's collision spheres and prop discs", &m_colliders);
+    ui::checkbox("Contacts and impacts", &m_contacts);
+    ui::sliderFloat("Draw distance (m)", &m_distance, 10, 2000, "%.0f", ImGuiSliderFlags_Logarithmic);
+    ui::sliderInt("Triangles at most", &m_budget, 2000, 300000, "%d", ImGuiSliderFlags_Logarithmic);
     ImGui::TextDisabled("Shown with this overlay closed too, until set to Off; not saved.");
 }
 

@@ -45,8 +45,16 @@ std::string g_current;
         }                                                                                     \
     } while (0)
 
+void setEnv(const char *name, const char *value);  // "" removes it
+
+// the overlay's layout warnings (overlay_layout)
+std::vector<std::string> g_layoutLogs;
+std::string g_exploreDone;  // "overlay explore: done, ..." once it is
+
 void logCb(void *, fpv_log_level level, const char *msg) {
     if (level >= FPV_LOG_WARN || std::getenv("LIBFPV_TEST_VERBOSE")) std::printf("    [libfpv] %s\n", msg);
+    if (std::strncmp(msg, "overlay layout:", 15) == 0) g_layoutLogs.push_back(msg);
+    if (std::strncmp(msg, "overlay explore: done", 21) == 0) g_exploreDone = msg;
 }
 
 struct Rc {
@@ -205,7 +213,7 @@ void testVersionAndErrors() {
     CHECK(fpv_global_init(&bad) == FPV_ERROR_INVALID_ARGUMENT, "degenerate axes must fail");
 }
 
-static void setEnv(const char *name, const char *value) {
+void setEnv(const char *name, const char *value) {
 #if defined(_WIN32)
     _putenv_s(name, value);  // "" removes it
 #else
@@ -308,6 +316,86 @@ void testOverlayEmbedded() {
           "window: centred, narrower than the display, %.0f %.0f %.0f %.0f", b[0], b[1], b[2], b[3]);
     fpv_overlay_set_open(0);
     s.destroy();
+}
+
+// Every tab of the overlay, its hints and their boxes fit their windows
+// (text wraps) and the display: the overlay logs anything that does not.
+void testOverlayLayout() {
+    // the game draws the video feed: the overlay's video feed settings show
+    fpv_global_terminate();
+    fpv_global_config cfg;
+    fpv_global_config_defaults(&cfg);
+    cfg.data_dir = g_dataDir.c_str();
+    cfg.coords = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1);
+    cfg.timing = FPV_TIMING_MANUAL;
+    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | FPV_INIT_VIDEO_FEED;
+    cfg.log = logCb;
+    CHECK(fpv_global_init(&cfg) == FPV_OK, "init with the video feed: %s", fpv_last_error());
+    loadWorld(makeLevel(Host(cfg.coords), 100, 0));
+    Session s;
+    float p[3] = {0, 0, 0};
+    s.spawn(p);
+    s.run(0.5f);
+    struct Display {
+        float w, h, scale;
+    } const displays[] = {{1280, 720, 1.0f}, {1920, 1080, 1.5f}, {1280, 720, 1.5f}, {800, 600, 1.0f}};
+    const int hints[] = {FPV_OVERLAY_NOTICE_SIGNAL_LOST, FPV_OVERLAY_NOTICE_ARMING, FPV_OVERLAY_NOTICE_UPSIDE_DOWN,
+                         FPV_OVERLAY_NOTICE_CRASHED, FPV_OVERLAY_NOTICE_BATTERY_EMPTY, FPV_OVERLAY_NOTICE_PILOT_VIEW};
+    for (const Display &d : displays) {
+        g_layoutLogs.clear();
+        fpv_overlay_set_display(d.w, d.h, d.scale);
+        fpv_overlay_mouse_move(d.w * 0.5f, d.h * 0.5f);
+        // the boxes with the overlay closed, one at a time
+        fpv_overlay_set_open(0);
+        for (int n : hints) {
+            fpv_overlay_preview_notice(n);
+            for (int i = 0; i < 5; i++) fpv_overlay_render(0.016f);
+            for (int i = 0; i < 60; i++) fpv_overlay_render(0.25f);  // it goes
+        }
+        // every tab in every state of its widgets (the overlay's layout
+        // exploration), with every hint at the top of the window; in a
+        // window, then filling the display as a game's panel
+        for (int embedded = 0; embedded < 2; embedded++) {
+            for (int n : hints) fpv_overlay_preview_notice(n);
+            fpv_overlay_set_embedded(embedded);
+            g_exploreDone.clear();
+            setEnv("LIBFPV_OVERLAY_EXPLORE", "1");
+            fpv_overlay_set_open(1);
+            setEnv("LIBFPV_OVERLAY_EXPLORE", "");
+            int frames = 0;
+            for (; frames < 200000 && g_exploreDone.empty(); frames++) {
+                if (frames % 4 == 0) s.run(0.01f);  // the drone goes on (the Fly tab's live state)
+                fpv_overlay_render(0.016f);
+            }
+            std::printf("    %.0fx%.0f at %.2f%s: %s (%d frames)\n", d.w, d.h, d.scale, embedded ? ", embedded" : "",
+                        g_exploreDone.c_str(), frames);
+            CHECK(!g_exploreDone.empty(), "the exploration ends");
+            fpv_overlay_set_open(0);
+            fpv_overlay_render(0.016f);
+        }
+        fpv_overlay_set_embedded(0);
+        if (&d == &displays[0]) {
+            // and with no drone: the tabs that show the drone say so instead
+            s.destroy();
+            g_exploreDone.clear();
+            setEnv("LIBFPV_OVERLAY_EXPLORE", "1");
+            fpv_overlay_set_open(1);
+            setEnv("LIBFPV_OVERLAY_EXPLORE", "");
+            for (int f = 0; f < 200000 && g_exploreDone.empty(); f++) fpv_overlay_render(0.016f);
+            std::printf("    %.0fx%.0f at %.2f, no drone: %s\n", d.w, d.h, d.scale, g_exploreDone.c_str());
+            CHECK(!g_exploreDone.empty(), "the exploration ends, no drone");
+            fpv_overlay_set_open(0);
+            fpv_overlay_render(0.016f);
+            s.spawn(p);
+            s.run(0.5f);
+        }
+        for (const std::string &l : g_layoutLogs) std::printf("    %s\n", l.c_str());
+        CHECK(g_layoutLogs.empty(), "%.0fx%.0f at %.2f: %zu windows do not fit (above)", d.w, d.h, d.scale,
+              g_layoutLogs.size());
+    }
+    s.destroy();
+    fpv_global_terminate();
+    init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));  // as the other tests have it
 }
 
 // Host ground at y = 50 (Y up), only through the raycast callback.
@@ -575,6 +663,55 @@ void testTurtle() {
         CHECK(h.up(s.f.position) > 0.5f, "%s flies away, %.2f m", name, h.up(s.f.position));
         s.destroy();
     }
+}
+
+// Disarmed with the turtle switch still on, the sticks must not spin the
+// motors. Betaflight keeps its crash flip state through the disarm (for the
+// quick re-arm), and its crash flip mixer used to keep mixing the sticks
+// into the motors while disarmed, forward, as only an armed quad's motors
+// are reversed (betaflight 0029).
+void testTurtleDisarmed() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    loadWorld(makeLevel(h, 100, 0));
+    Session s;
+    fpv_drone_desc d;
+    fpv_drone_desc_defaults(&d);
+    h.pos(0, 0.1f, 0, d.position);
+    float flip[4] = {h.F[0], h.F[1], h.F[2], 0};  // upside down
+    std::memcpy(d.rotation, flip, sizeof(flip));
+    CHECK(fpv_drone_create(&d, &s.drone) == FPV_OK, "drone_create: %s", fpv_last_error());
+    s.run(1.0f);
+    s.rc.ch[7] = 1;  // turtle switch
+    s.run(0.3f);
+    s.arm();
+    CHECK(s.armed() && (s.f.flags & FPV_DRONE_TURTLE), "arms in turtle mode (%s)", s.f.arming_disable_text);
+    s.rc.ch[0] = 0.5f;  // a short push
+    s.run(0.15f);
+    s.rc.ch[0] = 0;
+    s.rc.ch[4] = -1;  // disarm, the turtle switch stays on
+    s.run(1.0f);
+    CHECK(!s.armed(), "disarmed");
+    CHECK(!(s.f.flags & FPV_DRONE_TURTLE), "turtle flag cleared when disarmed");
+    // every stick, both ways, full and half
+    const struct {
+        int ch;
+        float v;
+    } sticks[] = {{0, 1}, {0, -1}, {1, 1}, {1, -1}, {3, 1}, {3, -1}, {0, 0.5f}, {1, -0.5f}};
+    for (const auto &st : sticks) {
+        s.rc.ch[0] = s.rc.ch[1] = s.rc.ch[3] = 0;
+        s.rc.ch[st.ch] = st.v;
+        float rpm = 0, command = 0;
+        s.run(0.5f, [&](float) {
+            for (const fpv_motor_state &m : s.f.motors) {
+                rpm = std::max(rpm, std::fabs(m.rpm));
+                command = std::max(command, std::fabs(m.command));
+            }
+        });
+        CHECK(!s.armed(), "still disarmed");
+        CHECK(rpm < 50 && command < 0.01f, "disarmed with turtle on, channel %d at %.1f: motors still (%.0f rpm, command %.2f)",
+              st.ch, st.v, rpm, command);
+    }
+    s.destroy();
 }
 
 // Dropped upside down, on its nose or on its side, every preset's FPV camera
@@ -4311,6 +4448,87 @@ void testVideoHostRaycast() {
     fpv_world_set_raycast_callback(nullptr, nullptr);
 }
 
+// The overlay's one-time hints: only once a situation has been in the
+// player's way for a good while, drawn with the overlay closed.
+void testHints() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    loadWorld(makeLevel(h, 100, 0));
+    Session s;
+    float p[3];
+    h.pos(0, 0, 0, p);
+    s.spawn(p);
+    fpv_overlay_set_display(1280, 720, 1.0f);
+    fpv_overlay_set_open(0);
+    auto drawn = [] { return fpv_overlay_render(0.01f) != nullptr; };
+    auto settle = [] {
+        for (int i = 0; i < 60; i++) fpv_overlay_render(0.25f);
+    };
+    s.run(1.0f);
+    settle();
+    CHECK(!drawn(), "nothing drawn at the start");
+
+    // won't arm: the arm switch on with the throttle up
+    s.rc.ch[2] = 0.5f;
+    s.rc.ch[4] = 1;
+    s.run(5.0f);
+    CHECK(!s.armed() && s.f.arming_disable_text[0], "refuses to arm: %s", s.f.arming_disable_text);
+    CHECK(!drawn(), "refused for 5 s: no hint yet");
+    s.run(11.0f);
+    CHECK(drawn(), "refused for 16 s: the won't arm hint");
+    s.rc.ch[4] = -1;
+    s.rc.ch[2] = -1;
+    s.run(0.5f);
+    settle();
+    CHECK(!drawn(), "the won't arm hint goes once that is over");
+
+    // on its back
+    float q[4] = {1, 0, 0, 0};  // half a turn about X
+    h.pos(0, 0.3f, 0, p);
+    fpv_drone_reset(s.drone, p, q);
+    s.run(5.0f);
+    CHECK(!drawn(), "on its back for 5 s: no hint yet");
+    s.run(7.0f);
+    CHECK(drawn(), "on its back for 12 s: the upside down hint");
+    h.pos(0, 0, 0, p);
+    fpv_drone_reset(s.drone, p, nullptr);
+    s.run(0.5f);
+    settle();
+    CHECK(!drawn(), "upright again: the hint goes");
+
+    // crashed
+    fpv_drone_damage_props(s.drone, -1, 1.0f);
+    s.run(0.5f);
+    CHECK(s.f.flags & FPV_DRONE_CRASHED, "all props broken: crashed");
+    s.run(5.0f);
+    CHECK(!drawn(), "crashed for 5 s: no hint yet");
+    s.run(6.0f);
+    CHECK(drawn(), "crashed for 11 s: the crash hint");
+    fpv_drone_repair(s.drone);
+    s.run(0.5f);
+    settle();
+    CHECK(!drawn(), "repaired: the hint goes");
+
+    // the goggles: a round of the camera views, back in FPV
+    fpv_set_view(FPV_VIEW_CHASE);
+    s.run(0.5f);
+    fpv_set_view(FPV_VIEW_FPV);
+    s.run(4.0f);
+    CHECK(!drawn(), "chase and back: no pilot view hint");
+    fpv_set_view(FPV_VIEW_CHASE);
+    s.run(0.5f);
+    fpv_set_view(FPV_VIEW_LOS);
+    s.run(0.5f);
+    fpv_set_view(FPV_VIEW_FPV);
+    s.run(2.0f);
+    CHECK(!drawn(), "2 s back in FPV after every view: no hint yet");
+    s.run(1.5f);
+    CHECK(drawn(), "3.5 s back in FPV after every view: the pilot view hint");
+    settle();
+    CHECK(!drawn(), "the pilot view hint goes by itself");
+    s.destroy();
+    fpv_set_view(FPV_VIEW_FPV);
+}
+
 // The RC link (D36): off by default; on, Betaflight's OSD shows ELRS's
 // link statistics, and out of range the packets stop: RXLOSS, failsafe.
 void testRcLink() {
@@ -4741,6 +4959,7 @@ int main(int argc, char **argv) {
     std::vector<Test> tests = {
         {"arm_disarm", testArmDisarm},
         {"turtle", testTurtle},
+        {"turtle_disarmed", testTurtleDisarmed},
         {"camera_clearance", testCameraClearance},
         {"eeprom_upgrade", testEepromUpgrade},
         {"default_diff", testDefaultDiff},
@@ -4789,10 +5008,12 @@ int main(int argc, char **argv) {
         {"pilot_config", testPilotConfig},
         {"video_host_raycast", testVideoHostRaycast},
         {"rc_link", testRcLink},
+        {"hints", testHints},
         {"replace_props", testReplaceProps},
         {"camera_fov", testCameraFov},
         {"chase_camera", testChaseCamera},
         {"overlay_embedded", testOverlayEmbedded},
+        {"overlay_layout", testOverlayLayout},
         {"raycast_ground_at_spawn", testRaycastGroundAtSpawn},
         {"raycast_ground_after_recreate", testRaycastGroundAfterRecreate},
         {"raycast_ground_held_by_reset", testRaycastGroundHeldByReset},
