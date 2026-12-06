@@ -6,6 +6,9 @@
 #   tools/bump-version.sh major    # 0.2.1 -> 1.0.0
 #   tools/bump-version.sh 1.2.3    # set it outright
 #   tools/bump-version.sh          # print the current version
+# With PATREON_TOKEN set (a Patreon creator's access token), it also
+# refreshes the list of Recognized Supporters in README.md and the overlay's
+# About tab (tools/patreon-supporters.py) before bumping.
 # Leaves the change in the working tree; nothing is committed. Pushing the
 # bump to main deploys the web build and tags the commit vX.Y.Z
 # (.github/workflows/web.yml).
@@ -36,6 +39,10 @@ case "${1:-}" in
 esac
 new="$major.$minor.$patch"
 [[ "$new" != "$old" ]] || { echo "already $old" >&2; exit 1; }
+
+if [[ -n "${PATREON_TOKEN:-}" ]]; then
+  python3 "$root/tools/patreon-supporters.py"
+fi
 
 perl -pi -e "
   s/^(#define LIBFPV_VERSION_MAJOR +)[0-9]+\$/\${1}$major/;

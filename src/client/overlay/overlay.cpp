@@ -18,6 +18,7 @@
 #include "lib.h"
 #include "osd/osd.h"
 #include "overlay/osd_element_names.h"
+#include "overlay/supporters.h"
 #include "overlay/widgets.h"
 #include "util/build_info.h"
 #include "util/fs.h"
@@ -2001,74 +2002,9 @@ void credit(const char *name, const char *license, const char *what) {
     ImGui::TextWrapped("%s (%s): %s", name, license, what);
 }
 
-}  // namespace
-
-void Overlay::tabAbout() {
-    Lib &L = lib();
-    const BuildInfo &b = buildInfo();
-    std::string copy;  // what "Copy build info" puts on the clipboard
-
-    sectionTitle("libfpv");
-    copy += "libfpv\n";
-    infoRow(copy, "Version", b.version);
-    infoRow(copy, "Commit", refText(b.libfpv));
-    infoRow(copy, "Commit date", b.libfpv.date);
-    infoRow(copy, "Build date", b.buildDate);
-    infoRow(copy, "Built for", buildFlavour());
-    linkRow(copy, "Project", "https://github.com/hammerill/libfpv");
-
-    if (!L.hostName.empty() || !L.hostBuild.empty() || !L.hostUrl.empty()) {
-        sectionTitle("Game integration");
-        copy += "\nGame integration\n";
-        infoRow(copy, "Name", L.hostName);
-        infoRow(copy, "Build", L.hostBuild);
-        linkRow(copy, "Project", L.hostUrl);
-    }
-
-    sectionTitle("Simulation core");
-    copy += "\nSimulation core\n";
-    infoRow(copy, "Betaflight", patchedRefText(b.betaflight, b.betaflightPatches));
-    infoRow(copy, "SimITL", patchedRefText(b.simitl, b.simitlPatches));
-    infoRow(copy, "Dear ImGui", IMGUI_VERSION);
-
-    ImGui::Spacing();
-    if (ImGui::Button("Copy build info")) ImGui::SetClipboardText(copy.c_str());
-    ImGui::SameLine();
-    ImGui::TextDisabled("(paste it into bug reports)");
-
-    sectionTitle("Credits and licenses");
-    ImGui::TextWrapped("libfpv is free software under GPL-3.0-or-later. It embeds Betaflight, so every game mod that "
-                       "includes it is distributed under GPL-3.0-compatible terms.");
-    ImGui::Spacing();
-    credit("Betaflight", "GPL-3.0", "the flight controller firmware flying the drone");
-    credit("SimITL by AJ92", "GPL-3.0", "runs Betaflight in the loop with the simulated quad");
-    credit("Dear ImGui", "MIT", "this overlay");
-#if defined(LIBFPV_WITH_SDL)
-    credit("SDL3", "zlib", "radios and gamepads");
-#endif
-#if !defined(__EMSCRIPTEN__) && !defined(__vita__)
-    credit("libwebsockets", "MIT", "the Betaflight Configurator connection");
-#endif
-    credit("{fmt}", "MIT", "text formatting");
-    credit("nlohmann/json", "MIT", "presets and settings");
-}
-
-#if defined(LIBFPV_KAMIKAZE_PROMOTE)
-// Builds without the kamikaze feature: the tab points to the Kamikaze version.
-void Overlay::tabKamikaze() {
+// The creator's Patreon: its link, a QR code of it and a button opening it.
+void patreonLink(float scale) {
     static const char *const kUrl = "https://patreon.com/Hammerill";
-    ImGui::TextWrapped("libfpv is a 100%% open source and free project.");
-    ImGui::Spacing();
-    ImGui::TextWrapped("To support the creator, you can download the Kamikaze version of this mod on their Patreon.");
-    ImGui::Spacing();
-    ImGui::TextWrapped("The Kamikaze build will include bomb switches & safety features, detonation on impact or a "
-                       "button, and different views of the explosion. Not designed for military use.");
-    ImGui::Spacing();
-    ImGui::TextWrapped("By the way, you can subscribe to the Patreon to have early access to future FPV drone mods "
-                       "for other games, and to be present in the priority queue of asking the next game to mod.");
-    ImGui::Spacing();
-    ImGui::TextWrapped("Your contribution will help libfpv thrive and be integrated into other video games.");
-    ImGui::Spacing();
     ImGui::TextLinkOpenURL(kUrl);
     ImGui::Spacing();
 
@@ -2107,7 +2043,7 @@ void Overlay::tabKamikaze() {
         "####### ####  #  #########   ",
     };
     const int n = (int)(sizeof kQr / sizeof kQr[0]), quiet = 4;
-    const float cell = std::max(1.0f, std::floor(4 * m_scale));
+    const float cell = std::max(1.0f, std::floor(4 * scale));
     const float side = (n + 2 * quiet) * cell;
     ImVec2 p = ImGui::GetCursorScreenPos();
     p.x = std::floor(p.x);
@@ -2127,6 +2063,86 @@ void Overlay::tabKamikaze() {
         if (!pio.Platform_OpenInShellFn || !pio.Platform_OpenInShellFn(ImGui::GetCurrentContext(), kUrl))
             FPV_LOGW("overlay: couldn't open %s", kUrl);
     }
+}
+
+}  // namespace
+
+void Overlay::tabAbout() {
+    Lib &L = lib();
+    const BuildInfo &b = buildInfo();
+    std::string copy;  // what "Copy build info" puts on the clipboard
+
+    sectionTitle("libfpv");
+    copy += "libfpv\n";
+    infoRow(copy, "Version", b.version);
+    infoRow(copy, "Commit", refText(b.libfpv));
+    infoRow(copy, "Commit date", b.libfpv.date);
+    infoRow(copy, "Build date", b.buildDate);
+    infoRow(copy, "Built for", buildFlavour());
+    linkRow(copy, "Project", "https://github.com/hammerill/libfpv");
+
+    if (!L.hostName.empty() || !L.hostBuild.empty() || !L.hostUrl.empty()) {
+        sectionTitle("Game integration");
+        copy += "\nGame integration\n";
+        infoRow(copy, "Name", L.hostName);
+        infoRow(copy, "Build", L.hostBuild);
+        linkRow(copy, "Project", L.hostUrl);
+    }
+
+    sectionTitle("Simulation core");
+    copy += "\nSimulation core\n";
+    infoRow(copy, "Betaflight", patchedRefText(b.betaflight, b.betaflightPatches));
+    infoRow(copy, "SimITL", patchedRefText(b.simitl, b.simitlPatches));
+    infoRow(copy, "Dear ImGui", IMGUI_VERSION);
+
+    ImGui::Spacing();
+    if (ImGui::Button("Copy build info")) ImGui::SetClipboardText(copy.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("(paste it into bug reports)");
+
+    sectionTitle("Supporters");
+    ImGui::TextWrapped("The supporters of libfpv's creator on Patreon:");
+    ImGui::Spacing();
+    if (kSupporters[0])
+        ImGui::TextWrapped("%s", kSupporters);
+    else
+        ImGui::TextDisabled("None for now. You can become the first one!");
+    ImGui::Spacing();
+    patreonLink(m_scale);
+
+    sectionTitle("Credits and licenses");
+    ImGui::TextWrapped("libfpv is free software under GPL-3.0-or-later. It embeds Betaflight, so every game mod that "
+                       "includes it is distributed under GPL-3.0-compatible terms.");
+    ImGui::Spacing();
+    credit("Betaflight", "GPL-3.0", "the flight controller firmware flying the drone");
+    credit("SimITL by AJ92", "GPL-3.0", "runs Betaflight in the loop with the simulated quad");
+    credit("Dear ImGui", "MIT", "this overlay");
+#if defined(LIBFPV_WITH_SDL)
+    credit("SDL3", "zlib", "radios and gamepads");
+#endif
+#if !defined(__EMSCRIPTEN__) && !defined(__vita__)
+    credit("libwebsockets", "MIT", "the Betaflight Configurator connection");
+#endif
+    credit("{fmt}", "MIT", "text formatting");
+    credit("nlohmann/json", "MIT", "presets and settings");
+}
+
+#if defined(LIBFPV_KAMIKAZE_PROMOTE)
+// Builds without the kamikaze feature: the tab points to the Kamikaze version.
+void Overlay::tabKamikaze() {
+    ImGui::TextWrapped("libfpv is a 100%% open source and free project.");
+    ImGui::Spacing();
+    ImGui::TextWrapped("To support the creator, you can download the Kamikaze version of this mod on their Patreon.");
+    ImGui::Spacing();
+    ImGui::TextWrapped("The Kamikaze build will include bomb switches & safety features, detonation on impact or a "
+                       "button, and different views of the explosion. Not designed for military use.");
+    ImGui::Spacing();
+    ImGui::TextWrapped("By the way, you can subscribe to the Patreon to have early access to future FPV drone mods "
+                       "for other games, and to be present in the priority queue of asking the next game to mod.");
+    ImGui::Spacing();
+    ImGui::TextWrapped("Your contribution will help libfpv thrive and be integrated into other video games.");
+    ImGui::Spacing();
+    patreonLink(m_scale);
 }
 #endif
 

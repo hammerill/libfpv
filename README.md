@@ -29,6 +29,14 @@ The game supplies collision geometry and draws the result. libfpv has no
 renderer of its own, and its API is plain C, so it can be loaded from any
 engine or mod loader.
 
+## Supporters
+
+Here goes the list of my supporters on [Patreon](https://patreon.com/Hammerill):
+
+<!-- supporters -->
+_None for now. You can become the first one!_
+<!-- /supporters -->
+
 ## Features
 
 - **Betaflight in the loop.** The firmware is real Betaflight 2025.12, so
