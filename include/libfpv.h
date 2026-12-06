@@ -58,7 +58,7 @@
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
 #define LIBFPV_VERSION_MINOR 5
-#define LIBFPV_VERSION_PATCH 1
+#define LIBFPV_VERSION_PATCH 2
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -1465,9 +1465,28 @@ FPV_API uint32_t fpv_overlay_poll_action(void);
 
 /* Builds the overlay for this frame. Returns NULL when there is nothing to
  * draw. Call it every frame, also while the overlay is closed: the
- * collision view (F8 > Camera & sound) draws with it closed. Valid until
- * the next call. */
+ * collision view (F8 > Camera & sound) and the one-time hints draw with it
+ * closed. Valid until the next call.
+ *
+ * Split builds: when fpv_global_init failed because the libfpv runtime has
+ * no libfpv-server for this version, the overlay still renders a dialog
+ * telling the player to install or update the runtime. Keep calling this,
+ * fpv_texture_get(FPV_TEXTURE_OVERLAY_FONT) and the input functions above
+ * to show it; fpv_overlay_wants_input() is non-zero while it is up. */
 FPV_API const fpv_draw_data *fpv_overlay_render(float frame_dt);
+
+/* The overlay's notices. */
+enum fpv_overlay_notice {
+    /* "Lost signal?": once, the first time the simulated RC link drops into
+     * failsafe or the analog picture turns to snow, until the player
+     * acknowledges it. */
+    FPV_OVERLAY_NOTICE_SIGNAL_LOST = 1,
+    /* Split builds: the libfpv runtime must be installed or updated. */
+    FPV_OVERLAY_NOTICE_RUNTIME_MISSING = 2
+};
+/* Shows a notice (fpv_overlay_notice) now, whether the player saw it
+ * before or not: for testing how the game draws it and passes it input. */
+FPV_API void fpv_overlay_preview_notice(int notice);
 
 /* ===========================================================================
  * OSD

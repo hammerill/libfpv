@@ -63,11 +63,14 @@ std::string serverPath() {
     return splitBuildPath(kServerFile, kRuntimeServerFile);
 }
 
+std::atomic<bool> g_runtimeMissing{false};
+
 // What to tell the player when libfpv-server isn't anywhere.
 std::string serverMissing(const std::string &path) {
     std::string runtime = runtimeDirectory();
     if (runtime.empty())
         return path + " not found (split builds ship libfpv-server next to libfpv; LIBFPV_SERVER overrides)";
+    g_runtimeMissing = true;  // the overlay tells the player (Overlay::runtimeNotice)
     return std::string("this mod needs the libfpv runtime " LIBFPV_VERSION_STRING
                        ": install it from https://github.com/hammerill/libfpv/releases (libfpv-server is "
                        "neither next to libfpv nor in ") +
@@ -601,5 +604,7 @@ private:
 }  // namespace
 
 std::unique_ptr<Server> createRemoteServer(ChannelSource &input) { return std::make_unique<RemoteServer>(input); }
+
+bool remoteServerRuntimeMissing() { return g_runtimeMissing; }
 
 }  // namespace fpv

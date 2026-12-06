@@ -3440,6 +3440,23 @@ void testOsdAudioOverlay() {
     fpv_input_key(FPV_KEY_ESCAPE, 1);
     fpv_input_key(FPV_KEY_ESCAPE, 0);
     CHECK(!fpv_overlay_is_open(), "Esc closes the overlay");
+    // notices: the lost signal hint draws with the overlay closed and takes
+    // no input; the runtime's dialog takes it, and Esc closes it
+    fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_SIGNAL_LOST);
+    CHECK(fpv_overlay_render(0.016f) != nullptr, "the lost signal hint draws with the overlay closed");
+    CHECK(!fpv_overlay_wants_input(), "the lost signal hint takes no input");
+    for (int i = 0; i < 50; i++) fpv_overlay_render(0.25f);
+    CHECK(fpv_overlay_render(0.016f) == nullptr, "the lost signal hint goes after a while");
+    fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_RUNTIME_MISSING);
+    CHECK(fpv_overlay_wants_input(), "the runtime's dialog takes input");
+    for (int i = 0; i < 2; i++) od = fpv_overlay_render(0.016f);
+    CHECK(od && od->total_vertex_count > 100, "the runtime's dialog draws");
+    fpv_input_key(FPV_KEY_ESCAPE, 1);
+    fpv_overlay_render(0.016f);
+    fpv_input_key(FPV_KEY_ESCAPE, 0);
+    fpv_overlay_render(0.016f);
+    CHECK(!fpv_overlay_wants_input() && !fpv_overlay_is_open(), "Esc closes the runtime's dialog, not the overlay");
+    CHECK(fpv_overlay_render(0.016f) == nullptr, "nothing left to draw");
     s.destroy();
 }
 
@@ -4361,6 +4378,8 @@ void testRcLink() {
     s.run(3.0f, [&](float) { failsafe |= (s.f.flags & FPV_DRONE_FAILSAFE) != 0; });
     fpv_rc_link_get_state(&st);
     CHECK(failsafe, "out of range: failsafe");
+    CHECK(!fpv_overlay_is_open() && fpv_overlay_render(0.016f) != nullptr,
+          "failsafe from the link shows the lost signal hint, the overlay closed");
     CHECK(!st.connected && st.link_quality == 0, "out of range: no link, LQ %.0f", st.link_quality);
 
     // the link off again: every packet arrives

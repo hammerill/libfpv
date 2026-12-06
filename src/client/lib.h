@@ -72,6 +72,9 @@ struct Settings {
     float standInDistance = -1, standInReturnDistance = -1;
     // the player's keys for game controls (fpv_controls_set), by name; 0 = no key
     std::map<std::string, int> controlKeys;
+    // the overlay's one-time hints the player acknowledged (overlay.cpp,
+    // kHint*); "Reset everything" brings them back
+    std::vector<std::string> hintsSeen;
 #if defined(LIBFPV_KAMIKAZE)
     // fpv_kamikaze_config, internal units (seconds, m/s, kg, metres)
     float kamikazeArmingDelay = 0.0f, kamikazeMinImpactSpeed = 0.25f;
@@ -253,6 +256,14 @@ struct Lib {
     // last frame for the overlay/audio (host thread)
     fpv_frame lastFrame{};
     bool lastFrameValid = false;
+    // How long the flying drone has been out of reach, s (fpv_drone_tick):
+    // failsafe from the simulated RC link, or its analog picture all static.
+    // The overlay's lost signal hint.
+    float signalLostFor = 0;
+    // Split builds: fpv_global_init found no libfpv-server for this version,
+    // neither next to the library nor in the libfpv runtime. The overlay
+    // still renders, to tell the player to install or update the runtime.
+    bool runtimeMissing = false;
 };
 
 Lib &lib();

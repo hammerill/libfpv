@@ -698,6 +698,13 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         vin.throttle = throttle;
         for (const ImpactEvent &e : L.impactScratch) vin.impact = std::max(vin.impact, std::clamp((e.speed - 2.0f) / 8.0f, 0.0f, 1.0f));
         L.videoFeed.update(frameDt, videoSpec(p), vin, f.video_feed);
+
+        // The overlay's lost signal hint: Betaflight in failsafe because the
+        // simulated RC link dropped, or an analog picture gone to snow (sync
+        // lost, no colour: signal_strength 0). Not a destroyed transmitter.
+        bool rcLost = cur.failsafe && L.settings.rcLink;
+        bool snow = vin.noise && !p.vtx.digital && !vin.lost && cur.videoSignal <= 0.0f;
+        L.signalLostFor = cur.active && (rcLost || snow) ? L.signalLostFor + std::max(frameDt, 0.0f) : 0.0f;
     }
 
     memcpy(f.osd, cur.osd.data(), sizeof(f.osd));

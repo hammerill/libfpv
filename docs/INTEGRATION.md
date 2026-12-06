@@ -1370,6 +1370,18 @@ What changes for the game:
   (...)", meant for the player as it is. A missing `libfpv-fonts/`
   leaves the OSD blank, and a missing `libfpv-presets/` leaves only the
   built-in 5" quad. Both are logged as errors.
+- **libfpv shows the runtime dialog itself, if you let it.** When
+  `fpv_global_init` failed because the runtime has no server for this
+  version, `fpv_overlay_render` keeps working: it draws a dialog telling
+  the player to install the runtime, or to update it when an older one is
+  there, with a button that opens the latest release. So after that
+  failure keep doing what you do every frame for the overlay: upload
+  `fpv_texture_get(FPV_TEXTURE_OVERLAY_FONT)`, draw `fpv_overlay_render`,
+  and pass keys and the mouse while `fpv_overlay_wants_input()` (non-zero
+  until the player closes the dialog). Nothing else of libfpv works then.
+  To see the dialog without uninstalling anything, call
+  `fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_RUNTIME_MISSING)` (the
+  standalone example does with `--notice-keys` and F7).
 - **One more process.** `libfpv-server` runs as long as the game does, and
   keeps Betaflight booted across `fpv_global_terminate` and
   `fpv_global_init` as the in-process build does. It ends with the game,
@@ -1399,7 +1411,11 @@ the game's walls and move with its platforms.
 
 - libfpv draws it through `fpv_overlay_render`, **also while the overlay
   is closed**. Call it and draw what it returns every frame, not only while
-  `fpv_overlay_is_open()`.
+  `fpv_overlay_is_open()`. The one-time hints draw that way too: the first
+  time the simulated RC link drops into failsafe or the analog picture
+  turns to snow, a box at the top of the screen tells the player where to
+  turn those off (`fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_SIGNAL_LOST)`
+  shows it). It takes no input; the player acknowledges it in the overlay.
 - It uses the camera of the view set with `fpv_set_view`. In
   `FPV_VIEW_PILOT` that is the camera you pass to `fpv_audio_set_listener`
   (the pilot's head without one). If your camera uses an FOV of its own,

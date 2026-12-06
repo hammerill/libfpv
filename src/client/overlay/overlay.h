@@ -49,6 +49,11 @@ public:
     // Opens the radio wizard automatically for a newly seen unmapped radio.
     void notifyUnmappedRadio(const std::string &guid);
 
+    // Shows one of the notices now (FPV_OVERLAY_NOTICE_*), seen before or not.
+    void previewNotice(int notice);
+    // Open, or a notice that takes the mouse and keys (the runtime's) is up.
+    bool wantsInput() const { return m_open || runtimeNoticeUp(); }
+
 private:
     void ensureContext();
     void rebuildFonts();
@@ -75,6 +80,13 @@ private:
     void tabKamikaze();
 #endif
     void wizardUi(const std::vector<RawDevice> &devs);
+    // the lost signal hint: once, until the player acknowledges it
+    void updateSignalHint(float dt);
+    void signalHintToast();     // closed: a box at the top, no input
+    void signalHintSection();   // open: at the top of the window, with its buttons
+    // split builds: no libfpv-server for this version in the runtime
+    bool runtimeNoticeUp() const;
+    void runtimeNotice();
     void channelBars(const float *ch);
     const fpv_draw_data *convert();
 
@@ -122,6 +134,11 @@ private:
     void startControlSetup(const RawDevice &dev, const std::vector<ControlDesc> &controls);
     bool m_ctrl = false;
     std::string m_status;
+
+    bool m_signalHint = false;       // the signal was lost, the hint not yet acknowledged
+    float m_signalHintToast = 0;     // s the box stays up with the overlay closed
+    bool m_runtimePreview = false;   // fpv_overlay_preview_notice
+    bool m_runtimeNoticeClosed = false;
 };
 
 Overlay &overlay();

@@ -187,5 +187,9 @@ std::unique_ptr<Server> createLocalServer(ChannelSource &input, CollisionWorld *
 // The server of split builds: starts libfpv-server and carries every call
 // to it; the simulation asks `input` for each step's channels through it.
 std::unique_ptr<Server> createRemoteServer(ChannelSource &input);
+// After a remote server's start failed: libfpv-server is neither next to
+// the library nor in the libfpv runtime's folder for this version (only
+// where a runtime exists, on Windows).
+bool remoteServerRuntimeMissing();
 
 }  // namespace fpv

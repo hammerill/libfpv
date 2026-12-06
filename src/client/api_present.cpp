@@ -313,6 +313,10 @@ FPV_API void fpv_audio_set_listener(const float position[3], const float rotatio
 FPV_API void fpv_input_key(int key, int down) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
+    if (!L.initialized && L.runtimeMissing) {  // only the runtime's dialog is up
+        if (overlay().wantsInput()) overlay().key(key, down != 0);
+        return;
+    }
     if (overlay().capturingKey()) {
         overlay().key(key, down != 0);
         return;
@@ -321,7 +325,7 @@ FPV_API void fpv_input_key(int key, int down) {
         overlay().toggle();
         return;
     }
-    if (overlay().isOpen()) {
+    if (overlay().wantsInput()) {
         overlay().key(key, down != 0);
         L.input.key(key, false);  // no flying while typing
         return;
@@ -339,7 +343,7 @@ FPV_API int fpv_overlay_is_open(void) {
 }
 FPV_API int fpv_overlay_wants_input(void) {
     std::lock_guard<std::recursive_mutex> lock(lib().mutex);
-    return overlay().isOpen() ? 1 : 0;
+    return overlay().wantsInput() ? 1 : 0;
 }
 FPV_API int fpv_overlay_wants_text(void) {
     std::lock_guard<std::recursive_mutex> lock(lib().mutex);
@@ -403,9 +407,13 @@ FPV_API uint32_t fpv_overlay_poll_action(void) {
 FPV_API const fpv_draw_data *fpv_overlay_render(float dt) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
-    if (!L.initialized) return nullptr;
-    L.server->pump();  // browsers: the radio wizard reads live sticks with no drone
+    if (!L.initialized && !L.runtimeMissing) return nullptr;
+    if (L.initialized) L.server->pump();  // browsers: the radio wizard reads live sticks with no drone
     return overlay().render(dt);
+}
+FPV_API void fpv_overlay_preview_notice(int notice) {
+    std::lock_guard<std::recursive_mutex> lock(lib().mutex);
+    overlay().previewNotice(notice);
 }
 
 }  // extern "C"

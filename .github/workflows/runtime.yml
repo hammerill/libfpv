@@ -439,6 +439,10 @@ jobs:
           - \`libfpv-$VERSION-source.tar.gz\`: the source, with Betaflight's and SimITL's.
 
           [Code signing policy](https://github.com/hammerill/libfpv/blob/main/docs/CODE_SIGNING.md)
+
+          | Install |
+          | --- |
+          | [libfpv-runtime-$VERSION-setup.exe](https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/libfpv-runtime-$VERSION-setup.exe) |
           EOF
           # until SignPath signs the installer, warn about SmartScreen and
           # antivirus false positives

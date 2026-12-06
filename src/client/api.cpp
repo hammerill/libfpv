@@ -108,6 +108,11 @@ void loadSettings() {
         if (keys != j.end() && keys->is_object())
             for (auto it = keys->begin(); it != keys->end(); ++it)
                 if (it.value().is_number_integer()) s.controlKeys[it.key()] = it.value().get<int>();
+        s.hintsSeen.clear();
+        auto hints = j.find("hintsSeen");
+        if (hints != j.end() && hints->is_array())
+            for (const auto &h : *hints)
+                if (h.is_string()) s.hintsSeen.push_back(h.get<std::string>());
 #if defined(LIBFPV_KAMIKAZE)
         s.kamikazeArmingDelay = std::clamp(j.value("kamikazeArmingDelay", s.kamikazeArmingDelay), 0.0f, 600.0f);
         s.kamikazeMinImpactSpeed = std::clamp(j.value("kamikazeMinImpactSpeed", s.kamikazeMinImpactSpeed), 0.1f, 30.0f);
@@ -178,6 +183,7 @@ void saveSettings() {
               {"standInDistance", s.standInDistance},
               {"standInReturnDistance", s.standInReturnDistance}};
     if (!s.controlKeys.empty()) j["controlKeys"] = s.controlKeys;
+    if (!s.hintsSeen.empty()) j["hintsSeen"] = s.hintsSeen;
 #if defined(LIBFPV_KAMIKAZE)
     j["kamikazeArmingDelay"] = s.kamikazeArmingDelay;
     j["kamikazeMinImpactSpeed"] = s.kamikazeMinImpactSpeed;
@@ -681,8 +687,14 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     sc.autoPauseSeconds = (cfg.flags & FPV_INIT_NO_AUTO_PAUSE) ? 0.0f : cfg.auto_pause_seconds;
     L.input.setDataDir(L.dataDir);
     std::string serverError;
-    if (!L.server->start(sc, serverError))
+    if (!L.server->start(sc, serverError)) {
+#if defined(LIBFPV_SPLIT_PROCESS)
+        // the overlay keeps rendering, to tell the player (Overlay::runtimeNotice)
+        L.runtimeMissing = remoteServerRuntimeMissing();
+#endif
         return setError(FPV_ERROR_IO, "the simulation server did not start: %s", serverError.c_str());
+    }
+    L.runtimeMissing = false;
     L.armingFlagNames = L.server->armingDisableFlagNames();
     syncBetaflightCameraAngle();  // settings.json may have changed since the EEPROM was saved
 

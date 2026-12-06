@@ -27,6 +27,8 @@
 // Verification flags: --autopilot (scripted flight), --screenshot out.ppm
 // --frames N (save the N-th frame and exit), --overlay (open it), --camera,
 // --pilot X,Z (the pilot stands X, Z metres from the spawn: the video range).
+// --notice-keys: F7 shows the dialog a split build shows when the libfpv
+// runtime is missing, F6 the lost signal hint (fpv_overlay_preview_notice).
 //
 // Web builds (Emscripten) run the same game in a browser page: WebGL 2,
 // the page's audio, the browser's Gamepad API for radios (docs/WEB.md).
@@ -636,7 +638,7 @@ int main(int argc, char **argv) {
     std::string dataDir = fpv_shared_data_dir(shared, sizeof shared) == FPV_OK ? shared : "data", screenshot;
 #endif
     int frames = 0, width = 1280, height = 720, camMode = 0;
-    bool autopilot = false, openOverlay = false;
+    bool autopilot = false, openOverlay = false, noticeKeys = false;
     bool pilotSet = false;
     float pilotX = 0, pilotZ = 0;
 #if defined(LIBFPV_KAMIKAZE)
@@ -653,6 +655,7 @@ int main(int argc, char **argv) {
         else if (a == "--frames") frames = std::atoi(nextArg().c_str());
         else if (a == "--autopilot") autopilot = true;
         else if (a == "--overlay") openOverlay = true;
+        else if (a == "--notice-keys") noticeKeys = true;
         else if (a == "--pilot") pilotSet = std::sscanf(nextArg().c_str(), "%f,%f", &pilotX, &pilotZ) == 2;
         else if (a == "--width") width = std::atoi(nextArg().c_str());
         else if (a == "--height") height = std::atoi(nextArg().c_str());
@@ -894,6 +897,11 @@ int main(int argc, char **argv) {
                         SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
                     break;
                 }
+                if (noticeKeys && down && !e.key.repeat && (e.key.key == SDLK_F7 || e.key.key == SDLK_F6)) {
+                    fpv_overlay_preview_notice(e.key.key == SDLK_F7 ? FPV_OVERLAY_NOTICE_RUNTIME_MISSING
+                                                                    : FPV_OVERLAY_NOTICE_SIGNAL_LOST);
+                    break;
+                }
                 if (k != FPV_KEY_NONE && !e.key.repeat) fpv_input_key(k, down);
                 if (down && !fpv_overlay_wants_input()) {  // the game's own keys
 #if !defined(__EMSCRIPTEN__)
@@ -935,7 +943,7 @@ int main(int argc, char **argv) {
         last = now;
         if (!screenshot.empty()) dt = 1.0f / 60.0f;
         time += dt;
-        bool showCursor = fpv_overlay_is_open() || time - lastMouse < kCursorHideS;
+        bool showCursor = fpv_overlay_wants_input() || time - lastMouse < kCursorHideS;
         if (showCursor != SDL_CursorVisible()) showCursor ? SDL_ShowCursor() : SDL_HideCursor();
 
         if (autopilot) {

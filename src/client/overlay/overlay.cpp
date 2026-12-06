@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
 
 #include "imgui.h"
 #if defined(__vita__)
@@ -16,7 +18,9 @@
 #include "osd/osd.h"
 #include "overlay/osd_element_names.h"
 #include "util/build_info.h"
+#include "util/fs.h"
 #include "util/log.h"
+#include "util/platform.h"
 #include "web/web.h"
 
 #if defined(__EMSCRIPTEN__)
@@ -2017,6 +2021,129 @@ void Overlay::tabKamikaze() {
 }
 #endif
 
+// --- hints and notices -----------------------------------------------------------
+
+// Settings::hintsSeen names
+static const char *const kHintSignalLost = "signal_lost";
+// the lost signal hint: out of reach this long first, s, and up this long
+// after the signal is back (the overlay closed)
+constexpr float kSignalHintAfter = 1.0f;
+constexpr float kSignalHintLinger = 10.0f;
+static const char *const kRuntimeUrl = "https://github.com/hammerill/libfpv/releases/latest";
+
+static bool hintSeen(const char *name) {
+    const std::vector<std::string> &v = lib().settings.hintsSeen;
+    return std::find(v.begin(), v.end(), name) != v.end();
+}
+
+static void openUrl(const char *url) {
+    ImGuiPlatformIO &pio = ImGui::GetPlatformIO();
+    if (!pio.Platform_OpenInShellFn || !pio.Platform_OpenInShellFn(ImGui::GetCurrentContext(), url))
+        FPV_LOGW("overlay: couldn't open %s", url);
+}
+
+void Overlay::previewNotice(int notice) {
+    if (notice == FPV_OVERLAY_NOTICE_SIGNAL_LOST) {
+        m_signalHint = true;
+        m_signalHintToast = kSignalHintLinger;
+    } else if (notice == FPV_OVERLAY_NOTICE_RUNTIME_MISSING) {
+        m_runtimePreview = true;
+    }
+}
+
+void Overlay::updateSignalHint(float dt) {
+    Lib &L = lib();
+    bool lost = L.initialized && L.droneExists && L.signalLostFor > kSignalHintAfter;
+    if (lost && !hintSeen(kHintSignalLost)) m_signalHint = true;
+    if (lost && m_signalHint) m_signalHintToast = kSignalHintLinger;
+    else m_signalHintToast = std::max(m_signalHintToast - dt, 0.0f);
+}
+
+static void signalHintText(int toggleKey) {
+    const char *key = keyName(toggleKey);
+    ImGui::TextWrapped("Lost signal? Go to %s > Drone to disable RC link and to %s > Camera & sound to disable "
+                       "\"Analog video noise\" to fly further.",
+                       key, key);
+}
+
+void Overlay::signalHintToast() {
+    Lib &L = lib();
+    float w = std::min(m_w - 20, 560 * m_scale);
+    ImGui::SetNextWindowPos(ImVec2(m_w * 0.5f, 10 * m_scale), ImGuiCond_Always, ImVec2(0.5f, 0));
+    ImGui::SetNextWindowSize(ImVec2(w, 0));
+    ImGui::SetNextWindowBgAlpha(0.85f);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_AlwaysAutoResize;
+    if (ImGui::Begin("##signal hint", nullptr, flags)) {
+        signalHintText(L.settings.overlayToggleKey);
+        ImGui::TextDisabled("Open %s and press \"Got it\" to stop this hint.", keyName(L.settings.overlayToggleKey));
+    }
+    ImGui::End();
+}
+
+void Overlay::signalHintSection() {
+    Lib &L = lib();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.8f, 0.3f, 1));
+    signalHintText(L.settings.overlayToggleKey);
+    ImGui::PopStyleColor();
+    if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Camera & sound")) m_requestTab = &Overlay::tabCamera;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Got it")) {
+        m_signalHint = false;
+        m_signalHintToast = 0;
+        if (!hintSeen(kHintSignalLost)) {
+            L.settings.hintsSeen.push_back(kHintSignalLost);
+            saveSettings();
+        }
+    }
+    ImGui::Separator();
+}
+
+bool Overlay::runtimeNoticeUp() const {
+    return m_runtimePreview || (lib().runtimeMissing && !lib().initialized && !m_runtimeNoticeClosed);
+}
+
+void Overlay::runtimeNotice() {
+    const char *const title = "libfpv runtime needed";
+    if (!runtimeNoticeUp()) return;
+    // The runtime holds a folder per libfpv version: one there without this
+    // version's is older than the mod.
+    std::string dir = runtimeDirectory();
+    std::error_code ec;
+    bool installed = dir.empty() || std::filesystem::is_directory(pathFromUtf8(dir).parent_path(), ec);
+    if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
+    ImGui::SetNextWindowPos(ImVec2(m_w * 0.5f, m_h * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(m_w - 20, 600 * m_scale), 0));
+    bool close = false;
+    if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+        if (installed)
+            ImGui::TextWrapped("This mod needs libfpv " LIBFPV_VERSION_STRING ", and the libfpv runtime on this "
+                               "computer is older: update it to fly.");
+        else
+            ImGui::TextWrapped("This mod needs the libfpv runtime (libfpv " LIBFPV_VERSION_STRING "), and it isn't "
+                               "installed on this computer: install it to fly.");
+        ImGui::Spacing();
+        ImGui::TextWrapped("Download libfpv-runtime-<version>-setup.exe from libfpv's latest release, run it, then "
+                           "restart the game. The newest runtime holds every libfpv version, so other mods keep "
+                           "working.");
+        ImGui::Spacing();
+        ImGui::TextLinkOpenURL(kRuntimeUrl);
+        ImGui::Spacing();
+        if (ImGui::Button("Download the runtime")) openUrl(kRuntimeUrl);
+        ImGui::SameLine();
+        if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) close = true;
+        if (close) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (close) {
+        m_runtimePreview = false;
+        m_runtimeNoticeClosed = true;
+    }
+}
+
 // --- frame -------------------------------------------------------------------------
 
 void Overlay::buildUi() {
@@ -2041,6 +2168,7 @@ void Overlay::buildUi() {
         ImGui::SetNextWindowSize(size, cond);
     }
     if (ImGui::Begin("libfpv - FPV drone", m_embedded ? nullptr : &open, flags)) {
+        if (m_signalHint) signalHintSection();
         if (ImGui::BeginTabBar("tabs")) {
             struct Tab {
                 const char *name;
@@ -2161,28 +2289,40 @@ void Overlay::touchScroll() {
 const fpv_draw_data *Overlay::render(float dt) {
     Lib &L = lib();
     // a newly connected, unmapped radio opens the setup wizard once
-    InputStatus st = L.input.status();
-    if (st.needsSetup) {
-        for (auto &d : L.input.devicesSnapshot()) {
-            DeviceMapping m;
-            if (d.looksLikeRadio && !L.input.getMapping(d.guid, m)) notifyUnmappedRadio(d.guid);
+    if (L.initialized) {
+        InputStatus st = L.input.status();
+        if (st.needsSetup) {
+            for (auto &d : L.input.devicesSnapshot()) {
+                DeviceMapping m;
+                if (d.looksLikeRadio && !L.input.getMapping(d.guid, m)) notifyUnmappedRadio(d.guid);
+            }
         }
     }
-    // the collision view is drawn with the overlay closed too
-    if (!m_open && !m_collision.on()) return nullptr;
+    float step = (dt > 0 && std::isfinite(dt)) ? std::min(dt, 0.25f) : 1.0f / 60.0f;
+    updateSignalHint(step);
+    // Without libfpv running (split builds missing their runtime) only the
+    // runtime's dialog. The collision view and the hints draw with the
+    // overlay closed too.
+    bool ui = m_open && L.initialized;
+    bool toast = !ui && m_signalHint && m_signalHintToast > 0 && L.initialized;
+    bool notice = runtimeNoticeUp();
+    bool collision = m_collision.on() && L.initialized;
+    if (!ui && !toast && !notice && !collision) return nullptr;
     WITH_CTX;
     ImGuiIO &io = ImGui::GetIO();
-    io.MouseDrawCursor = m_open;  // games usually hide the OS cursor
+    io.MouseDrawCursor = ui || notice;  // games usually hide the OS cursor
     io.DisplaySize = ImVec2(m_w, m_h);
-    io.DeltaTime = (dt > 0 && std::isfinite(dt)) ? std::min(dt, 0.25f) : 1.0f / 60.0f;
+    io.DeltaTime = step;
     ImGui::GetStyle().FontScaleMain = m_scale;
     m_time += io.DeltaTime;
     ImGui::NewFrame();
 #if defined(__vita__)
-    if (m_open) touchScroll();
+    if (ui) touchScroll();
 #endif
-    if (m_collision.on()) m_collision.draw(ImGui::GetBackgroundDrawList(), m_w, m_h, m_time);
-    if (m_open) buildUi();
+    if (collision) m_collision.draw(ImGui::GetBackgroundDrawList(), m_w, m_h, m_time);
+    if (ui) buildUi();
+    if (toast) signalHintToast();
+    runtimeNotice();
     ImGui::Render();
     const fpv_draw_data *out = convert();
     END_CTX;
