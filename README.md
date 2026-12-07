@@ -280,7 +280,8 @@ to game and survive reinstalling a game:
 |---|---|
 | Windows | `%APPDATA%\libfpv` |
 | macOS | `~/Library/Application Support/libfpv` |
-| Linux and others | `$XDG_CONFIG_HOME/libfpv` (default `~/.config/libfpv`) |
+| Linux | `$XDG_CONFIG_HOME/libfpv` (default `~/.config/libfpv`) |
+| PS Vita | `ux0:data/libfpv` |
 
 Set the `LIBFPV_DATA_DIR` environment variable to use another folder.
 Delete the folder to start over with default settings. Web builds keep it in
