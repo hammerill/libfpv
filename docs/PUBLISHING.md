@@ -307,17 +307,14 @@ requirements, new builds), so there is still one set of instructions to
 maintain. Use the same names and wording on every repository, so libfpv
 mods read as one family.
 
-**Title.** `FPV drone with real Betaflight in <game> - libfpv` (lowercase
-`drone`), with the game's short name: the abbreviation players use for it
-(`FPV drone with real Betaflight in RDR2 - libfpv`, `FPV drone with real
-Betaflight in GTA V - libfpv`), or the full name when the game has no
+**Title.** `FPV Drone in <game> - libfpv`, with the game's short name:
+the abbreviation players use for it (`FPV Drone in RDR2 - libfpv`,
+`FPV Drone in GTA V - libfpv`), or the full name when the game has no
 common one. Leave out ` - libfpv` only when the user asks for it, for
-example when the game is new and this is its first FPV mod: `FPV drone
-with real Betaflight in GTA 6`. Where the name can only have letters,
-digits and underscores (Thunderstore), use
-`FPV_drone_with_real_Betaflight_in_<game>_libfpv`
-(`FPV_drone_with_real_Betaflight_in_RDR2_libfpv`); the site shows the
-underscores as spaces. Inside
+example when the game is new and this is its first FPV mod: `FPV Drone in
+GTA 6`. Where the name can only have letters, digits and underscores
+(Thunderstore), use `FPV_Drone_in_<game>_libfpv` (`FPV_Drone_in_RDR2_libfpv`);
+the site shows the underscores as spaces. Inside
 the game the mod is still `libfpv` (INTEGRATION.md, "Label the mod
 `libfpv` inside the game") and F8 > About still says `libfpv for <game>`.
 
