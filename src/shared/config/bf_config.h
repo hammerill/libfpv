@@ -65,6 +65,20 @@ struct DiffImport {
 DiffImport buildDiffImport(const std::string &diffText, bool ntsc = false);
 std::string formatImportReport(const DiffImport &imp, const std::string &cliOutput);
 
+// A quad's configuration as text, for a build whose EEPROMs it cannot read
+// (the Vita's lay the parameter groups out differently, docs/VITA.md): a
+// `diff all` with a first line naming the EEPROM layout of the build that
+// wrote it, "desktop" or "vita".
+std::string libfpvDiffHeader(const char *layout);
+// The layout named by such a header, or "" for any other text (a real
+// quad's `diff all`).
+std::string libfpvDiffLayout(const std::string &text);
+// The script that gives the active EEPROM the configuration of a diff
+// libfpv wrote: Betaflight's defaults, then every line as it is (none is
+// hardware: it is the same simulated board), unlike buildDiffImport. Ends
+// without a save.
+std::string buildLibfpvDiffRestore(const std::string &text);
+
 // Names of Betaflight modes by box id (as used by the `aux` command).
 const char *betaflightModeName(int boxId);
 

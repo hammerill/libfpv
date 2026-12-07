@@ -194,6 +194,34 @@ CliFilterResult filterCliCommands(const std::string &commands, bool ntsc) {
     return r;
 }
 
+namespace {
+const char kLibfpvDiffPrefix[] = "# libfpv quad configuration, EEPROM layout: ";
+}  // namespace
+
+std::string libfpvDiffHeader(const char *layout) { return std::string(kLibfpvDiffPrefix) + layout + "\n"; }
+
+std::string libfpvDiffLayout(const std::string &text) {
+    if (!startsWith(text, kLibfpvDiffPrefix)) return "";
+    size_t end = text.find_first_of("\r\n");
+    return trim(text.substr(sizeof(kLibfpvDiffPrefix) - 1, end == std::string::npos ? end : end - (sizeof(kLibfpvDiffPrefix) - 1)));
+}
+
+std::string buildLibfpvDiffRestore(const std::string &text) {
+    std::ostringstream out;
+    out << "defaults nosave\n";
+    for (const std::string &raw : splitLines(text)) {
+        std::string line = trim(raw);
+        if (line.empty() || line[0] == '#') continue;
+        std::string cmd = lower(splitWords(line)[0]);
+        // the CLI session's own commands; the caller saves
+        if (cmd == "batch" || cmd == "save" || cmd == "exit" || cmd == "defaults" || cmd == "diff" ||
+            cmd == "dump")
+            continue;
+        out << line << "\n";
+    }
+    return out.str();
+}
+
 const char *betaflightModeName(int boxId) {
     static const std::map<int, const char *> names = {
         {0, "ARM"},          {1, "ANGLE"},       {2, "HORIZON"},     {3, "ALTHOLD"},     {4, "ANTI GRAVITY"},

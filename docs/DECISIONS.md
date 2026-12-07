@@ -2233,6 +2233,41 @@ when it is created, and `fpv_tests` creates it in an earlier test.
 
 ## Platforms
 
+### Adding a platform: the player's data folder
+
+Players move their libfpv folder between machines by copying it (VITA.md,
+"Moving a configuration between a desktop and the Vita"). A new platform
+has to keep that working:
+
+1. **Find out whether its EEPROM layout is a desktop's.** Betaflight
+   writes its parameter groups as they lie in memory, so the compiler's
+   enum size, alignment and padding are in the file (the Vita's one-byte
+   enums: D44). Two fresh EEPROMs alike say little, since defaults can
+   differ (Windows builds' serial ports default to baud 0, Linux's to
+   115200). The test: configure a quad on a desktop away from the
+   defaults (modes on several AUX channels, rates, OSD elements), copy its
+   `<quad>.eeprom` to the new platform under that platform's own EEPROM
+   name, load it there and compare its `diff all` with the desktop's.
+   Identical: the same layout. Checked so far: Linux x86_64, Windows
+   x86_64 and Windows i686 share one ("desktop"; fresh Win32 and Win64
+   EEPROMs are byte-identical, Linux's differ only in those serial
+   defaults). macOS (x86_64 and arm64) is assumed to share it, not checked.
+   The Vita does not.
+2. **Another layout gets its own names, all of them:** the EEPROM file name
+   in `SimServer::eepromPathFor` (as `<quad>.vita.eeprom`), the layout's
+   name in `kEepromLayout`, which marks its texts, and its file names in
+   `ownEepromName` and `diffPathFor`. A shared EEPROM name would let one
+   side load the other's file and fly it with its modes scrambled, with no
+   arming flag saying so.
+3. **Keep the texts on (`kExportDiffs`)** unless the platform's storage
+   never leaves it (a browser). Measure what `diff all` and the start-up
+   pass cost there if its CPU is tight.
+4. **Say where the data folder is** in the platform's doc, and that it
+   copies to and from a desktop.
+5. **Try a copy both ways:** a desktop's folder onto the platform, and the
+   platform's folder onto a desktop that never ran libfpv. Each quad must
+   fly with the configuration of the side the folder came from.
+
 ### D19. Windows: MinGW-w64 cross build, fully static runtimes
 
 `cmake/toolchains/mingw-w64-x86_64.cmake` uses the `-posix` GCC
@@ -2420,8 +2455,30 @@ path as the web (`LIBFPV_STATIC_BUILD`), with these differences:
   Betaflight with `-fno-short-enums` would not do, since the enums are
   shared with SimITL's C++ and with libstdc++ and newlib, built with short
   enums. So Vita EEPROMs are named `<quad>.vita.eeprom`, and a desktop
-  setup comes over as text: `eeprom/<quad>.diff.txt`, imported when the
-  quad's EEPROM is made (docs/VITA.md).
+  setup comes over as text: `eeprom/<quad>.diff.txt`.
+* **The data folder copies as it is,** both ways. Each build writes each
+  quad's `diff all` next to its EEPROM, under a first line naming its
+  layout ("desktop" or "vita"), whenever the quad is left and, at start,
+  for every EEPROM newer than its text (one read per such quad, then the
+  active one again and a reboot). Only on leaving and at start:
+  Betaflight also saves from the Configurator, the OSD menu and stick
+  commands, which libfpv does not see, and a check after each would cost
+  a file stat on the simulation thread. `diff all` of a quad takes 0.03 ms
+  on a desktop; not measured on the Vita yet. A build imports a quad's
+  text when another layout (or no build: a real quad's) wrote it and its
+  hash differs from the last import's, or when its own layout wrote it
+  and the EEPROM was just made (a folder copied without its EEPROMs). The
+  player's later edits stay until the text changes. `<eeprom>.source`
+  holds the text's hash and the EEPROM's bytes' hash after the import
+  settled (the reboot, libfpv's essentials): another build's text is
+  replaced by this one's only once those bytes changed, not on its date,
+  since Betaflight also saves unchanged settings, and a rewritten text
+  would be imported back on the other side for nothing. libfpv's own text
+  is replayed line by line over Betaflight's defaults
+  (`buildLibfpvDiffRestore`), since it is the same simulated board; a
+  real quad's goes through `buildDiffImport`. A browser writes none (its
+  storage is never copied). Resetting one quad deletes its text and
+  `.source`, or the new EEPROM would import it back.
 
 * **No video feed.** The analog noise and the camera's resolution are a
   full-screen pass the console's GPU cannot afford at a playable rate:

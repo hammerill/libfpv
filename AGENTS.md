@@ -16,6 +16,14 @@
   preset authoring or other things a game never touches; those go in
   `docs/DECISIONS.md` (or code comments).
 
+## New platforms
+
+- Before adding a platform (a console, an OS, a 32-bit or another CPU
+  build), follow `docs/DECISIONS.md` "Adding a platform: the player's data
+  folder": players copy their libfpv folder between machines, and a
+  platform whose Betaflight EEPROM layout differs needs its own EEPROM
+  names, or quads load with scrambled modes.
+
 ## Overlay layout
 
 Everything in the F8 overlay must fit its window, at any width: no text or

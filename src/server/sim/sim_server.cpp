@@ -4,6 +4,8 @@
 #include "sim/sim_server.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -39,6 +41,57 @@ size_t upgradeIndex(const char *name) {
 }
 const char *const kEepromUpgrade = kEepromUpgrades[std::size(kEepromUpgrades) - 1];
 fs::path upgradeMarker(const std::string &eeprom) { return pathFromUtf8(eeprom + ".upgrade"); }
+
+// The EEPROM layout of this build, named in the diffs it writes: the Vita's
+// compiler makes enums one byte, a desktop's four (docs/VITA.md).
+#if defined(__vita__)
+const char kEepromLayout[] = "vita";
+#else
+const char kEepromLayout[] = "desktop";
+#endif
+// Builds that keep each quad's configuration as text too, for a build with
+// another layout or a data folder without the EEPROMs: not a browser (its
+// storage is never copied anywhere).
+#if defined(__EMSCRIPTEN__)
+constexpr bool kExportDiffs = false;
+#else
+constexpr bool kExportDiffs = true;
+#endif
+
+bool endsWith(const std::string &s, const char *suffix) {
+    size_t n = std::strlen(suffix);
+    return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+// An EEPROM of this build's layout, by its file name.
+bool ownEepromName(const std::string &name) {
+#if defined(__vita__)
+    return endsWith(name, ".vita.eeprom");
+#else
+    return endsWith(name, ".eeprom") && !endsWith(name, ".vita.eeprom");
+#endif
+}
+// <quad>.eeprom or <quad>.vita.eeprom: <quad>.diff.txt next to it
+fs::path diffPathFor(const std::string &eeprom) {
+    fs::path p = pathFromUtf8(eeprom);
+    std::string name = pathToUtf8(p.filename());
+    for (const char *ext : {".vita.eeprom", ".eeprom"}) {
+        if (endsWith(name, ext)) {
+            name.resize(name.size() - std::strlen(ext));
+            break;
+        }
+    }
+    return p.parent_path() / pathFromUtf8(name + ".diff.txt");
+}
+// The last import into an EEPROM: the hash of the text, then the hash of
+// the EEPROM's bytes once it settled.
+fs::path sourceMarker(const std::string &eeprom) { return pathFromUtf8(eeprom + ".source"); }
+std::string textHash(const std::string &text) {
+    uint64_t h = 14695981039346656037ull;  // FNV-1a
+    for (unsigned char c : text) h = (h ^ c) * 1099511628211ull;
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)h);
+    return hex;
+}
 
 // Features (the simulated GPS of D22, air mode in a preset tune) and filters
 // only take effect at boot.
@@ -96,29 +149,129 @@ void SimServer::applyFirstRunConfig(const DronePreset &p) {
         if (game.rfind(reset, 0) == 0) game.erase(0, reset.size());
         script += game;
     }
-#if defined(__vita__)
-    // a configuration brought from a desktop as text: <quad>.diff.txt next to
-    // the EEPROMs, imported like Import & CLI does when the quad's EEPROM is
-    // made, then renamed so it is not imported again (docs/VITA.md)
-    {
-        fs::path diffFile = pathFromUtf8(m_cfg.eepromDir) / (p.fileName + ".diff.txt");
-        std::string text;
-        if (readTextFile(diffFile, text) && !text.empty()) {
-            DiffImport imp = buildDiffImport(text, presetNtsc(p));
-            if (!imp.applied.empty()) {
-                script = imp.script;
-                FPV_LOGI("importing %s: %lu lines applied, %lu skipped", pathToUtf8(diffFile).c_str(),
-                         (unsigned long)imp.applied.size(), (unsigned long)imp.skipped.size());
-            }
-            std::error_code ec;
-            fs::rename(diffFile, pathFromUtf8(pathToUtf8(diffFile) + ".imported"), ec);
-        }
-    }
-#endif
     script += "save noreboot\n";
     cliRun(script);
     writeFileAtomic(upgradeMarker(eepromPathFor(p)), kEepromUpgrade);
     FPV_LOGI("created Betaflight configuration for \"%s\" (%s)", p.name.c_str(), eepromPathFor(p).c_str());
+}
+
+// A configuration brought as text (docs/VITA.md): the diff another build
+// wrote next to its EEPROM, copied here with the data folder, or a real
+// quad's `diff all` put there by the player. Imported again only when it
+// changed, so the player's later edits stay.
+bool SimServer::importDiffIfChanged(const DronePreset &p, bool fresh) {
+    std::string eeprom = eepromPathFor(p);
+    fs::path diffFile = diffPathFor(eeprom);
+    std::string text;
+    if (!readTextFile(diffFile, text) || text.empty()) return false;
+    std::string layout = libfpvDiffLayout(text);
+    std::string hash = textHash(text), done;
+    if (layout == kEepromLayout) {
+        // this build's own copy of the EEPROM: taken only by an EEPROM just
+        // made, in a data folder copied without them (from another build)
+        if (!fresh) return false;
+    } else {
+        readTextFile(sourceMarker(eeprom), done);
+        if (done.substr(0, done.find(' ')) == hash) return false;
+    }
+    std::string script;
+    if (!layout.empty()) {
+        // libfpv's own configuration from a build with another layout: as it is
+        script = buildLibfpvDiffRestore(text);
+        FPV_LOGI("importing %s (written by a %s build)", pathToUtf8(diffFile).c_str(), layout.c_str());
+    } else {
+        // a real quad's: as Import & CLI does
+        DiffImport imp = buildDiffImport(text, presetNtsc(p));
+        if (!imp.applied.empty()) script = imp.script;
+        FPV_LOGI("importing %s: %lu lines applied, %lu skipped", pathToUtf8(diffFile).c_str(),
+                 (unsigned long)imp.applied.size(), (unsigned long)imp.skipped.size());
+    }
+    if (!script.empty()) {
+        cliRun(script + "save noreboot\n");
+        writeFileAtomic(upgradeMarker(eeprom), kEepromUpgrade);
+    }
+    m_importedHash = hash;  // recorded once the EEPROM settled (recordImport)
+    return !script.empty();
+}
+
+// After an import and the reboot that follows it: the EEPROM's bytes now,
+// so its text is rewritten only once the quad really changed.
+void SimServer::recordImport() {
+    if (m_importedHash.empty()) return;
+    if (bfb_config_dirty()) bfb_write_eeprom();
+    std::string bytes;
+    readTextFile(pathFromUtf8(m_activeEeprom), bytes);
+    writeFileAtomic(sourceMarker(m_activeEeprom), m_importedHash + " " + textHash(bytes));
+    m_importedHash.clear();
+}
+
+namespace {
+
+// The EEPROM's text is older than it, or missing. A text from elsewhere is
+// replaced only once it was imported and the EEPROM's bytes changed since
+// (Betaflight also saves unchanged settings): until then it is the EEPROM's
+// configuration already, and rewriting it would only make the other build
+// import it again.
+bool diffStale(const std::string &eeprom) {
+    std::error_code ec;
+    fs::file_time_type eepromTime = fs::last_write_time(pathFromUtf8(eeprom), ec);
+    if (ec) return false;
+    fs::path diffFile = diffPathFor(eeprom);
+    std::string text;
+    if (!readTextFile(diffFile, text)) return true;
+    if (libfpvDiffLayout(text) != kEepromLayout) {
+        std::string done, bytes;
+        readTextFile(sourceMarker(eeprom), done);
+        size_t space = done.find(' ');
+        if (done.substr(0, space) != textHash(text)) return false;
+        readTextFile(pathFromUtf8(eeprom), bytes);
+        return space == std::string::npos || done.substr(space + 1) != textHash(bytes);
+    }
+    fs::file_time_type diffTime = fs::last_write_time(diffFile, ec);
+    return ec || diffTime <= eepromTime;
+}
+
+// Writes the active EEPROM's `diff all` next to `eeprom`, its file.
+void writeActiveDiff(const std::string &eeprom) {
+    char *o = nullptr;
+    int rc = bfb_cli_run("diff all", &o);
+    std::string out = o ? o : "";
+    bfb_free(o);
+    if (rc != BFB_CLI_OK || out.empty()) return;  // the Configurator has the CLI: next time
+    fs::path diffFile = diffPathFor(eeprom);
+    if (writeFileAtomic(diffFile, libfpvDiffHeader(kEepromLayout) + out))
+        FPV_LOGD("wrote %s", pathToUtf8(diffFile).c_str());
+}
+
+}  // namespace
+
+void SimServer::exportDiffIfStale() {
+    if (!kExportDiffs || m_activeEeprom.empty()) return;
+    if (bfb_config_dirty()) bfb_write_eeprom();
+    if (diffStale(m_activeEeprom)) writeActiveDiff(m_activeEeprom);
+}
+
+// Every quad's EEPROM gets its text, also those made before libfpv wrote it
+// and not flown since: each is read in turn, then the active one again.
+bool SimServer::exportStaleDiffs() {
+    if (!kExportDiffs || m_activeEeprom.empty()) return false;
+    exportDiffIfStale();
+    fs::path active = pathFromUtf8(m_activeEeprom);
+    std::vector<std::string> stale;
+    std::error_code ec;
+    for (auto &e : fs::directory_iterator(pathFromUtf8(m_cfg.eepromDir), ec)) {
+        std::string name = pathToUtf8(e.path().filename());
+        if (!ownEepromName(name)) continue;
+        if (e.path().filename() == active.filename()) continue;
+        std::string path = pathToUtf8(e.path());
+        if (diffStale(path)) stale.push_back(path);
+    }
+    if (stale.empty()) return false;
+    for (const std::string &path : stale)
+        if (bfb_switch_eeprom(path.c_str()) == 1) writeActiveDiff(path);
+    bfb_switch_eeprom(m_activeEeprom.c_str());
+    FPV_LOGI("wrote the configuration of %lu quads as text", (unsigned long)stale.size());
+    return true;
 }
 
 // Betaflight's video system follows the quad's camera, as on a real flight
@@ -248,13 +401,16 @@ void SimServer::ensureEssentials(const DronePreset &p, bool reboot) {
 void SimServer::activateEepromFor(const DronePreset &p) {
     std::string path = eepromPathFor(p);
     if (path == m_activeEeprom) return;
+    exportDiffIfStale();  // the quad left behind
     m_activeEeprom = path;
     int existed = bfb_switch_eeprom(path.c_str());
     if (existed == 0) applyFirstRunConfig(p);
+    importDiffIfChanged(p, existed == 0);
     // reading an EEPROM only reloads the PID and rate profiles: gyro filters,
     // the mixer and features are set up at boot and would stay the previous
     // quad's
     ensureEssentials(p, true);
+    recordImport();
     warmUpBetaflight();  // reading an EEPROM suspends RX briefly
 }
 
@@ -295,7 +451,11 @@ bool SimServer::start(const ServerConfig &cfg, std::string &error) {
         m_flight.initBetaflight(eeprom, preset);
         m_activeEeprom = eeprom;
         if (fresh) applyFirstRunConfig(preset);
-        ensureEssentials(preset, fresh);  // the first-run tune is saved without a reboot
+        bool imported = importDiffIfChanged(preset, fresh);
+        bool switched = exportStaleDiffs();
+        // the first-run tune and an import are saved without a reboot
+        ensureEssentials(preset, fresh || imported || switched);
+        recordImport();
         m_flight.applyPreset(preset);
         warmUpBetaflight();
     } else {
@@ -329,6 +489,7 @@ void SimServer::stop() {
     m_runner.call([&] {
         if (m_flight.active()) m_flight.despawn();
         if (bfb_config_dirty()) bfb_write_eeprom();
+        exportDiffIfStale();
         m_input.stopDevices();
     });
     m_runner.stop();
@@ -340,6 +501,7 @@ void SimServer::stopForExit() {
     // never block for long
     m_runner.callWithTimeout([&] {
         if (bfb_config_dirty()) bfb_write_eeprom();
+        exportDiffIfStale();
         m_input.stopDevices();
     }, 1.0);
     m_runner.stop();
@@ -388,6 +550,9 @@ void SimServer::resetEeproms(bool all, const DronePreset &p) {
             std::string path = eepromPathFor(p);
             fs::remove(pathFromUtf8(path), ec);
             fs::remove(upgradeMarker(path), ec);
+            // its text too, or the new EEPROM would import it back
+            fs::remove(sourceMarker(path), ec);
+            fs::remove(diffPathFor(path), ec);
         }
         m_activeEeprom.clear();
         activateEepromFor(p);

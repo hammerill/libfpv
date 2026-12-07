@@ -96,6 +96,17 @@ private:
     bool syncVideoSystem(const DronePreset &p);
     void ensureEssentials(const DronePreset &p, bool reboot);
     void activateEepromFor(const DronePreset &p);
+    // A quad's configuration as text next to its EEPROM (<quad>.diff.txt),
+    // so a build with another EEPROM layout, or a data folder copied
+    // without the EEPROMs, can take it (docs/VITA.md): imported into the
+    // active EEPROM when another build wrote it and it changed since its
+    // last import, or into a `fresh` (just made) one from this build's
+    // (true: imported, Betaflight must reboot); written for the active
+    // EEPROM, or every EEPROM, whose text is older than it.
+    bool importDiffIfChanged(const DronePreset &p, bool fresh);
+    void recordImport();
+    void exportDiffIfStale();
+    bool exportStaleDiffs();  // true: switched EEPROMs, Betaflight must reboot
     void warmUpBetaflight();
     std::string cliRun(const std::string &script);  // the output; simulation thread
 
@@ -108,6 +119,7 @@ private:
     ServerConfig m_cfg;
     bool m_bootLogoOnSpawn = false;  // simulation thread (setBootLogoOnSpawn)
     std::string m_activeEeprom;
+    std::string m_importedHash;  // of the text just imported, until recordImport
     std::string m_lanError;  // why the Configurator's port did not open on the local network
 };
 

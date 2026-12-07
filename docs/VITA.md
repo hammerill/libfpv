@@ -49,6 +49,14 @@ Betaflight's parameter groups stay in their own sections (`pg_registry`,
 symbols, and they land in the read-only segment `vita-elf-create` expects.
 Nothing in the game's link has to name them.
 
+`vita-elf-create` puts its import and export tables (a few KiB) right
+after the code, and the linker script starts the data at the next 64 KiB
+boundary: whether they fit depends on the code's size, and a game that
+grows by a few bytes can stop packaging ("Cannot allocate ... bytes for
+SCE data at end of segment 0; segment 1 overlaps"). VitaSDK's script
+leaves room when asked; the game links with
+`-Wl,--defsym=__sce_headroom=0x4000`, as libfpv's bench does.
+
 ## What differs from a desktop build
 
 | | Desktop | PS Vita |
@@ -235,22 +243,46 @@ directly and through the relay. Betaflight still answers the Configurator's
 requests on the simulation thread, so check real time (see The CPU) with
 the Configurator connected.
 
-## Moving a configuration from a desktop
+## Moving a configuration between a desktop and the Vita
+
+Copy the libfpv folder from one to the other, ideally with the game closed
+on the side it comes from, and every quad flies as it did there:
+
+- desktop to Vita: `%APPDATA%\libfpv`, `~/Library/Application Support/libfpv`
+  or `~/.config/libfpv` to `ux0:data/libfpv`;
+- Vita to desktop: `ux0:data/libfpv` back to that folder, the same desktop
+  or another one, even one that never ran libfpv.
 
 Betaflight keeps each quad's settings in its EEPROM file as the parameter
 groups lie in memory, and the Vita's compiler lays them out differently
 (its enums take one byte, a desktop's four). A desktop EEPROM would be
-misread, its flight modes scrambled without any arming flag saying so, so
-the Vita's EEPROMs have their own name (`<quad>.vita.eeprom`) and a copied
-`<quad>.eeprom` is never loaded. `settings.json`, the radio mappings and
-the presets are text and copy as they are.
+misread on the Vita, its flight modes scrambled without any arming flag
+saying so, and the other way round, so the Vita's EEPROMs have their own
+name (`<quad>.vita.eeprom`): each side loads only its own. `settings.json`,
+the radio mappings and the presets are text and copy as they are.
 
-A quad's Betaflight setup travels as its `diff all`: save it as
-`eeprom/<quad>.diff.txt` in the Vita's data folder (`<quad>` is the
-preset's file name, e.g. `freestyler-5`) before that quad's first flight on
-the Vita. libfpv imports it when it makes the quad's EEPROM, as Import &
-CLI does, and renames it to `.diff.txt.imported`. To import again, delete
-`<quad>.vita.eeprom` and rename the file back.
+So both keep each quad's configuration as text too:
+`eeprom/<quad>.diff.txt`, its `diff all` under a first line naming the
+EEPROM layout of the side that wrote it. It is written when the quad is
+left (another quad picked, the game closed) and, for every quad whose text
+is older than its EEPROM, when libfpv starts. When a quad loads, the text
+is imported, every line as it is, if:
+
+- the other side wrote it and it changed since the last import here, or
+- this side wrote it and the quad has no EEPROM here (a folder copied
+  without them, e.g. from the Vita to a new desktop).
+
+Copying a folder brings the changes made on the side it comes from; a quad
+changed on both since the last copy takes the copied side's
+configuration, and the other quads keep theirs. The last import is in
+`<quad>.<eeprom>.source` (the hashes of the text and of the EEPROM after
+it): delete it to import the text again. Resetting a quad in the overlay
+deletes its text as well.
+
+A real quad's `diff all` comes over the same way: save it as
+`eeprom/<quad>.diff.txt` (`<quad>` is the preset's file name, e.g.
+`freestyler-5`). libfpv imports it as Import & CLI does (hardware lines
+left out, ARM moved to AUX1) the next time the quad is loaded.
 
 ## Limits
 

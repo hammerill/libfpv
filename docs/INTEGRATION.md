@@ -1498,11 +1498,16 @@ explains what libfpv does differently there and why.
    simulation does not fit its core, and the drone flies in slow motion
    (it feels like a headwind near the ground). Measure before you tune
    anything else.
-10. **Settings from a desktop.** Betaflight EEPROMs don't carry over (the
-   Vita's enums are one byte), so the Vita keeps its own
-   (`<quad>.vita.eeprom`). The pilot's `settings.json`, radio mappings and
-   presets copy as they are, and a quad's tune comes over as
-   `eeprom/<quad>.diff.txt` ([VITA.md](VITA.md#moving-a-configuration-from-a-desktop)).
+10. **Settings to and from a desktop.** The pilot copies the libfpv
+   folder between a desktop and `ux0:data/libfpv`, either way, and
+   everything carries over. Betaflight EEPROMs can't be shared (the Vita's
+   enums are one byte), so the Vita keeps its own (`<quad>.vita.eeprom`),
+   and each side takes a quad's configuration from the
+   `eeprom/<quad>.diff.txt` the other writes next to its EEPROMs
+   ([VITA.md](VITA.md#moving-a-configuration-between-a-desktop-and-the-vita)).
+11. **Link with headroom for `vita-elf-create`:**
+   `-Wl,--defsym=__sce_headroom=0x4000`, or the game may stop packaging
+   when its code grows ([VITA.md](VITA.md)).
 
 ## Lessons from real integrations
 

@@ -855,6 +855,96 @@ void testDefaultDiff() {
     fs::remove(eeprom / (std::string(tuned) + ".eeprom.upgrade"));
 }
 
+// Each quad's configuration is kept as text next to its EEPROM, for a build
+// with another EEPROM layout (docs/VITA.md). One such build's text is
+// imported here once, as it is; a real quad's diff as Import & CLI does.
+void testDiffTransfer() {
+    namespace fs = std::filesystem;
+    auto cli = [](const char *cmd) {
+        char *o = nullptr;
+        fpv_cli_exec(cmd, &o);
+        std::string r = o ? o : "";
+        fpv_free(o);
+        return r;
+    };
+    auto activate = [](const char *preset) {
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p, preset);
+        s.run(0.05f);
+        s.destroy();
+    };
+    auto read = [](const fs::path &p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    auto replace = [](std::string s, const std::string &from, const std::string &to) {
+        for (size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + to.size()))
+            s.replace(at, from.size(), to);
+        return s;
+    };
+    const char *quad = "betafpv-air65-ii", *other = "freestyler-5";
+    const std::string header = "# libfpv quad configuration, EEPROM layout: ";
+    fs::path dir = fs::path(g_dataDir) / "eeprom";
+    fs::path diff = dir / (std::string(quad) + ".diff.txt");
+
+    // written when the quad is left
+    activate(quad);
+    cli("set craft_name = DESKTOPCFG\nsave");
+    activate(other);
+    std::string text = read(diff);
+    CHECK(text.rfind(header + "desktop\n", 0) == 0, "diff written with its layout: %.80s", text.c_str());
+    CHECK(text.find("set craft_name = DESKTOPCFG") != std::string::npos, "the quad's edits in its diff");
+
+    // one from another layout is replayed as it is, the tune and switches with it
+    text = replace(replace(text, header + "desktop", header + "vita"), "DESKTOPCFG", "VITACFG");
+    text += "\nset gyro_lpf2_static_hz = 555\n";
+    std::ofstream(diff, std::ios::binary | std::ios::trunc) << text;
+    activate(quad);
+    CHECK(cli("get craft_name").find("= VITACFG") != std::string::npos, "diff from another layout imported");
+    CHECK(cli("get gyro_lpf2_static_hz").find("= 555") != std::string::npos, "its tune imported as it is");
+    CHECK(cli("aux").find("aux 0 0 0 1700 2100") != std::string::npos, "ARM still on AUX1");
+    CHECK(fs::exists(dir / (std::string(quad) + ".eeprom.source")), "the import is remembered");
+    // left unchanged, it stays the other build's text: copied back, it is not imported there again
+    activate(other);
+    CHECK(read(diff).rfind(header + "vita\n", 0) == 0, "an imported diff not rewritten while the quad is unchanged");
+    activate(quad);
+
+    // not again: the edits made since stay, and the text becomes this build's
+    cli("set craft_name = LOCALEDIT\nsave");
+    activate(other);
+    text = read(diff);
+    CHECK(text.rfind(header + "desktop\n", 0) == 0 && text.find("LOCALEDIT") != std::string::npos,
+          "an imported diff is replaced by this build's: %.80s", text.c_str());
+    activate(quad);
+    CHECK(cli("get craft_name").find("= LOCALEDIT") != std::string::npos, "an imported diff is not imported again");
+
+    // a real quad's diff, put there by the player
+    activate(other);
+    std::ofstream(diff, std::ios::binary | std::ios::trunc)
+        << "# diff all\n\n# version\n# Betaflight / STM32F405 (S405) 4.5.1\n\nset craft_name = REALQUAD\n"
+           "aux 0 0 2 1700 2100 0 0\nsave\n";
+    activate(quad);
+    CHECK(cli("get craft_name").find("= REALQUAD") != std::string::npos, "a real quad's diff imported");
+    CHECK(cli("aux").find("aux 0 0 0 1700 2100") != std::string::npos, "its ARM switch moved to AUX1");
+
+    // a data folder copied without its EEPROMs (one from a build with
+    // another layout): this build's own text makes the quad
+    cli("set craft_name = BAREFOLDER\nset gyro_lpf2_static_hz = 444\nsave");
+    activate(other);
+    for (const char *ext : {".eeprom", ".eeprom.upgrade", ".eeprom.source"})
+        fs::remove(dir / (std::string(quad) + ext));
+    CHECK(read(diff).rfind(header + "desktop\n", 0) == 0, "this build's own text kept");
+    activate(quad);
+    CHECK(cli("get craft_name").find("= BAREFOLDER") != std::string::npos, "own text imported into a new EEPROM");
+    CHECK(cli("get gyro_lpf2_static_hz").find("= 444") != std::string::npos, "with the whole configuration");
+
+    // later tests fly this quad on libfpv's own configuration
+    activate(other);
+    for (const char *ext : {".eeprom", ".eeprom.upgrade", ".eeprom.source", ".diff.txt"})
+        fs::remove(dir / (std::string(quad) + ext));
+}
+
 // libfpv's first-run setup: a new quad arms at any attitude (small_angle,
 // a drone in a game often lands on its side or upside down), and
 // Betaflight's FPV camera angle (FPV ANGLE MIX mode) follows the uptilt.
@@ -4963,6 +5053,7 @@ int main(int argc, char **argv) {
         {"camera_clearance", testCameraClearance},
         {"eeprom_upgrade", testEepromUpgrade},
         {"default_diff", testDefaultDiff},
+        {"diff_transfer", testDiffTransfer},
         {"first_run_small_angle_camera_angle", testFirstRunSmallAngleCameraAngle},
         {"second_drone_rejected", testSecondDroneRejected},
         {"hover", testHover},

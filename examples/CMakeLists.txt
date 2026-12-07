@@ -7,6 +7,9 @@ if(VITA)
     SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppUtil_stub SceSysmodule_stub SceIofilemgr_stub
     ScePower_stub SceCtrl_stub SceTouch_stub SceHid_stub SceMotion_stub SceAudio_stub SceAppMgr_stub
     SceKernelThreadMgr_stub stdc++ m)
+  # room for the tables vita-elf-create adds after the code: without it,
+  # whether they fit depends on the code's size (docs/VITA.md)
+  target_link_options(fpv_vita_bench PRIVATE -Wl,--defsym=__sce_headroom=0x4000)
   target_compile_definitions(fpv_vita_bench PRIVATE BENCH_LOOP_HZ=$<IF:$<BOOL:${LIBFPV_SIM_LOOP_HZ}>,${LIBFPV_SIM_LOOP_HZ},8000>)
   vita_create_self(fpv_vita_bench.self fpv_vita_bench UNSAFE)
   vita_create_vpk(fpv_vita_bench.vpk LFPV00001 fpv_vita_bench.self
