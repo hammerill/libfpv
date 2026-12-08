@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <iterator>
 #include <map>
 #include <sstream>
 
@@ -86,30 +87,71 @@ std::string betaflightBaseDefaults() {
            "aux 0 0 0 1700 2100 0 0\n";
 }
 
+namespace {
+// A PAL row (0..15) on NTSC's 13 rows (0..12): the top rows stay, the
+// middle ones go 1 up and the bottom ones 3, so the layout keeps its shape.
+int osdRow(int y, bool ntsc) {
+    if (!ntsc) return y;
+    return y >= 12 ? y - 3 : y >= 5 ? y - 1 : y;
+}
+// Hidden (not in OSD profile 1), at x, y.
+int osdHidden(int x, int y) { return (x & 31) | ((y & 31) << 5); }
+}  // namespace
+
 #if defined(LIBFPV_KAMIKAZE)
-std::string betaflightBombOsdLine() { return "set osd_custom_msg0_pos = " + std::to_string(osdPos(10, 3)) + "\n"; }
+std::string betaflightBombOsdLine(bool ntsc, bool wide) {
+    // 4:3: the bottom left corner; 3:2: centred on row 3, which the wide
+    // layout leaves free
+    int x = wide ? 10 : 0, y = wide ? 3 : 15;
+    return "set osd_custom_msg0_pos = " + std::to_string(osdPos(x, osdRow(y, ntsc))) + "\n";
+}
 #endif
 
-std::string betaflightOsdLayout(bool ntsc) {
-    // NTSC shows 13 rows: the bottom elements go 2 rows up, the middle ones 1
-    int lo = ntsc ? 2 : 0, mid = ntsc ? 1 : 0;
+std::string betaflightOsdLayout(bool ntsc, bool wide) {
+    // The maintainer's own layouts (PAL rows; osdRow moves them for NTSC):
+    // their 5" freestyler's for 4:3, their Air65 II's for 3:2 (a 4:3 NTSC
+    // camera on a 720 x 480 DVR). Both set the same elements, so either one
+    // replaces the other completely.
+    struct El {
+        const char *name;
+        int x, y;
+    };
+    static const El shown43[] = {
+        {"rssi_dbm", 1, 1},      {"link_quality", 1, 2},  {"link_tx_power", 1, 3},  {"avg_cell_voltage", 23, 1},
+        {"vbat", 23, 2},         {"current", 22, 3},      {"mah_drawn", 24, 4},     {"craft_name", 0, 0},
+        {"compass_bar", 10, 0},  {"crosshairs", 13, 7},   {"flip_arrow", 14, 7},    {"warnings", 9, 9},
+        {"throttle", 24, 12},    {"gps_speed", 12, 12},   {"flymode", 24, 13},      {"home_dir", 14, 13},
+        {"home_dist", 12, 14},   {"flight_dist", 24, 14}, {"tim_2", 24, 15},        {"pilot_name", 10, 15},
+    };
+    static const El hidden43[] = {{"g_force", 0, 12}, {"altitude", 0, 12}, {"disarmed", 10, 4}};
+    static const El shown32[] = {
+        {"rssi_dbm", 1, 1},   {"link_quality", 1, 2}, {"link_tx_power", 1, 3}, {"vbat", 23, 1},
+        {"current", 22, 2},   {"mah_drawn", 24, 3},   {"craft_name", 0, 0},    {"flip_arrow", 14, 7},
+        {"warnings", 9, 9},   {"throttle", 23, 13},   {"flymode", 23, 14},     {"tim_2", 23, 15},
+        {"pilot_name", 10, 15},
+    };
+    static const El hidden32[] = {
+        {"avg_cell_voltage", 23, 1}, {"crosshairs", 13, 8}, {"gps_speed", 12, 15}, {"home_dir", 14, 15},
+        {"home_dist", 12, 15},       {"flight_dist", 24, 15}, {"compass_bar", 10, 0}, {"g_force", 0, 12},
+        {"altitude", 0, 12},         {"disarmed", 10, 4},
+    };
     std::ostringstream s;
-    s << "set osd_avg_cell_voltage_pos = " << osdPos(1, 14 - lo) << "\n";
-    s << "set osd_vbat_pos = " << osdPos(1, 13 - lo) << "\n";
-    s << "set osd_current_pos = " << osdPos(23, 13 - lo) << "\n";
-    s << "set osd_mah_drawn_pos = " << osdPos(23, 14 - lo) << "\n";
-    s << "set osd_tim_2_pos = " << osdPos(12, 14 - lo) << "\n";
-    s << "set osd_flymode_pos = " << osdPos(24, 1) << "\n";
-    s << "set osd_throttle_pos = " << osdPos(1, 1) << "\n";
-    s << "set osd_crosshairs_pos = " << osdPos(13, 7 - mid) << "\n";
-    s << "set osd_warnings_pos = " << osdPos(9, 10 - lo) << "\n";
-    s << "set osd_disarmed_pos = " << osdPos(10, 4) << "\n";
-    s << "set osd_gps_speed_pos = " << osdPos(12, 1) << "\n";
-    s << "set osd_craft_name_pos = " << osdPos(11, 12 - lo) << "\n";
+    auto put = [&](const El *b, const El *e, bool shown) {
+        for (; b != e; ++b)
+            s << "set osd_" << b->name << "_pos = "
+              << (shown ? osdPos(b->x, osdRow(b->y, ntsc)) : osdHidden(b->x, osdRow(b->y, ntsc))) << "\n";
+    };
+    if (wide) {
+        put(std::begin(shown32), std::end(shown32), true);
+        put(std::begin(hidden32), std::end(hidden32), false);
+    } else {
+        put(std::begin(shown43), std::end(shown43), true);
+        put(std::begin(hidden43), std::end(hidden43), false);
+    }
     return s.str();
 }
 
-std::string betaflightFirstRunScript(bool ntsc) {
+std::string betaflightFirstRunScript(bool ntsc, bool wide) {
     std::ostringstream s;
     s << betaflightBaseDefaults();
     s << "aux 1 1 1 1700 2100 0 0\n";   // ANGLE on AUX2 high
@@ -120,10 +162,13 @@ std::string betaflightFirstRunScript(bool ntsc) {
     s << "set crashflip_rate = 30\n";   // turtle cuts power past ~90 deg and fast spins
     s << "set small_angle = 180\n";     // arms at any attitude, upside down too
     s << "set vcd_video_system = " << (ntsc ? "NTSC" : "PAL") << "\n";
-    s << betaflightOsdLayout(ntsc);
+    s << betaflightOsdLayout(ntsc, wide);
+    s << "set osd_tim2 = 1\n";                // timer 2: total arming time
+    s << "set osd_rssi_dbm_alarm = -90\n";
     s << "set craft_name = LIBFPV\n";
+    s << "set pilot_name = pilot_name\n";  // a placeholder the player replaces
 #if defined(LIBFPV_KAMIKAZE)
-    s << betaflightBombOsdLine();
+    s << betaflightBombOsdLine(ntsc, wide);
 #endif
     return s.str();
 }
@@ -159,7 +204,7 @@ std::string betaflightSwitchMigration(const std::string &auxDump, const std::vec
     return out;
 }
 
-CliFilterResult filterCliCommands(const std::string &commands, bool ntsc) {
+CliFilterResult filterCliCommands(const std::string &commands, bool ntsc, bool wide) {
     CliFilterResult r;
     static const char *kRefused[] = {"bl",       "dfu",        "msc",       "escprog", "serialpassthrough",
                                      "gpspassthrough", "flash_erase", "flash_write", "flash_read", "flash_scan",
@@ -184,7 +229,7 @@ CliFilterResult filterCliCommands(const std::string &commands, bool ntsc) {
             // the CLI session ends by itself; never reboot from here
         } else if (cmd == "defaults") {
             // libfpv's own defaults (modes, OSD), never a non-arming config
-            out << "defaults nosave\n" << betaflightFirstRunScript(ntsc);
+            out << "defaults nosave\n" << betaflightFirstRunScript(ntsc, wide);
             r.needsBaseDefaults = true;
         } else {
             out << line << "\n";

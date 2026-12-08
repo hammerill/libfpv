@@ -94,6 +94,7 @@ def main():
     header = (
         "// Written by tools/patreon-supporters.py (run by tools/bump-version.sh):\n"
         "// don't edit by hand.\n"
+        "// SPDX-License-Identifier: GPL-3.0-or-later OR MIT\n"
         "#pragma once\n\n"
         "// libfpv's Recognized Supporters on Patreon, the earliest first, as one\n"
         "// sentence (\"A, B and C.\"); empty while there are none.\n"

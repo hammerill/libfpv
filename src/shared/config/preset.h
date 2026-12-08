@@ -113,6 +113,9 @@ struct DronePreset {
 // An analog NTSC camera whose preset asks for 13 OSD rows (`osdRows`):
 // Betaflight's video system is NTSC and its OSD shows 13 rows instead of 16.
 bool presetNtsc(const DronePreset &p);
+// An analog camera shown wider than 4:3 (`displayAspect`, as 3:2 on a
+// 720 x 480 DVR): libfpv's default OSD layout is the one made for 3:2.
+bool presetOsdWide(const DronePreset &p);
 
 // Makes the canopy keep the FPV camera's lens kCameraClearance inside the
 // collision shape: an automatic canopy is centred on the lens, a too small

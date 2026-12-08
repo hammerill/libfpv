@@ -61,10 +61,13 @@ struct Settings {
     bool batteryDrain = true;   // off: FPV_SIM_NO_BATTERY_DRAIN
     bool damage = true;         // off: FPV_SIM_NO_DAMAGE
     bool bootLogoOnSpawn = false;  // Betaflight's boot logo on every spawn (Configurator tab)
-    // the RC link (fpv_rc_link_*, D36): off = a perfect link
-    bool rcLink = false;
+    // the player's "Enable cheats" (fpv_cheats_*), shown only in games that
+    // have cheats; off by default
+    bool cheats = false;
+    // the RC link (fpv_rc_link_*, D36): on by default; off = a perfect link
+    bool rcLink = true;
     int rcLinkMode = FPV_RC_LINK_2G4_500HZ;
-    int rcLinkMaxPowerMw = 250;
+    int rcLinkMaxPowerMw = 1000;
     bool rcLinkDynamic = true;
     // the pilot character (fpv_pilot_*): the player's choices, applied
     // only where the game supports them; distances in metres, < 0 = the game's
@@ -183,6 +186,13 @@ struct Lib {
     // its default stand-in distances, metres
     uint32_t pilotFeatures = 0;
     float pilotStandInDefault = 20, pilotReturnDefault = 10;
+
+    // cheats (fpv_cheats_set_support): fpv_cheats_flags, 0 = the game has none
+    uint32_t cheatsFlags = 0;
+#if defined(LIBFPV_KAMIKAZE)
+    // the full radio setup asks for the bomb switches (fpv_kamikaze_set_bomb_switch_setup)
+    bool bombSwitchSetup = false;
+#endif
 
     // the view the game shows (fpv_set_view) and the ear for hearing the
     // drone from the pilot (fpv_audio_set_listener), internal frame
@@ -328,11 +338,32 @@ fpv_result resetEverything();
 void applyKamikazeSettings();
 // The current quad carries the bomb (Settings::kamikazeInstalled).
 bool kamikazeInstalledOnCurrent();
+// Cheats are off and the game puts the bomb on every quad (FPV_CHEATS_BOMB_ALWAYS).
+bool kamikazeBombForced();
+// The endings the overlay offers: the host's, less what cheats lock.
+uint32_t kamikazeViewMask();
+uint32_t kamikazeThenMask();
 // The ending view / then in effect: the player's choice if the host
-// supports it, else the host's default (fpv_kamikaze_ending_*).
+// supports it (and cheats allow it), else the host's default
+// (fpv_kamikaze_ending_*).
 uint32_t kamikazeEndingView();
 uint32_t kamikazeEndingThen();
 #endif
+
+// Cheats (fpv_cheats_*). cheatsLocked: the game has cheats and the player
+// has them off, so the settings below read as the real thing whatever the
+// player chose (their choices stay saved). Use these, not Settings, wherever
+// a setting takes effect.
+bool cheatsLocked();
+bool effBatteryDrain();
+bool effDamage();
+bool effRcLink();
+bool effWindEnabled();
+float effWindStrength();
+bool effVideoNoise();
+bool effVideoResolution();
+// Cheats changed (or the game's support): re-apply what they lock.
+void applyCheats();
 
 constexpr float kPilotEarHeight = 1.6f;  // m above the pilot's feet: the LOS eye and the ear
 

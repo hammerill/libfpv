@@ -8,6 +8,73 @@ homebrew games](#ps-vita-homebrew-games) below and [VITA.md](VITA.md). To releas
 repositories ("prepare for publishing on mod repos"), follow
 [PUBLISHING.md](PUBLISHING.md).
 
+## The checklist: what a complete integration has
+
+The features below are described in their own sections, which is easy to
+read past: an MW2 integration flew, crashed and was called nearly done
+while its journal listed none of the analog noise, wind, stand-in, piloting
+pose, bullets against the drone or layout-independent keys. **Copy this
+list into the mod's journal (MODLOG.md or the like) at the start, and keep
+every line in one of three states: done (verified in game), to do, or not
+applicable with the reason.** Nothing on it is dropped silently, and a
+status report covers all of it, not only what was worked on. "Every game"
+means every game; "with a character" means the game has a player character
+who stays in the world as the pilot.
+
+Every game:
+- **First, before anything else works: [the overlay owns all input while
+  it is open](#the-overlay-owns-all-input-while-it-is-open).** No mouse
+  look, click, wheel or key may reach the game while F8 is open. Check
+  each channel in game with the overlay open, in a level and in the menus,
+  not only the one that leaked last time.
+- [Lens distortion](#lens-distortion) on the FPV view.
+- [The video feed](#the-video-feed): pass `FPV_INIT_VIDEO_FEED` and draw
+  `frame.video_feed` (analog noise, digital breakup, the camera's
+  resolution and aspect, the OSD in the signal). Direct3D 9 games use
+  `docs/renderers/fpv_video_d3d9.h`, OpenGL ones `fpv_video_gl3.h`/`gl2.h`.
+  Cheats off forces both effects on, so a game with cheats that skips the
+  feed has a lock that does nothing.
+- [World collision](#world-collision-through-fpv_world_set_raycast_callback),
+  checked with [Seeing the collision](#seeing-the-collision) (x-ray).
+- [No game UI in FPV](#no-game-ui-in-fpv), every source of it (HUD,
+  subtitles, hints, objectives, notifications), and the
+  [OSD disable switch](#osd-disable-switch).
+- [Wind](#wind): the weather (`fpv_wind_set`), the things that blow
+  (helicopters, jets, fans: `fpv_wind_set_sources`) and explosions
+  (`fpv_wind_add_blast`).
+- [Damage](#damage): everything that looks like it could damage a prop
+  does, including [the game's weapons](#the-games-weapons-against-the-drone)
+  (bullets, explosions, fire).
+- [The drone model](#the-drone-model) in the chase and LOS views (and on
+  the ground when the drone is left behind).
+- [Input](#input): keys on edges, focus only, a baseline first reading, and
+  **letters by physical position (scancodes), not by the layout's label**.
+- [Spawning](#spawning-flights-and-the-world-around-the-drone): skip the
+  first frames, spawn in front of the character.
+- [Audio](#audio) and [sound effects for the game's reactions](#sound-effects-for-the-games-reactions)
+  (launch, recall, refused, camera switch, impact bump).
+- [Game controls](#game-controls) for anything the pilot does besides flying.
+- [The About tab](#the-about-tab-host_name-host_build-host_url):
+  `host_name` and `host_build` filled in, and **`host_url` empty until the
+  user gives the exact link** (never a guessed repository).
+- [Version info in the binaries](#version-info-in-the-binaries) and
+  [the `libfpv` label](#label-the-mod-libfpv-inside-the-game).
+- [Testing without a human](#testing-without-a-human), with the scripted
+  test's cleanup timeout.
+
+With a character:
+- [The pilot](#the-pilot): the F key, the RC and video links from the
+  pilot (`fpv_drone_set_pilot_position`), [GPS home](#gps-and-the-home-point).
+- [The piloting pose](#the-piloting-pose) and
+  [the player's choices](#the-players-choices-fpv_pilot_set_support).
+- [Standing in for the drone](#standing-in-for-the-drone): on by default in
+  every game with a character, whether or not it was asked for.
+
+When the game has them: [portals](#portals), [pushes and cargo](#pushes-and-cargo)
+(launch pads, things to carry), [gravity](#gravity) other than Earth's,
+[moving surfaces](#moving-surfaces-cars-lifts-platforms),
+[cheats](#cheats).
+
 ## Lens distortion
 
 FPV cameras use wide fisheye lenses. libfpv gives the parameters to use and
@@ -226,12 +293,12 @@ file gives `powerMw`, `powerNoise` (0..1, motor noise reaching the video),
 
 ## The RC link
 
-By default the radio link is perfect: every stick movement reaches
-Betaflight, however far the drone flies. The player can turn on a
-simulated ExpressLRS link in F8 > Drone > "RC link". It is off by default,
-and a game needs nothing for it beyond what the video link uses: the pilot
-position (`fpv_drone_set_pilot_position`) and, if it has one, the raycast
-callback.
+By default the radio link is a simulated ExpressLRS link (2.4 GHz 500 Hz,
+1 W maximum with dynamic power). The player can turn it off in F8 > Drone >
+"RC link", for a perfect link where every stick movement reaches
+Betaflight, however far the drone flies. A game needs nothing for it
+beyond what the video link uses: the pilot position
+(`fpv_drone_set_pilot_position`) and, if it has one, the raycast callback.
 
 With it on, each packet from the radio has to get through:
 
@@ -252,8 +319,8 @@ With it on, each packet from the radio has to get through:
   packets Betaflight shows RXLOSS and starts its failsafe stages. After 1 s
   the receiver loses the sync and needs a moment of good signal to find it
   again.
-- **Power.** The player picks the transmitter's power (10 mW to 1 W) and
-  ELRS's dynamic power. Dynamic power starts at 10 mW and steps up and
+- **Power.** The player picks the transmitter's maximum power (10 mW to
+  1 W, 1 W by default) and ELRS's dynamic power (on by default). Dynamic power starts at 10 mW and steps up and
   down on the receiver's telemetry (SNR, or RSSI for F1000, and LQ). It
   jumps to the maximum when the LQ drops below 50 %, drops suddenly, or the
   telemetry is lost while armed.
@@ -599,7 +666,8 @@ Implementing **F** is standard for every libfpv game with a character:
   presses F, it keeps flying (or falls, if the player lets go of the sticks).
 - **F7** launches a drone when there is none, as before. With a drone left
   in the world by F, F7 doesn't spawn a new one: it puts the view back on
-  that drone. What F7 does while flying stays the game's (e.g. recall).
+  that drone. What F7 does while flying stays the game's (e.g. recall;
+  with cheats off, abandon: see [Cheats](#cheats)).
 - Tell libfpv: `fpv_set_view(FPV_VIEW_PILOT)` on F, and the view you go
   back to on F7 (`FPV_VIEW_FPV`, or the chase / LOS view the player had).
   The drone sound treats the pilot view like LOS (heard from the pilot, see
@@ -733,6 +801,72 @@ off, also shakes the analog picture for a moment.
   sitting in water gives a whole new drone, even though the simulation
   steps between the two calls and the game's own damage checks still see
   the old spot for a frame. Keep calling the damage every frame as usual.
+
+## Cheats
+
+For a game where the drone is part of the rules: each drone is spent, and a
+mission is flown with what the player has. Most games don't need this. A
+game that never calls `fpv_cheats_set_support` plays with cheats always on,
+ignores the saved choice, and never shows the checkbox.
+
+```c
+fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);  /* once, after fpv_global_init */
+...
+if (key_pressed(R)) {
+    if (fpv_cheats_enabled()) respawn_drone();
+    else fpv_overlay_show_notice(FPV_OVERLAY_NOTICE_NO_RESPAWN);
+}
+if (key_pressed(F7) && flying && !fpv_cheats_enabled()) {
+    abandon_drone();  /* no putting a drone away in the field */
+    fpv_overlay_show_notice(FPV_OVERLAY_NOTICE_ABANDONED);
+}
+```
+
+F8 > Fly then shows **"Enable cheats"**. It is off by default and saved in
+`settings.json` (so it follows the player to other games that have cheats).
+While it is off, libfpv keeps the flight real, whatever the player chose
+before:
+
+- props, motors and the VTX take damage, the battery drains, the RC link is
+  simulated, and the wind blows at the weather's strength (1x);
+- the video feed's noise and resolution effects are on, where the game draws
+  the feed;
+- the overlay offers no Repair, Respawn or Pause, no time scale, no
+  collision view, and no change of quad or preset while a drone is out;
+- its hints (crashed, upside down, battery empty, signal lost) tell the
+  player to dispose of the drone and launch a new one, instead of pressing R.
+
+The player's own settings are kept, shown greyed out with the value in
+effect, and come back when cheats are turned on. The audio views (auto,
+drone, pilot) stay free.
+
+**The game's part.** Read `fpv_cheats_enabled()` (cheap, any time after
+`fpv_global_init`) wherever a rule of yours depends on it:
+
+- No respawn or repair key. Show `FPV_OVERLAY_NOTICE_NO_RESPAWN` when the
+  player presses it: the toast says why and what to do instead.
+- **Abandon instead.** The launch key (F7) while flying, and holding the
+  respawn key (R), abandon the drone: it disarms and drops, and the wreck
+  stays in the world until the level changes, with no radio link (delete
+  the libfpv drone and keep a model of your own there). Show
+  `FPV_OVERLAY_NOTICE_ABANDONED` each time: the toast says where the drone
+  went and that the launch key launches a fresh one, from where the pilot
+  stands now. F still takes the goggles off with the drone kept, and F7
+  from that pilot view goes back to it. How many drones the player has is
+  up to the game.
+- No moving the pilot to the drone (Y), and no chase view.
+
+`fpv_cheats_set_enabled` sets and saves the choice, for a game's own menu or
+console.
+
+**Multiplayer (not built yet).** The checkbox is each player's local
+setting, so a multiplayer game must not trust it blindly. The plan: the game
+sends each player's `fpv_cheats_enabled()` to the server (and from there to
+the other players) when they join and whenever it changes. The server then
+either refuses a player who has cheats on, or allows cheats for the session;
+which one is the server's setting. libfpv does no networking: the game
+carries the state. Until a game does this, treat libfpv cheats as
+single-player only.
 
 ## Kamikaze builds
 
@@ -976,12 +1110,37 @@ payload:
 ```
 
 Without `FPV_KAMIKAZE_NO_OSD`, the warhead state is part of `frame.osd`:
-it is Betaflight's "Custom message 1" element, centred on row 3 by
-default. Players move or hide it like any other element, in the overlay
+it is Betaflight's "Custom message 1" element, at the bottom left by
+default. Plain builds keep that element hidden and empty, even when the
+player's (shared) configuration shows it. Players move or hide it like any other element, in the overlay
 (F8 > OSD > "Bomb status") or in the Betaflight Configurator's OSD tab,
 and other elements, the post-flight stats and the OSD disable switch
 cover it as they do on a real quad. With the flag, the game draws its own,
 from `fpv_kamikaze_get_state`.
+
+### Cheats in a strike game
+
+With cheats ([Cheats](#cheats)) in a kamikaze build:
+
+- While cheats are off, the ending's cutscene view is not offered:
+  `fpv_kamikaze_get_config` reads `FPV_KAMIKAZE_VIEW_SIGNAL_LOST` instead of
+  the cutscene. The player's choice comes back with cheats on. The ending's
+  respawn stays: the blast spent the drone, so the drone that follows is a
+  new one (like launching one after an abandon), not a repair. Respawn it
+  when `ending_then` says so, whatever the cheats. The hints offer blowing a
+  dead drone up as well as abandoning it.
+- `FPV_CHEATS_BOMB_ALWAYS` (with `FPV_CHEATS_SUPPORTED`): while cheats are
+  off, every quad carries the warhead. "Bomb installed" is locked on, and
+  `fpv_kamikaze_is_installed()` reads 1. Use it in a game whose drones are
+  all strike drones.
+- `fpv_kamikaze_set_bomb_switch_setup(1)`: the bomb arm and explode switches
+  (AUX7, AUX8) become part of the general radio setup, so the player can't
+  forget them. The full setup in F8 > Radio asks for them after the flight
+  switches. A radio whose flight switches are set but whose bomb switches
+  aren't shows as needing setup: a prompt in F8 > Fly and a hint
+  (`FPV_OVERLAY_NOTICE_BOMB_SWITCHES`). The player finishes either the
+  bomb switch setup (F8 > Kamikaze) or the full one, which now includes
+  them.
 
 ## Game controls
 
@@ -1138,7 +1297,22 @@ GPS and the barometer still measure height along the coordinate system's up.
 Spawn and `fpv_drone_reset` take the rotation you give: give a planet's
 drone its local up, or it starts tilted.
 
+## The About tab: `host_name`, `host_build`, `host_url`
 
+> **`host_url` stays empty until the user gives you the exact link.**
+> Don't build it from the mod's name, the game's name, a GitHub user name
+> or a guessed repository: the mod's repository may not exist yet, may be
+> private, or may live somewhere else, and a wrong link in F8 > About sends
+> players' bug reports to a 404. A guessed
+> `https://github.com/<user>/<game>-fpv` was shipped this way in the MW2
+> integration and returned 404. A URL you found yourself (a README, a mod
+> page) is a suggestion to put to the user, not a value to fill in. Leave
+> the field empty (`NULL` or `""`, which hides the line), note it as an
+> open item in the mod's journal, carry on with everything else, and ask
+> the user for the link in your final report. An unknown URL never blocks
+> anything else. When the user gives one, check that it loads
+> (`curl -sSL -o /dev/null -w '%{http_code}' <url>` gives 200) before
+> using it, and tell them if it doesn't.
 
 F8 > About shows libfpv's build (version, commit, dirty flag, dates,
 platform and compiler, the Betaflight and SimITL commits) and the
@@ -1150,18 +1324,14 @@ libfpv's commit but not the mod's can't be reproduced.
 ```c
 cfg.host_name  = "libfpv for Grand Theft Auto IV";  /* the mod, as players know it */
 cfg.host_build = "1.4.0 (3f2a9c1e7b0d, dirty)";     /* version + full or short commit */
-cfg.host_url   = "https://libfpv.com/games/gtaiv";  /* where players get it, report bugs */
+cfg.host_url   = "https://libfpv.com/games/gtaiv";  /* ONLY the exact link the user gave; else leave empty */
 ```
 
 - `host_name` follows "Label the mod `libfpv` inside the game" below:
   `libfpv for <the game's full name>`.
-- Don't make `host_url` up from the mod's name or a guessed repository: a
-  public repository for the mod may not exist. Fetch the URL you mean to
-  use (`curl -sSL -o /dev/null -w '%{http_code}' <url>`) and use it only
-  if it loads (HTTP 200, and the page is the mod's). If it gives a 404 or
-  any other error, leave `host_url` empty, carry on with the rest of the
-  work, and when everything else is done ask the user which URL to use.
-  An unknown URL never blocks anything else.
+- `host_url` is where players get the mod and report bugs: only the exact
+  link the user gave, checked to load. See the rule at the top of this
+  section; until then it is empty.
 - `host_build` is free text, so put everything that tells your build
   apart: the mod's version, its commit (`git rev-parse HEAD` at build time,
   not at configure time, so a new commit shows without re-running the
@@ -1240,8 +1410,10 @@ clean scan (code signing helps the most), but it costs one small file.
 - `ProductName` is the name players read (`libfpv for <the game's full
   name>`, see "Label the mod `libfpv` inside the game" below).
   `OriginalFilename` is the file's real name, and `LegalCopyright` names
-  the mod's own license holder. In `Comments`, use only a URL you've checked
-  loads (the same rule as `host_url`).
+  the mod's own license holder. In `Comments`, put a URL only if the user gave
+  it and it loads (the same rule as
+  [`host_url`](#the-about-tab-host_name-host_build-host_url)); otherwise
+  leave it out.
 - CMake: add `RC` to `project(...)` and the `.rc` files to the targets'
   sources. The MinGW toolchain files find `windres`. Make each target depend
   on the step that writes the header, and add the header's folder to its
@@ -1832,6 +2004,71 @@ hit. What worked in GTA IV:
 
 ### Input
 
+#### The overlay owns all input while it is open
+
+**This is the first thing an integration needs, before the drone flies.**
+F8 is where the player sets everything up, so it is the first thing anyone
+uses, and input leaking through it makes the mod look broken at once: the
+view spins while the player drags a slider, a click on a button fires the
+weapon or throws a grenade, the wheel switches weapons, Esc opens the
+pause menu. It leaked in more than one integration, each time through a
+channel nobody had checked (MW2: keys and the cursor were handled, mouse
+look and clicks still reached the game). Treat it as a checklist of its
+own:
+
+- **While `fpv_overlay_wants_input()` is non-zero, the game gets nothing
+  from the keyboard or the mouse,** also on foot and in its menus. Give the
+  overlay the keys (Esc, Tab, Backspace, Space, arrows, text), the cursor
+  position relative to the game window, the buttons and the wheel
+  (`fpv_overlay_mouse_move`, `fpv_overlay_mouse_button`,
+  `fpv_overlay_mouse_wheel`). The overlay draws its own cursor.
+- **Find every way the game reads input, and block each one.** A game
+  usually has several: window messages (`WM_KEY*`, `WM_CHAR`,
+  `WM_*BUTTON*`, `WM_MOUSEWHEEL`), polling (`GetAsyncKeyState`,
+  `GetKeyState`), the cursor (`GetCursorPos` against the point it
+  re-centres to), raw input (`WM_INPUT`, `GetRawInputData`), DirectInput
+  or XInput devices, an engine's own input layer (SDL events). List the
+  imports and the window procedure before deciding which to hook.
+  Blocking keys alone leaves mouse look and firing.
+- **Mouse look: the game must see no movement, and must not move the
+  cursor.** Games with a hidden cursor turn by its distance from the
+  window centre and put it back there every frame (`SetCursorPos`).
+  Skip that re-centring while the overlay is open (SA's cursor snapped
+  back to the centre otherwise), **and** report the cursor to the game as
+  still at the last point it knew, read or set (MW2 hooks `GetCursorPos`),
+  or the view turns as the player moves the overlay's cursor. Read the
+  game's mouse code first: MW2 measures from the position it last read
+  and re-centres only after it saw movement, so a fix that froze the
+  cursor only while the game was "recently re-centring" let the real
+  position through every quarter second. When the overlay closes, put the
+  cursor back at that point before the game reads it, or the view jumps
+  by the distance the cursor travelled.
+- **Mouse buttons and the wheel too, not only the keys,** and **a dropped
+  press takes its release with it.** Menus act on the release: MW2 kept
+  clicking its menu under the overlay with every press dropped and the
+  releases let through. Drop the release (and `WM_CHAR`) of every press
+  the game didn't see, even when it comes after the overlay closed. Let
+  through only the release of a press the game did see (held as the
+  overlay opened), so nothing stays down in it; a key's auto-repeat
+  (`WM_KEYDOWN` with bit 30 of lParam set) is not a new press.
+- **Button state rides on every mouse message, not only the button
+  ones.** Quake-derived window procedures (MW2's) read the buttons from
+  the `MK_*` flags in `wParam` of any mouse message, `WM_MOUSEMOVE`
+  included: with presses and releases dropped, dragging the overlay's
+  window still clicked the game on the first move. Clear the flags of the
+  buttons the game didn't see in every mouse message you pass on.
+- **The Esc that closes the overlay must not reach the game.** The overlay
+  closes on Esc by itself. SA opened its pause menu on that same press.
+  Clear the game's Esc state while the overlay is open and until Esc is
+  released.
+- **Verify it in game, channel by channel,** with the overlay open: move
+  the mouse in circles (the view stays still), click and hold every button
+  (no shot, no aim, no melee), scroll (no weapon switch), press the game's
+  keys (nothing happens), press Esc (the overlay closes, no pause menu),
+  and close the overlay (no view jump). In a level and in the game's menus.
+
+#### Keys
+
 - Forward keys to `fpv_input_key` on edges, and only while the game window
   has focus. **Take the first reading of each key as the baseline, not as a
   press.** On the developer's PC, F8 read as held down system-wide, and the
@@ -1843,10 +2080,6 @@ hit. What worked in GTA IV:
   away from S and D. On Windows, poll
   `MapVirtualKeyW(0x11 /* W scan code */, MAPVK_VSC_TO_VK)` (or read the
   scan code from `WM_KEYDOWN`) instead of the letter's VK.
-- While `fpv_overlay_wants_input()` is non-zero, take player control away
-  from the game (also on foot) and give the keys (Esc, Tab, Backspace,
-  Space, arrows) to the overlay. The overlay draws its own cursor. Feed it
-  the cursor position relative to the game window.
 - Games often have no text output you can use from a mod. A help text
   drawn through the game was also pushed off screen by the fisheye. Put
   game-specific commands in the overlay with
@@ -1867,14 +2100,6 @@ hit. What worked in GTA IV:
   character's controls until the key is up. By then the game's previous
   and current key states agree, so it sees no press. Do this for any
   libfpv key the game also uses.
-- **The Esc that closes the overlay must not reach the game.** The overlay
-  closes on Esc by itself. SA opened its pause menu on that same press.
-  Clear the game's Esc state while the overlay is open and until Esc is
-  released.
-- **Stop the game re-centring the mouse while the overlay is open.** SA
-  moves the cursor to the screen centre every frame for its mouse look, so
-  the overlay's cursor snapped back. Skip that call while the overlay is
-  open.
 - **Use your own bit to lock the player's controls.** SA's
   `CPad::DisablePlayerControls` is a bit field: scripts and cutscenes set
   their own bits. Set and clear only yours, so you never undo a script's
@@ -2341,6 +2566,17 @@ scrapes don't play a sound on every contact frame).
 - A file the test harness creates to start the autotest must be deleted
   afterwards, so a normal game start doesn't run it. A hot reload of the
   mod's core can run it again too.
+- **Clean up after every scripted test, with a timeout, not just a last
+  line.** A test that ends with a drone still out leaves the game stuck
+  in its FPV view: the soldier's controls are held, the level's script
+  waits, and the person at the PC sees a frozen game (an MW2 test left a
+  disarmed drone on the ground for half an hour, and it cost a lot: the
+  human waited, then had to ask). The mod must put away what its test
+  launched on its own: when the script runs out, its injected channels go
+  (`fpv_input_clear_channels`), and a drone it launched is stopped after a
+  short idle time (codmw2-fpv: 20 s) unless the player has taken over (a
+  key such as F7, C, R or F). Agents running tests also end each script
+  with an explicit stop and check the log that it ran.
 - Many games pause while their window doesn't have focus (GTA SA does).
   Bring the window to the front before a test, or the test only starts
   when someone clicks the game.

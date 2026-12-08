@@ -220,6 +220,9 @@ struct InputStatus {
     InputSource source = InputSource::None;
     std::string deviceName;
     bool needsSetup = false;
+    // the radio in use is set up but has no bomb arm or explode switch, and
+    // the game wants them (setBombSwitchesRequired)
+    bool bombSwitchesMissing = false;
     bool radioDetected = false;  // a mapped or unmapped radio is connected
     int deviceCount = 0;
     std::string preferredName;   // the device the pilot chose, empty: automatic
@@ -272,6 +275,9 @@ public:
     std::string preferredGuid();
     // While the wizard is reading raw sticks, flight input is held at idle.
     void setWizardActive(bool active) { m_wizardActive = active; }
+    // The game's radio setup includes the bomb switches (kamikaze builds):
+    // a set-up radio without them reports bombSwitchesMissing.
+    void setBombSwitchesRequired(bool required) { m_bombRequired = required; }
 
     // Game controls (any thread). The key of each is the game's default
     // unless setControlKey overrides it (the player's choice).
@@ -328,6 +334,7 @@ private:
     std::map<std::string, int> m_controlKeys;  // the player's keys, by name
 
     InputStatus m_status;
+    std::atomic<bool> m_bombRequired{false};
     std::string m_activeGuid;
     std::string m_preferredGuid, m_preferredName;
     bool m_preferredWasMissing = false;

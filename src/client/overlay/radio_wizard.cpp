@@ -11,9 +11,15 @@ namespace {
 constexpr float kMoveThreshold = 0.35f;  // raw units (-1..1) a stick must move to count
 }
 
-void RadioWizard::start(const RawDevice &dev) {
+void RadioWizard::start(const RawDevice &dev, bool withBombSwitches) {
     m_active = true;
     m_bombOnly = false;
+#if defined(LIBFPV_KAMIKAZE)
+    m_withBomb = withBombSwitches;
+#else
+    (void)withBombSwitches;
+    m_withBomb = false;
+#endif
     m_controls.clear();
     m_controlIndex = 0;
     m_step = Step::Rest;
@@ -160,7 +166,7 @@ int RadioWizard::channelForStep(Step s) const {
 
 RadioWizard::Step RadioWizard::lastSwitch() const {
 #if defined(LIBFPV_KAMIKAZE)
-    if (m_bombOnly) return Step::ExplodeSwitch;
+    if (m_bombOnly || m_withBomb) return Step::ExplodeSwitch;
 #endif
     return Step::OsdSwitch;
 }

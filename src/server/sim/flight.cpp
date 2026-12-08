@@ -1168,6 +1168,11 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     // aiming dot (fpv_drone_tick), unless the game draws the warhead's OSD
     WarheadState ws = m_warhead.snapshot().state;
     bfb_osd_set_aim_dot(m_active && m_warhead.config().osd && (ws == WarheadState::Armed || ws == WarheadState::Igniting));
+#else
+    // custom message 1 is the warhead state in kamikaze builds; an EEPROM
+    // shared with one (the player's data folder) may show it: it stays
+    // empty here instead of Betaflight's own text
+    bfb_osd_set_host_message(0, "");
 #endif
 
     // --- snapshot -----------------------------------------------------------

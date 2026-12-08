@@ -1363,13 +1363,38 @@ canvas), set by the first-run configuration, a diff import (which starts
 from `defaults`) and a check whenever a quad is activated or its camera
 changes, which reboots Betaflight when it changes (SimITL patch `0019`
 gives the displayport its rows). The first-run layout has an NTSC
-version (the bottom elements two rows up, the middle ones one), and a
+version (rows 12-15 three rows up, rows 5-11 one), and a
 layout still exactly libfpv's default for the other system is swapped for
 it; a player's own layout is left to Betaflight, which moves what falls
 below row 12 onto it, as a real flight controller does. The F8 OSD editor
 and `fpv_osd_draw_data` (the same grid as the video feed draws it) follow
 `osdVisibleRows()`, and so does the kamikaze build's centred OSD.
 `frame.osd` stays 30×16: rows 13 to 15 are blank on NTSC.
+
+**The default layout is the maintainer's (2026-12).** A fresh EEPROM gets
+the layout the maintainer flies their own 5" freestyler with: RSSI dBm, LQ
+and TX power top left, cell and pack voltage, current and mAh top right,
+the craft name and compass bar on the top row, throttle, flight mode and
+the flight's distances bottom right, the GPS speed and home arrow and
+distance bottom centre, timer 2 (total arming time) bottom right, the pilot
+name bottom centre, and the warhead state bottom left in kamikaze builds.
+G-force, altitude and "DISARMED" are hidden. `pilot_name` is literally
+"pilot_name", a placeholder the player replaces. Existing EEPROMs keep their
+layout.
+
+A camera shown wider than 4:3 (`presetOsdWide`: an analog camera whose
+`displayAspect`, or `aspect`, is above 1.4, such as a tiny whoop's 4:3 NTSC
+camera on a 720 x 480 DVR at 3:2) gets the layout the maintainer flies their
+Air65 II with instead, since the 4:3 one crowds its corners once stretched:
+RSSI dBm, LQ and TX power top left, pack voltage, current and mAh top right,
+the craft name in the corner, the flip arrow and warnings in the middle,
+throttle, flight mode and timer 2 bottom right and the pilot name bottom
+centre; cell voltage, crosshairs, compass, GPS speed, the home arrow and
+distances are hidden. In kamikaze builds the warhead state goes centred on
+row 3. Both layouts set the same elements, so the check on quad activation
+swaps a default layout for the camera's whenever the video system or the
+aspect changes (a `defaults` in the CLI writes the camera's one directly),
+and moves the warhead's element if it is still at another layout's default.
 
 **Three OSD profiles (2026-11).** SimITL's target built Betaflight with
 one OSD profile, so a real quad's diff with elements in profiles 2 and 3
@@ -2052,7 +2077,8 @@ libwebsockets (native), {fmt} and nlohmann/json.
 ### D36. The RC link: ExpressLRS packets, LQ and dynamic power (`src/shared/rc/rc_link.*`, patch `0013`)
 
 Before this the radio link was perfect unless the radio was unplugged
-(`radioLost`). The option (off by default) simulates
+(`radioLost`). The option (on by default, 1 W maximum with dynamic power;
+it was off at first) simulates
 an ExpressLRS link packet by packet. A real link degrades through stale
 sticks and a falling LQ before it fails, and that is what pilots learn to
 read.
@@ -2145,7 +2171,8 @@ would show Betaflight's defaults (-130 dBm, 0 mW). Patch `0014` adds
 `osdAddActiveElement` leaves out RSSI %, link quality, RSSI dBm, RSNR and
 TX power. A change rebuilds the active list on the next canvas update, the
 way a change of GPS state does. `bfb_rc_link_stats` clears the flag and
-`bfb_rc_link_release` sets it. It starts set, like the link (off). The
+`bfb_rc_link_release` sets it. It starts set, until the first
+statistics frame arrives. The
 elements' positions and visibility in the EEPROM are left alone, so the
 player's layout is kept for when the link is on. The flag is not a
 parameter group, so it survives Betaflight's reboots.
@@ -2650,6 +2677,38 @@ hover throttle): 15% right after the press, times e^(expo * dt) up to full
 (`keyboardYawExpo`, default 4, so about half a second). The runner feeds the previous step's climb rate, tilt
 and ground contact to the input manager (`HoverFeedback`).
 
+### D50. Cheats: a game can make the flight real (`fpv_cheats_*`)
+
+**Decision.** A game opts in with `fpv_cheats_set_support(FPV_CHEATS_SUPPORTED)`.
+F8 > Fly then shows "Enable cheats", off by default and saved in
+`settings.json`. While it is off, libfpv applies the locks at the point of use
+(damage, battery drain, RC link, wind at 1x, the video feed's noise and
+resolution effects; no repair, respawn, pause, time scale, collision view, or
+quad/preset change with a drone out). The player's settings are never
+overwritten: effective-value helpers (`Lib::eff*`) combine them with the lock,
+so turning cheats on gives the old choices back. Games that never opt in
+behave as if cheats were always on, ignore the saved value and never show
+the checkbox. The game enforces its own part (no R respawn, Y, chase view),
+reading `fpv_cheats_enabled()`. R with cheats off shows
+`FPV_OVERLAY_NOTICE_NO_RESPAWN`; holding R, or F7 while flying, abandons
+the drone (the game leaves a wreck with no radio link) and shows
+`FPV_OVERLAY_NOTICE_ABANDONED`. F7 abandons rather than taking the goggles
+off: with cheats off there is no recall, and a pilot who walked away and
+pressed F7 expected a fresh drone where they stand, not the old one back
+(user, 2026-12-08). F keeps the drone, as everywhere.
+
+**Why.** The first game with drones as part of its rules (a military
+shooter) needed every drone to be spent, while every other integration is a
+sandbox. An opt-in keeps the sandbox games exactly as they were.
+
+**Multiplayer (decided, not built).** The cheat state is a local setting.
+A multiplayer game will send each player's `fpv_cheats_enabled()` to the
+server and the other players, and the server will either block players with
+cheats on or allow cheats for the session (a server setting). libfpv stays
+out of the networking; the game carries the state.
+
+**Reversing it.** Drop the call in the game: everything is as before.
+
 ## Sensors
 
 ### D22. GPS and barometer
@@ -2820,8 +2879,13 @@ the CLI, which upstream lacks (the Configurator moves it over MSP), so the
 overlay's OSD tab ("Bomb status") and scripts can place it too. Betaflight
 then layers it like any element, as the pilot name became one after
 patch 0003. The text is centred in a 10-character field so it stays put as
-it changes, the field defaults to columns 10..19 of row 3, and EEPROM
-upgrade `bomb-osd-4` shows it there unless the player already placed it.
+it changes, the field defaults to columns 0..9 of the bottom row, or
+columns 10..19 of row 3 with a 3:2 camera's layout (it was there on every
+camera until the default layout became the maintainer's own, D15), and EEPROM upgrade `bomb-osd-4` shows it there unless the player
+already placed it. Plain builds set the element's host text to "" every
+step: the players' data folder is shared between games, so an EEPROM a
+kamikaze build set up can show the element in a plain one, where it would
+otherwise draw Betaflight's own message.
 Blinking is 1 Hz because Betaflight redraws the simulated OSD only every
 ~0.3 s. After the blast libfpv blanks the grid itself. Both can be
 turned off (`FPV_KAMIKAZE_NO_OSD`) for games that draw their own, and
@@ -2894,3 +2958,22 @@ range checks, `settings.json` across a restart, support masks and
 fallback), the bomb switches' setup and merge in `fpv_wizard_tests`, and
 `fpv_standalone --kamikaze-demo`, which after the strike checks no view,
 a held view, an early respawn cancelling the timer and 0 s with Nothing.
+
+### D51. Cheats in strike games; bomb switches in the general radio setup
+
+**Decision.** In kamikaze builds, cheats off also removes the ending's
+cutscene view (read as signal lost). The ending's respawn stays: the blast
+spent the drone, so the one that follows is new, not repaired (changed
+2026-12-08 at the maintainer's request; it was taken away at first, read as
+recall or nothing).
+`FPV_CHEATS_BOMB_ALWAYS` locks the warhead on while cheats are off. A game
+can call `fpv_kamikaze_set_bomb_switch_setup(1)`: the full radio setup then
+asks for AUX7/AUX8 after the flight switches, and a radio mapped without
+them shows as needing setup (Fly tab prompt, `FPV_OVERLAY_NOTICE_BOMB_SWITCHES`
+hint). Either the bomb switch setup or the full setup finishes it.
+
+**Why.** In a game whose drones are all strike drones, a player who set up
+the radio in another game would otherwise fly with no way to arm the
+warhead, and only find out over the target.
+
+**Reversing it.** Don't pass the flag or make the call.

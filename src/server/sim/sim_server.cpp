@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <map>
 #include <sstream>
 
 #include "config/bf_config.h"
@@ -135,11 +136,11 @@ std::string SimServer::cliRun(const std::string &script) {
 // libfpv's first-run configuration plus the preset's own tune and the
 // game's default diff, applied to the active EEPROM.
 void SimServer::applyFirstRunConfig(const DronePreset &p) {
-    std::string script = betaflightFirstRunScript(presetNtsc(p));
+    std::string script = betaflightFirstRunScript(presetNtsc(p), presetOsdWide(p));
     if (!p.betaflightDiff.empty()) {
         DiffImport imp = buildDiffImport(p.betaflightDiff, presetNtsc(p));
         // the preset tune replaces Betaflight defaults; keep libfpv's OSD/modes
-        script = imp.script + betaflightFirstRunScript(presetNtsc(p));
+        script = imp.script + betaflightFirstRunScript(presetNtsc(p), presetOsdWide(p));
     }
     if (!m_cfg.defaultDiff.empty()) {
         // the game's setup goes on top: without the import's own reset to
@@ -274,35 +275,66 @@ bool SimServer::exportStaleDiffs() {
     return true;
 }
 
+// `set` lines' values by setting name ("osd_vbat_pos" -> "2103"), from a
+// script or the CLI's `get` output.
+static std::map<std::string, std::string> settingValues(const std::string &text) {
+    std::map<std::string, std::string> v;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("set ", 0) == 0) line.erase(0, 4);
+        size_t eq = line.find(" = ");
+        if (eq == std::string::npos || line.find(' ') < eq) continue;
+        v[line.substr(0, eq)] = line.substr(eq + 3, line.find_first_of(" \t", eq + 3) - (eq + 3));
+    }
+    return v;
+}
+
 // Betaflight's video system follows the quad's camera, as on a real flight
 // controller set up for it: NTSC shows 13 OSD rows (SimITL patch 0019), and
 // Betaflight moves elements below the last row up to it at boot. libfpv's
-// own default layout, untouched, is swapped for the one made for the new
-// system. True when it changed: Betaflight must reboot.
+// own default layout follows it too, and the aspect the camera is shown at
+// (4:3 or 3:2): a layout still exactly one of libfpv's defaults is swapped
+// for the camera's. True when anything changed: Betaflight must reboot.
 bool SimServer::syncVideoSystem(const DronePreset &p) {
-    bool ntsc = presetNtsc(p);
-    std::string out = cliRun("get vcd_video_system");
+    bool ntsc = presetNtsc(p), wide = presetOsdWide(p);
     const char *want = ntsc ? "NTSC" : "PAL";
-    if (out.find(std::string("= ") + want) != std::string::npos) return false;
-    std::string script = std::string("set vcd_video_system = ") + want + "\n";
-    // is the layout still libfpv's default for the other system?
-    std::vector<std::string> other;
-    {
-        std::istringstream in(betaflightOsdLayout(!ntsc));
-        for (std::string line; std::getline(in, line);) other.push_back(line);
-    }
+    std::string script;
+    if (cliRun("get vcd_video_system").find(std::string("= ") + want) == std::string::npos)
+        script += std::string("set vcd_video_system = ") + want + "\n";
+
+    // every default layout sets the same elements: one `get` reads them all
+    const std::string layout = betaflightOsdLayout(ntsc, wide);
     std::string gets;
-    for (const std::string &line : other) {
-        size_t eq = line.find(" = ");
-        if (line.rfind("set ", 0) == 0 && eq != std::string::npos) gets += "get " + line.substr(4, eq - 4) + "\n";
-    }
-    std::string current = cliRun(gets);
-    bool untouched = true;
-    for (const std::string &line : other) {
-        if (line.rfind("set ", 0) == 0 && current.find(line.substr(4)) == std::string::npos) untouched = false;
-    }
-    if (untouched) script += betaflightOsdLayout(ntsc);
-    FPV_LOGI("Betaflight video system: %s (%s)", want, untouched ? "default OSD layout moved" : "OSD layout kept");
+    for (const auto &kv : settingValues(layout)) gets += "get " + kv.first + "\n";
+#if defined(LIBFPV_KAMIKAZE)
+    gets += "get osd_custom_msg0_pos\n";
+#endif
+    std::map<std::string, std::string> current = settingValues(cliRun(gets));
+    auto isCurrent = [&](const std::string &lines) {
+        for (const auto &kv : settingValues(lines)) {
+            auto it = current.find(kv.first);
+            if (it == current.end() || it->second != kv.second) return false;
+        }
+        return true;
+    };
+    // a default made for another camera: swapped (or, for the warhead's
+    // element, moved); the player's own layout is left alone
+    auto otherDefault = [&](std::string (*made)(bool, bool)) {
+        for (bool n : {false, true})
+            for (bool w : {false, true})
+                if ((n != ntsc || w != wide) && isCurrent(made(n, w))) return true;
+        return false;
+    };
+    bool moved = !isCurrent(layout) && otherDefault([](bool n, bool w) { return betaflightOsdLayout(n, w); });
+    if (moved) script += layout;
+#if defined(LIBFPV_KAMIKAZE)
+    const std::string bomb = betaflightBombOsdLine(ntsc, wide);
+    if (!isCurrent(bomb) && otherDefault([](bool n, bool w) { return betaflightBombOsdLine(n, w); })) script += bomb;
+#endif
+    if (script.empty()) return false;
+    FPV_LOGI("Betaflight video system: %s, %s OSD (%s)", want, wide ? "3:2" : "4:3",
+             moved ? "default OSD layout moved" : "OSD layout kept");
     cliRun(script + "save noreboot");
     return true;
 }
@@ -371,7 +403,7 @@ void SimServer::ensureEssentials(const DronePreset &p, bool reboot) {
         // where the player put it if it is shown already
         std::string out = cliRun("get osd_custom_msg0_pos");
         size_t pos = out.find("osd_custom_msg0_pos = ");
-        if (pos == std::string::npos || !(std::atoi(out.c_str() + pos + 22) & 0x800)) script += betaflightBombOsdLine();
+        if (pos == std::string::npos || !(std::atoi(out.c_str() + pos + 22) & 0x800)) script += betaflightBombOsdLine(presetNtsc(p), presetOsdWide(p));
     }
 #endif
     if (next <= upgradeIndex("crashflip-tune-5")) {

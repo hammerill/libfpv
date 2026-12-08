@@ -579,8 +579,13 @@ static void fpv_video_d3d9__sampler(IDirect3DDevice9 *dev, DWORD stage, IDirect3
     dev->SetSamplerState(stage, D3DSAMP_SRGBTEXTURE, FALSE);
 }
 
-static void fpv_video_d3d9__quad(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, IDirect3DPixelShader9 *ps) {
-    static const float q[4][4] = {{-1, 1, 0, 1}, {1, 1, 0, 1}, {-1, -1, 0, 1}, {1, -1, 0, 1}};
+/* Over the whole bound target of w x h. Direct3D 9 puts pixel centres on whole screen
+   coordinates, so a quad from -1 to 1 has its edges on the first row's and column's
+   centres, and they go undrawn (the game's frame shows through a line at the top and at
+   the left): the quad is moved half a pixel up and left, its edges between pixels. */
+static void fpv_video_d3d9__quad(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, IDirect3DPixelShader9 *ps, int w, int h) {
+    float dx = 1.0f / (float)w, dy = 1.0f / (float)h;
+    const float q[4][4] = {{-1 - dx, 1 + dy, 0, 1}, {1 - dx, 1 + dy, 0, 1}, {-1 - dx, -1 + dy, 0, 1}, {1 - dx, -1 + dy, 0, 1}};
     dev->SetVertexDeclaration(v->decl);
     dev->SetVertexShader(v->vs);
     dev->SetPixelShader(ps);
@@ -752,7 +757,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
                 fpv_video_d3d9__sampler(dev, 4, ui, 1);
                 c[0][0] = (float)sw, c[0][1] = (float)sh;
                 dev->SetPixelShaderConstantF(0, &c[0][0], 27);
-                fpv_video_d3d9__quad(v, dev, v->ps[4]);
+                fpv_video_d3d9__quad(v, dev, v->ps[4], sw, sh);
                 /* reading it: the lens and the UI are done */
                 c[25][0] = 1.0f;
                 memset(c[22], 0, sizeof c[22]);
@@ -790,7 +795,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
                 c[24][0] = vf->chroma_boost, c[24][1] = vf->chroma_tint[0], c[24][2] = vf->chroma_tint[1],
                 c[24][3] = vf->hue_sweep;
             dev->SetPixelShaderConstantF(0, &c[0][0], 27);
-            fpv_video_d3d9__quad(v, dev, v->ps[mode]);
+            fpv_video_d3d9__quad(v, dev, v->ps[mode], w, h);
             v->cur = next;
             v->have = 1;
             v->field = vf->field;
@@ -807,7 +812,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
                          {res && mode == 1 ? active : 0.0f, (float)(vf->field_parity & 1), (float)fb_h, 0},
                          {(float)w, (float)h, 0, 0}};
         dev->SetPixelShaderConstantF(0, &c[0][0], 3);
-        fpv_video_d3d9__quad(v, dev, v->ps[3]);
+        fpv_video_d3d9__quad(v, dev, v->ps[3], (int)fb_w, (int)fb_h);
     }
 
     /* restore state (the render target first: setting it resets the viewport) */

@@ -339,8 +339,21 @@ void testOverlayLayout() {
     struct Display {
         float w, h, scale;
     } const displays[] = {{1280, 720, 1.0f}, {1920, 1080, 1.5f}, {1280, 720, 1.5f}, {800, 600, 1.0f}};
-    const int hints[] = {FPV_OVERLAY_NOTICE_SIGNAL_LOST, FPV_OVERLAY_NOTICE_ARMING, FPV_OVERLAY_NOTICE_UPSIDE_DOWN,
-                         FPV_OVERLAY_NOTICE_CRASHED, FPV_OVERLAY_NOTICE_BATTERY_EMPTY, FPV_OVERLAY_NOTICE_PILOT_VIEW};
+    const int hints[] = {FPV_OVERLAY_NOTICE_SIGNAL_LOST, FPV_OVERLAY_NOTICE_ARMING,     FPV_OVERLAY_NOTICE_UPSIDE_DOWN,
+                         FPV_OVERLAY_NOTICE_CRASHED,     FPV_OVERLAY_NOTICE_BATTERY_EMPTY, FPV_OVERLAY_NOTICE_PILOT_VIEW,
+                         FPV_OVERLAY_NOTICE_NO_RESPAWN,  FPV_OVERLAY_NOTICE_ABANDONED
+#if defined(LIBFPV_KAMIKAZE)
+                         ,
+                         FPV_OVERLAY_NOTICE_BOMB_SWITCHES
+#endif
+    };
+    // a game with cheats (the Fly tab's checkbox; the exploration flips it,
+    // so every tab is seen locked and unlocked) and the bomb switches in its
+    // radio setup
+    fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);
+#if defined(LIBFPV_KAMIKAZE)
+    fpv_kamikaze_set_bomb_switch_setup(1);
+#endif
     for (const Display &d : displays) {
         g_layoutLogs.clear();
         fpv_overlay_set_display(d.w, d.h, d.scale);
@@ -394,6 +407,11 @@ void testOverlayLayout() {
               g_layoutLogs.size());
     }
     s.destroy();
+    fpv_cheats_set_enabled(0);
+    fpv_cheats_set_support(0);
+#if defined(LIBFPV_KAMIKAZE)
+    fpv_kamikaze_set_bomb_switch_setup(0);
+#endif
     fpv_global_terminate();
     init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));  // as the other tests have it
 }
@@ -859,6 +877,10 @@ void testDefaultDiff() {
 // with another EEPROM layout (docs/VITA.md). One such build's text is
 // imported here once, as it is; a real quad's diff as Import & CLI does.
 void testDiffTransfer() {
+#if defined(__EMSCRIPTEN__)
+    // a browser keeps no diffs: its storage is never copied to another build
+    return;
+#endif
     namespace fs = std::filesystem;
     auto cli = [](const char *cmd) {
         char *o = nullptr;
@@ -946,8 +968,9 @@ void testDiffTransfer() {
 }
 
 // libfpv's first-run setup: a new quad arms at any attitude (small_angle,
-// a drone in a game often lands on its side or upside down), and
-// Betaflight's FPV camera angle (FPV ANGLE MIX mode) follows the uptilt.
+// a drone in a game often lands on its side or upside down),
+// Betaflight's FPV camera angle (FPV ANGLE MIX mode) follows the uptilt,
+// and a camera shown at 3:2 gets the OSD layout made for it.
 void testFirstRunSmallAngleCameraAngle() {
     namespace fs = std::filesystem;
     auto activate = [](const char *preset) {
@@ -960,8 +983,8 @@ void testFirstRunSmallAngleCameraAngle() {
     const char *fresh = "betafpv-air65-ii", *other = "freestyler-5";
     fs::path eeprom = fs::path(g_dataDir) / "eeprom";
     activate(other);
-    fs::remove(eeprom / (std::string(fresh) + ".eeprom"));
-    fs::remove(eeprom / (std::string(fresh) + ".eeprom.upgrade"));
+    for (const char *ext : {".eeprom", ".eeprom.upgrade", ".eeprom.source", ".diff.txt"})
+        fs::remove(eeprom / (std::string(fresh) + ext));
     activate(fresh);
     char *o = nullptr;
     CHECK(fpv_cli_exec("get small_angle\nget fpv_mix_degrees\n", &o) == FPV_OK, "get: %s", fpv_last_error());
@@ -971,6 +994,29 @@ void testFirstRunSmallAngleCameraAngle() {
     size_t mix = got.find("fpv_mix_degrees = ");
     CHECK(mix != std::string::npos && std::atoi(got.c_str() + mix + 18) > 0, "fpv_mix_degrees from the uptilt: %s",
           got.c_str());
+
+    // its camera is NTSC shown at 3:2: the 3:2 layout on 13 rows (shown =
+    // 0x800 | row << 5 | column)
+    auto pos = [](const char *name) {
+        char *out = nullptr;
+        fpv_cli_exec((std::string("get ") + name + "\n").c_str(), &out);
+        std::string text = out ? out : "";
+        fpv_free(out);
+        size_t at = text.find(std::string(name) + " = ");
+        return at == std::string::npos ? -1 : std::atoi(text.c_str() + at + std::strlen(name) + 3);
+    };
+    CHECK(pos("osd_tim_2_pos") == (0x800 | 12 << 5 | 23), "timer 2 bottom right: %d", pos("osd_tim_2_pos"));
+    CHECK(pos("osd_pilot_name_pos") == (0x800 | 12 << 5 | 10), "pilot name bottom centre: %d",
+          pos("osd_pilot_name_pos"));
+    CHECK(pos("osd_vbat_pos") == (0x800 | 1 << 5 | 23), "voltage top right: %d", pos("osd_vbat_pos"));
+    CHECK(!(pos("osd_compass_bar_pos") & 0x800), "no compass bar on 3:2");
+#if defined(LIBFPV_KAMIKAZE)
+    CHECK(pos("osd_custom_msg0_pos") == (0x800 | 3 << 5 | 10), "warhead state on row 3: %d",
+          pos("osd_custom_msg0_pos"));
+#else
+    // custom message 1 is the warhead state in kamikaze builds: hidden here
+    CHECK(!(pos("osd_custom_msg0_pos") & 0x800), "custom message 1 hidden: %d", pos("osd_custom_msg0_pos"));
+#endif
 }
 
 void testSecondDroneRejected() {
@@ -3372,10 +3418,14 @@ void testOsdRefresh() {
     s.run(5.0f);  // past the boot logo
     auto osdPos = [](int x, int y) { return (x & 31) | ((y & 31) << 5) | (1 << 11); };
     // the horizon's position is the top of its 9 rows, the level line is
-    // 4 rows lower: on the crosshair row (7), as Betaflight's default
+    // 4 rows lower: on the crosshair row (7), as Betaflight's default. The
+    // RC link (on by default) shows its elements, which earlier tests may
+    // have left on the throttle's row: they go, so they don't draw over it.
     std::string cmd = "set osd_ah_pos = " + std::to_string(osdPos(14, 3)) + "\n" +
                       "set osd_ah_sbar_pos = " + std::to_string(osdPos(14, 7)) + "\n" +
-                      "set osd_throttle_pos = " + std::to_string(osdPos(1, 1)) + "\nsave";
+                      "set osd_throttle_pos = " + std::to_string(osdPos(1, 1)) + "\n" +
+                      "set osd_rssi_pos = 0\nset osd_link_quality_pos = 0\nset osd_rssi_dbm_pos = 0\n" +
+                      "set osd_rsnr_pos = 0\nset osd_link_tx_power_pos = 0\nsave";
     char *out = nullptr;
     CHECK(fpv_cli_exec(cmd.c_str(), &out) == FPV_OK, "osd setup: %s", fpv_last_error());
     fpv_free(out);
@@ -4430,6 +4480,90 @@ void testRespawnFromWater() {
     fpv_material_set(7, &def);
 }
 
+// Cheats (fpv_cheats_*): a game that has them locks the flight to the real
+// thing while the player has them off, and gives the player's own choices
+// back when they turn them on.
+void testCheats() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    float p[3];
+    h.pos(0, 0, 0, p);
+    CHECK(fpv_cheats_enabled() == 1, "a game without cheats always has them on");
+    // the player turned everything off before
+    fpv_sim_set_options(FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN);
+    fpv_rc_link_config rc, rcBefore;
+    fpv_rc_link_config_defaults(&rcBefore);
+    fpv_rc_link_get_config(&rcBefore);
+    fpv_rc_link_config_defaults(&rc);
+    rc.enabled = 0;
+    fpv_rc_link_set_config(&rc);
+    CHECK(fpv_cheats_set_support(FPV_CHEATS_SUPPORTED) == FPV_OK, "support");
+    CHECK(fpv_cheats_enabled() == 0, "cheats are off by default");
+    CHECK(fpv_sim_get_options() == (FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN), "the player's choice is kept (%u)",
+          fpv_sim_get_options());
+    Session s;
+    s.spawn(p);
+    s.run(0.5f);
+    fpv_drone_damage_props(s.drone, 0, 1.0f);
+    s.run(0.3f);
+    CHECK(s.f.motors[0].prop_damage >= 1, "cheats off: props break whatever the player chose (%.2f)",
+          s.f.motors[0].prop_damage);
+    fpv_rc_link_state st{};
+    st.struct_size = sizeof st;
+    fpv_rc_link_get_state(&st);
+    CHECK(st.enabled, "cheats off: the RC link is simulated");
+    CHECK(fpv_cheats_set_enabled(1) == FPV_OK && fpv_cheats_enabled() == 1, "the player turns cheats on");
+    fpv_drone_repair(s.drone);
+    s.run(0.5f);
+    fpv_drone_damage_props(s.drone, 1, 1.0f);
+    s.run(0.3f);
+    CHECK(s.f.motors[1].prop_damage < 0.01f, "cheats on: the player's no-damage is back (%.2f)",
+          s.f.motors[1].prop_damage);
+    fpv_rc_link_get_state(&st);
+    CHECK(!st.enabled, "cheats on: the player's perfect link is back");
+    fpv_cheats_set_enabled(0);
+#if defined(LIBFPV_KAMIKAZE)
+    fpv_kamikaze_set_installed(0);
+    fpv_kamikaze_config k;
+    fpv_kamikaze_config_defaults(&k);
+    k.ending_view = FPV_KAMIKAZE_VIEW_CUTSCENE;
+    k.ending_then = FPV_KAMIKAZE_THEN_RESPAWN;
+    fpv_kamikaze_set_config(&k);
+    fpv_kamikaze_get_config(&k);
+    CHECK(k.ending_view == FPV_KAMIKAZE_VIEW_SIGNAL_LOST && k.ending_then == FPV_KAMIKAZE_THEN_RESPAWN,
+          "cheats off: no cutscene, the respawn stays (a new drone) (%u, %u)", k.ending_view, k.ending_then);
+    CHECK(fpv_kamikaze_is_installed() == 0, "the bomb is the player's without FPV_CHEATS_BOMB_ALWAYS");
+    fpv_cheats_set_support(FPV_CHEATS_SUPPORTED | FPV_CHEATS_BOMB_ALWAYS);
+    CHECK(fpv_kamikaze_is_installed() == 1, "FPV_CHEATS_BOMB_ALWAYS: every quad carries it");
+    fpv_cheats_set_enabled(1);
+    CHECK(fpv_kamikaze_is_installed() == 0, "cheats on: the player's choice again");
+    fpv_kamikaze_get_config(&k);
+    CHECK(k.ending_view == FPV_KAMIKAZE_VIEW_CUTSCENE && k.ending_then == FPV_KAMIKAZE_THEN_RESPAWN,
+          "cheats on: the player's ending again (%u, %u)", k.ending_view, k.ending_then);
+    fpv_kamikaze_config_defaults(&k);
+    fpv_kamikaze_set_config(&k);
+    fpv_cheats_set_enabled(0);
+#endif
+    // the overlay with cheats locked, and the game's notice
+    fpv_overlay_set_display(1280, 720, 1.0f);
+    fpv_overlay_show_notice(FPV_OVERLAY_NOTICE_NO_RESPAWN);
+    const fpv_draw_data *dd = nullptr;
+    for (int i = 0; i < 3; i++) dd = fpv_overlay_render(0.016f);
+    CHECK(dd && dd->total_vertex_count > 100, "the no-respawn notice shows");
+    fpv_overlay_show_notice(FPV_OVERLAY_NOTICE_ABANDONED);
+    for (int i = 0; i < 3; i++) dd = fpv_overlay_render(0.016f);
+    CHECK(dd && dd->total_vertex_count > 100, "the abandoned notice shows");
+    fpv_overlay_set_open(1);
+    for (int i = 0; i < 3; i++) dd = fpv_overlay_render(0.016f);
+    fpv_overlay_set_open(0);
+    s.destroy();
+    fpv_cheats_set_support(0);
+    CHECK(fpv_cheats_enabled() == 1, "support withdrawn: cheats on again");
+    fpv_cheats_set_enabled(0);  // the saved choice back to its default
+    fpv_cheats_set_support(0);
+    fpv_sim_set_options(0);
+    fpv_rc_link_set_config(&rcBefore);
+}
+
 // The pilot's features: only what the game supports, the player's choice.
 void testPilotConfig() {
     fpv_pilot_config c{};
@@ -4619,14 +4753,18 @@ void testHints() {
     fpv_set_view(FPV_VIEW_FPV);
 }
 
-// The RC link (D36): off by default; on, Betaflight's OSD shows ELRS's
+// The RC link (D36): on by default (1 W, dynamic power); on, Betaflight's OSD shows ELRS's
 // link statistics, and out of range the packets stop: RXLOSS, failsafe.
 void testRcLink() {
     Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
     loadWorld(makeLevel(h, 300, 0));
     fpv_rc_link_config c;
     fpv_rc_link_config_defaults(&c);
-    CHECK(fpv_rc_link_get_config(&c) == FPV_OK && !c.enabled, "the RC link is off by default");
+    CHECK(fpv_rc_link_get_config(&c) == FPV_OK && c.enabled, "the RC link is on by default");
+    CHECK(c.mode == FPV_RC_LINK_2G4_500HZ && c.max_power_mw == 1000 && c.dynamic_power,
+          "default: 500 Hz, 1 W max, dynamic power (%u, %u mW, %d)", c.mode, c.max_power_mw, c.dynamic_power);
+    c.enabled = 0;
+    CHECK(fpv_rc_link_set_config(&c) == FPV_OK, "turn the link off: %s", fpv_last_error());
     fpv_rc_link_state st{};
     st.struct_size = sizeof st;
     Session s;
@@ -5096,6 +5234,7 @@ int main(int argc, char **argv) {
         {"boot_logo_on_spawn", testBootLogoOnSpawn},
         {"osd_refresh", testOsdRefresh},
         {"sim_options", testSimOptions},
+        {"cheats", testCheats},
         {"pilot_config", testPilotConfig},
         {"video_host_raycast", testVideoHostRaycast},
         {"rc_link", testRcLink},

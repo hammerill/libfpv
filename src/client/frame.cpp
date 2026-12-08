@@ -370,14 +370,14 @@ static bool worldRay(double simTime, Vec3 o, Vec3 d, float maxDist, float &t, Ve
 // the next simulation steps.
 static void refreshWind(const FlightSnapshot &s, float frameDt) {
     Lib &L = lib();
-    if (!L.settings.windEnabled || !s.active) {
+    if (!effWindEnabled() || !s.active) {
         L.windProbe.reset();
         L.server->setWind({});
         return;
     }
     auto ray = [&](Vec3 o, Vec3 d, float maxDist, float &t, Vec3 &n) { return worldRay(s.simTime, o, d, maxDist, t, n); };
     WindAmbient ambient = L.windSet ? L.windAmbient : WindAmbient{};
-    L.server->setWind(L.windProbe.update(frameDt, s.pos, ambient, L.settings.windStrength, L.windSources, ray));
+    L.server->setWind(L.windProbe.update(frameDt, s.pos, ambient, effWindStrength(), L.windSources, ray));
 }
 
 // Where the ear is when the drone is heard from the pilot: the game's
@@ -520,7 +520,7 @@ static void updateHintTimers(const FlightSnapshot &cur, const fpv_frame &f, bool
     count(h.upsideDown, onBack && !cur.crashed && !cur.turtle);
 
     int cells = std::max<int>(1, (int)f.battery.cell_count);
-    count(h.batteryEmpty, L.settings.batteryDrain && f.battery.cell_count > 0 &&
+    count(h.batteryEmpty, effBatteryDrain() && f.battery.cell_count > 0 &&
                               cur.batVoltage / cells < kEmptyCellVolts);
 }
 
@@ -751,8 +751,8 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         vin.link.dopplerHz = cur.videoDoppler;
         vin.lost = cur.active && cur.videoRxDbm < -150.0f;
         bool feed = (L.config.flags & FPV_INIT_VIDEO_FEED) != 0;  // the game draws it
-        vin.noise = feed && L.settings.videoNoise;
-        vin.resolution = feed && L.settings.videoResolution;
+        vin.noise = feed && effVideoNoise();
+        vin.resolution = feed && effVideoResolution();
         vin.osdStyle = L.settings.osdStyle;
         vin.cellVoltage = f.battery.cell_voltage > 0 ? f.battery.cell_voltage : 4.0f;
         float throttle = 0;
@@ -769,7 +769,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         // lost, no colour: signal_strength 0), or a digital one well past
         // its sensitivity (frozen most of the time, or all blocks). Not a
         // destroyed transmitter.
-        bool rcLost = cur.failsafe && L.settings.rcLink;
+        bool rcLost = cur.failsafe && effRcLink();
         bool pictureGone = vin.noise && !vin.lost &&
                            (p.vtx.digital ? cur.videoRxDbm < p.vtx.sensitivityDbm - kDigitalGoneDb
                                           : cur.videoSignal <= 0.0f);

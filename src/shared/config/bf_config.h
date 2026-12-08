@@ -15,14 +15,18 @@ namespace fpv {
 // power-on grace, MSP receiver, OSD.
 std::string betaflightBaseDefaults();
 // The out-of-the-box tune for a fresh EEPROM: base defaults + modes on
-// AUX2-6 + a readable OSD layout (for an NTSC camera's 13 rows, or 16).
-std::string betaflightFirstRunScript(bool ntsc = false);
-// libfpv's default OSD layout as `set` lines: for NTSC's 13 rows or PAL's 16.
-std::string betaflightOsdLayout(bool ntsc);
+// AUX2-6 + a readable OSD layout (for an NTSC camera's 13 rows, or 16;
+// `wide`: for a picture shown at 3:2, as a tiny whoop's DVR shows it).
+std::string betaflightFirstRunScript(bool ntsc = false, bool wide = false);
+// libfpv's default OSD layout as `set` lines: for NTSC's 13 rows or PAL's
+// 16, made for a 4:3 picture or (`wide`) a 3:2 one. Every variant sets the
+// same elements.
+std::string betaflightOsdLayout(bool ntsc, bool wide = false);
 #if defined(LIBFPV_KAMIKAZE)
-// Where the warhead state goes: Betaflight's custom message 1 element,
-// centred on row 3 (a `set` line).
-std::string betaflightBombOsdLine();
+// Where the warhead state goes: Betaflight's custom message 1 element, at
+// the bottom left on 4:3, centred on row 3 on 3:2 (a `set` line). Plain
+// builds leave the element hidden and draw nothing in it (Flight::step).
+std::string betaflightBombOsdLine(bool ntsc = false, bool wide = false);
 #endif
 
 // A mode switch libfpv sets up: Betaflight box id (permanent id, as the
@@ -48,8 +52,9 @@ struct CliFilterResult {
 // Rewrites save/defaults/exit to their no-reboot forms and refuses
 // commands that make no sense in a simulator (bootloader, passthrough...).
 // ntsc: the quad's camera, for what a `defaults` turns into (libfpv's first-run
-// configuration keeps Betaflight's video system with the camera).
-CliFilterResult filterCliCommands(const std::string &commands, bool ntsc = false);
+// configuration keeps Betaflight's video system with the camera); wide: its
+// picture is shown at 3:2 (the OSD layout made for it).
+CliFilterResult filterCliCommands(const std::string &commands, bool ntsc = false, bool wide = false);
 
 struct DiffImport {
     std::string script;                // full script to execute

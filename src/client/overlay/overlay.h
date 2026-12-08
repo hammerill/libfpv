@@ -51,6 +51,8 @@ public:
 
     // Shows one of the notices now (FPV_OVERLAY_NOTICE_*), seen before or not.
     void previewNotice(int notice);
+    // fpv_overlay_show_notice: the game's own event, every time
+    void showNotice(int notice);
     // Open, or a notice that takes the mouse and keys (the runtime's) is up.
     bool wantsInput() const { return m_open || runtimeNoticeUp(); }
 
@@ -60,6 +62,8 @@ private:
     void buildUi();
     void tabFly();
     void windSection();
+    void cheatsSection();
+    void bombSwitchesPrompt(const InputStatus &st);
     void pilotSection();
     void tabRadio();
     void tabDrone();
@@ -152,7 +156,8 @@ private:
 
     // per kHints entry: its situation happened, not yet acknowledged; and
     // how long its box stays up with the overlay closed, s
-    static constexpr int kHintCount = 6;
+    static constexpr int kHintCount = 9;
+    float m_bombSwitchesMissingFor = 0;  // s, the bomb switches hint
     bool m_hint[kHintCount] = {};
     float m_hintToast[kHintCount] = {};
     std::string m_armingWhy;  // the won't arm hint: Betaflight's flags then

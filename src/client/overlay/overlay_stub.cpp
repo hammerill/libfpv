@@ -26,6 +26,7 @@ const fpv_draw_data *Overlay::render(float) { return nullptr; }
 bool Overlay::fontTexture(fpv_texture &) { return false; }
 void Overlay::notifyUnmappedRadio(const std::string &) {}
 void Overlay::previewNotice(int) {}
+void Overlay::showNotice(int) {}
 bool Overlay::runtimeNoticeUp() const { return false; }
 
 }  // namespace fpv

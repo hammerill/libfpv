@@ -201,6 +201,18 @@ void bulletText(const char *fmt, ...) {
 // Text, TextDisabled and TextColored wrap at the window's edge from here.
 void beginWrap() { ImGui::PushTextWrapPos(0.0f); }
 
+// The game's radio setup includes the bomb switches (fpv_kamikaze_set_bomb_switch_setup).
+bool bombSwitchesInSetup() {
+#if defined(LIBFPV_KAMIKAZE)
+    return lib().bombSwitchSetup;
+#else
+    return false;
+#endif
+}
+
+// Under a setting the game's cheats lock (fpv_cheats_*).
+void lockedNote() { ImGui::TextDisabled("Locked: cheats are off (Fly tab)."); }
+
 void sectionTitle(const char *t) {
     ImGui::Spacing();
     ImGui::TextColored(ImVec4(0.55f, 0.8f, 1.0f, 1.0f), "%s", t);
@@ -466,13 +478,24 @@ void Overlay::tabFly() {
                 ImGui::SetTooltip("The video transmitter's health: hard hits, fire and blasts bend its antenna and "
                                   "crack its connector, and the picture breaks up sooner. Repair fixes it.");
         }
-        if (ImGui::Button("Repair")) fpv_drone_repair(&L.drone);
-        ImGui::SameLine();
-        if (ImGui::Button("Respawn")) respawnDrone();
-        ImGui::SameLine();
-        bool paused = L.server->paused();
-        if (ui::checkbox("Pause", &paused)) L.server->setPaused(paused);
+        if (!cheatsLocked()) {
+            if (ImGui::Button("Repair")) fpv_drone_repair(&L.drone);
+            ImGui::SameLine();
+            if (ImGui::Button("Respawn")) respawnDrone();
+            ImGui::SameLine();
+            bool paused = L.server->paused();
+            if (ui::checkbox("Pause", &paused)) L.server->setPaused(paused);
+        } else {
+#if defined(LIBFPV_KAMIKAZE)
+            ImGui::TextDisabled("No repair, respawn or pause with cheats off: a drone that can't fly is blown up "
+                                "or abandoned (F7 while flying, or hold R, in the PC ports), then a new one launched.");
+#else
+            ImGui::TextDisabled("No repair, respawn or pause with cheats off: a drone that can't fly is abandoned "
+                                "(F7 while flying, or hold R, in the PC ports), then a new one launched.");
+#endif
+        }
     }
+    cheatsSection();
     if (!L.hostActions.empty()) {
         sectionTitle("Game");
         // wrapped to the window width, however many the game adds
@@ -498,7 +521,44 @@ void Overlay::tabFly() {
         ImGui::SameLine();
         if (ImGui::SmallButton("Set it up")) m_requestTab = &Overlay::tabRadio;
     }
+    bombSwitchesPrompt(st);
     ImGui::TextDisabled("Overlay: %s", keyName(L.settings.overlayToggleKey));
+}
+
+// The radio is set up but not its bomb switches, which this game's setup
+// includes (fpv_kamikaze_set_bomb_switch_setup): finish them in the Kamikaze
+// tab, or run the full setup again (it asks for them now).
+void Overlay::bombSwitchesPrompt(const InputStatus &st) {
+#if defined(LIBFPV_KAMIKAZE)
+    if (!st.bombSwitchesMissing) return;
+    ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "The radio's bomb switches are not set up.");
+    if (ImGui::SmallButton("Bomb switches")) m_requestTab = &Overlay::tabKamikaze;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Full setup")) m_requestTab = &Overlay::tabRadio;
+#else
+    (void)st;
+#endif
+}
+
+// "Enable cheats", in games that have them (fpv_cheats_set_support).
+void Overlay::cheatsSection() {
+    Lib &L = lib();
+    if (!(L.cheatsFlags & FPV_CHEATS_SUPPORTED)) return;
+    sectionTitle("Cheats");
+    if (ui::checkbox("Enable cheats", &L.settings.cheats)) {
+        applyCheats();
+        saveSettings();
+    }
+    ImGui::TextDisabled(L.settings.cheats
+                            ? "The game's rules are off: respawn, repair, pause and every simulation setting are "
+                              "yours to change."
+#if defined(LIBFPV_KAMIKAZE)
+                            : "The flight is real: damage, battery, RC link, wind and video noise stay on, and a "
+                              "drone is never repaired. A new one comes after the old one is blown up or abandoned.");
+#else
+                            : "The flight is real: damage, battery, RC link, wind and video noise stay on, and a "
+                              "drone is never repaired. A new one comes after the old one is abandoned.");
+#endif
 }
 
 // What the game does with its character, where it supports it (fpv_pilot_*).
@@ -544,15 +604,21 @@ void Overlay::pilotSection() {
 void Overlay::windSection() {
     Lib &L = lib();
     sectionTitle("Wind");
-    bool changed = ui::checkbox("Wind", &L.settings.windEnabled);
+    bool locked = cheatsLocked();
+    bool windOn = effWindEnabled();
+    float strength = effWindStrength();
+    ImGui::BeginDisabled(locked);
+    bool changed = ui::checkbox("Wind", locked ? &windOn : &L.settings.windEnabled);
     ImGui::SameLine();
-    ImGui::BeginDisabled(!L.settings.windEnabled);
+    ImGui::BeginDisabled(!windOn);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-    ui::sliderFloat("Weather wind strength", &L.settings.windStrength, 0, 2, "%.2fx");
+    ui::sliderFloat("Weather wind strength", locked ? &strength : &L.settings.windStrength, 0, 2, "%.2fx");
     changed |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::EndDisabled();
-    if (changed) saveSettings();
-    if (!L.settings.windEnabled) {
+    ImGui::EndDisabled();
+    if (locked) lockedNote();
+    if (changed && !locked) saveSettings();
+    if (!windOn) {
         ImGui::TextDisabled("Off: the air is still, whatever the game's weather.");
         return;
     }
@@ -684,8 +750,9 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
                     RadioWizard::mergeBombSwitches(cur, m, false);
                     m = cur;
                 }
-            } else {
+            } else if (!m_wizard.withBombSwitches()) {
                 // a new full setup keeps the bomb switches that still fit
+                // (one that asked for them has them, or the player skipped them)
                 RadioWizard::mergeBombSwitches(m, m_previousMapping, true);
             }
 #endif
@@ -715,7 +782,7 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
 #endif
             {
                 L.input.forgetMapping(m_wizard.guid());
-                m_wizard.start(*dev);
+                m_wizard.start(*dev, bombSwitchesInSetup());
             }
             m_wizardSaved = false;
             L.input.setWizardActive(true);
@@ -829,7 +896,7 @@ void Overlay::tabRadio() {
             // the game controls (and the bomb switches) have their own setup: keep them
             m_previousMapping = DeviceMapping{};
             L.input.getMapping(d.guid, m_previousMapping);
-            m_wizard.start(d);
+            m_wizard.start(d, bombSwitchesInSetup());
             m_wizardHint.clear();
             m_wizardSaved = false;
             L.input.setWizardActive(true);
@@ -992,7 +1059,7 @@ void Overlay::warheadStatus() {
     }
     if (ks.warhead == FPV_WARHEAD_DETONATED) {
         ImGui::SameLine();
-        ImGui::TextUnformatted("- press Repair (Fly tab) for a new drone");
+        ImGui::TextUnformatted(cheatsLocked() ? "- launch a new drone" : "- press Repair (Fly tab) for a new drone");
     }
 }
 
@@ -1010,7 +1077,10 @@ void Overlay::tabKamikaze() {
     Lib &L = lib();
     Settings &st = L.settings;
     bool installed = fpv_kamikaze_is_installed() != 0;
+    ImGui::BeginDisabled(kamikazeBombForced());
     if (ui::checkbox("Bomb installed", &installed)) fpv_kamikaze_set_installed(installed);
+    ImGui::EndDisabled();
+    if (kamikazeBombForced()) ImGui::TextDisabled("Every drone carries it while cheats are off (Fly tab).");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Carry the warhead: its weight, its OSD line and the bomb arm (AUX7) and explode (AUX8) "
                           "switches. Saved for this quad (each quad has its own), also on respawned drones.");
@@ -1074,7 +1144,7 @@ void Overlay::tabKamikaze() {
     ImGui::Indent();
     ImGui::BeginDisabled(skipView);
     for (uint32_t i = 0; i < 2; i++) {
-        if (!(L.kamikazeViewMask & (1u << i))) continue;
+        if (!(kamikazeViewMask() & (1u << i))) continue;
         if (ui::radioButton(views[i], view == i) && view != i) {
             st.kamikazeEndingView = (int)i;
             changed = true;
@@ -1098,7 +1168,7 @@ void Overlay::tabKamikaze() {
     ImGui::TextUnformatted("3. Then");
     ImGui::Indent();
     for (uint32_t i = 0; i < 3; i++) {
-        if (!(L.kamikazeThenMask & (1u << i))) continue;
+        if (!(kamikazeThenMask() & (1u << i))) continue;
         if (ui::radioButton(thens[i], then == i) && then != i) {
             st.kamikazeEndingThen = (int)i;
             changed = true;
@@ -1171,6 +1241,9 @@ void Overlay::tabKamikaze() {
 void Overlay::tabDrone() {
     Lib &L = lib();
     bool armed = L.droneExists && (L.lastFrame.flags & FPV_DRONE_ARMED);
+    // a new quad is a new battery and props: a repair, with cheats off only between flights
+    bool quadLocked = cheatsLocked() && L.droneExists;
+    ImGui::BeginDisabled(quadLocked);
     for (size_t i = 0; i < L.presets.size(); i++) {
         const DronePreset &p = L.presets[i];
         ImGui::PushID((int)i);
@@ -1185,6 +1258,8 @@ void Overlay::tabDrone() {
         }
         ImGui::PopID();
     }
+    ImGui::EndDisabled();
+    if (quadLocked) ImGui::TextDisabled("Locked while a drone is out: cheats are off (Fly tab).");
     if (!m_status.empty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%s", m_status.c_str());
     const DronePreset &p = currentPreset();
     sectionTitle(p.name.c_str());
@@ -1208,25 +1283,35 @@ void Overlay::tabDrone() {
 #endif
 
     sectionTitle("Simulation");
-    bool changed = ui::checkbox("Battery drains", &L.settings.batteryDrain);
-    ImGui::TextDisabled(L.settings.batteryDrain ? "The pack empties as you fly."
-                                                : "The pack stays at its current charge (a respawn brings a full one); its voltage still dips under load.");
-    changed |= ui::checkbox("Props, motors and VTX take damage", &L.settings.damage);
-    ImGui::TextDisabled(L.settings.damage ? "Hits, water, fire and bullets break props; overheated motors burn out; hard "
-                                            "hits, fire and blasts weaken the video transmitter."
-                                          : "Props, motors and the VTX are never damaged (a hit still shakes the picture).");
-    if (changed) {
+    // cheats off: shown as they are in effect, and locked
+    bool locked = cheatsLocked();
+    bool drain = effBatteryDrain(), damage = effDamage();
+    ImGui::BeginDisabled(locked);
+    bool changed = ui::checkbox("Battery drains", locked ? &drain : &L.settings.batteryDrain);
+    ImGui::TextDisabled(drain ? "The pack empties as you fly."
+                              : "The pack stays at its current charge (a respawn brings a full one); its voltage still dips under load.");
+    changed |= ui::checkbox("Props, motors and VTX take damage", locked ? &damage : &L.settings.damage);
+    ImGui::TextDisabled(damage ? "Hits, water, fire and bullets break props; overheated motors burn out; hard "
+                                 "hits, fire and blasts weaken the video transmitter."
+                               : "Props, motors and the VTX are never damaged (a hit still shakes the picture).");
+    ImGui::EndDisabled();
+    if (locked) lockedNote();
+    if (changed && !locked) {
         applySimOptions();
         saveSettings();
     }
 
-    // the RC link (D36), off by default
+    // the RC link (D36), on by default
     sectionTitle("RC link");
-    bool rcChanged = ui::checkbox("Simulate the radio link (ExpressLRS)", &L.settings.rcLink);
-    ImGui::TextDisabled(L.settings.rcLink
-                            ? "Range, walls, trees and the frame cost packets: stale sticks, RXLOSS, failsafe."
-                            : "A perfect link: every packet arrives, however far. The OSD hides its link elements.");
-    if (L.settings.rcLink) {
+    bool rcOn = effRcLink();
+    ImGui::BeginDisabled(locked);
+    bool rcChanged = ui::checkbox("Simulate the radio link (ExpressLRS)", locked ? &rcOn : &L.settings.rcLink);
+    ImGui::EndDisabled();
+    if (locked) lockedNote();
+    rcChanged = rcChanged && !locked;
+    ImGui::TextDisabled(rcOn ? "Range, walls, trees and the frame cost packets: stale sticks, RXLOSS, failsafe."
+                             : "A perfect link: every packet arrives, however far. The OSD hides its link elements.");
+    if (rcOn) {
         const char *modeName = rcLinkMode(L.settings.rcLinkMode).name;
         int pick = ui::comboPick("Packet rate", FPV_RC_LINK_MODE_COUNT, L.settings.rcLinkMode);
         if (pick >= 0) {
@@ -1748,11 +1833,21 @@ void Overlay::tabCamera() {
         ImGui::TextDisabled("Video noise and camera resolution: not drawn by this game");
 #endif
     } else {
-        if (ui::checkbox(analog ? "Analog video noise" : "Digital link breakup", &L.settings.videoNoise)) saveSettings();
+        bool vLocked = cheatsLocked(), vNoise = true;
+        ImGui::BeginDisabled(vLocked);
+        if (ui::checkbox(analog ? "Analog video noise" : "Digital link breakup", vLocked ? &vNoise : &L.settings.videoNoise) &&
+            !vLocked)
+            saveSettings();
+        ImGui::EndDisabled();
         ImGui::TextDisabled(analog ? "Snow, sparkles, torn and rolling lines, colour loss: with range, walls, "
                                      "flips, speed, crashes and motor noise."
                                    : "Broken blocks and frozen frames when the link is weak.");
-        if (ui::checkbox("Camera resolution and aspect", &L.settings.videoResolution)) saveSettings();
+        bool vRes = true;
+        ImGui::BeginDisabled(vLocked);
+        if (ui::checkbox("Camera resolution and aspect", vLocked ? &vRes : &L.settings.videoResolution) && !vLocked)
+            saveSettings();
+        ImGui::EndDisabled();
+        if (vLocked) lockedNote();
         ImGui::TextDisabled("The picture at the feed's resolution and the camera's aspect, with black bars.");
     }
     char aspect[16];
@@ -1775,7 +1870,11 @@ void Overlay::tabCamera() {
     ImGui::TextDisabled(analog ? "Sparkles start near 10 dB CNR, sync is lost below about -2 dB."
                                : "The picture breaks up near 0 dB margin.");
     sectionTitle("Collision view");
-    m_collision.ui();
+    if (cheatsLocked()) {
+        ImGui::TextDisabled("Show collision: locked, it sees through walls (cheats are off, Fly tab).");
+    } else {
+        m_collision.ui();
+    }
 }
 
 void Overlay::tabControls() {
@@ -2154,7 +2253,17 @@ void Overlay::tabKamikaze() {
 // in the player's way. With the overlay closed its box stays up while the
 // situation lasts and `kHintLinger` after; it goes for good when the
 // player presses "Got it" in the overlay (Settings::hintsSeen).
-enum HintId { kHintCrashed, kHintArming, kHintUpsideDown, kHintBattery, kHintSignalLost, kHintPilotView };
+enum HintId {
+    kHintCrashed,
+    kHintArming,
+    kHintUpsideDown,
+    kHintBattery,
+    kHintSignalLost,
+    kHintPilotView,
+    kHintNoRespawn,
+    kHintBombSwitches,
+    kHintAbandoned
+};
 struct HintDef {
     const char *name;  // Settings::hintsSeen
     int notice;        // fpv_overlay_notice
@@ -2170,10 +2279,18 @@ static const HintDef kHints[] = {
     // back in FPV this long after going through every camera view, never
     // having taken the goggles off; its box only lingers, nothing to fix
     {"pilot_view", FPV_OVERLAY_NOTICE_PILOT_VIEW, 3.0f},
+    // only from the game (fpv_overlay_show_notice), each time its respawn key is refused
+    {"no_respawn", FPV_OVERLAY_NOTICE_NO_RESPAWN, 1e30f},
+    // a set-up radio without the bomb switches the game's setup includes
+    // (kamikaze builds; notice FPV_OVERLAY_NOTICE_BOMB_SWITCHES)
+    {"bomb_switches", 9, 2.0f},
+    // only from the game (fpv_overlay_show_notice), each time it abandons a drone
+    {"abandoned", FPV_OVERLAY_NOTICE_ABANDONED, 1e30f},
 };
-static_assert(std::size(kHints) == 6, "Overlay::kHintCount");
+static_assert(std::size(kHints) == 9, "Overlay::kHintCount");
 constexpr int kArmRefusalsHint = 5;
 constexpr float kHintLinger = 10.0f;
+constexpr float kNoticeLinger = 5.0f;  // fpv_overlay_show_notice
 static const char *const kRuntimeUrl = "https://github.com/hammerill/libfpv/releases/latest";
 
 static bool hintSeen(const char *name) {
@@ -2185,6 +2302,14 @@ static void openUrl(const char *url) {
     ImGuiPlatformIO &pio = ImGui::GetPlatformIO();
     if (!pio.Platform_OpenInShellFn || !pio.Platform_OpenInShellFn(ImGui::GetCurrentContext(), url))
         FPV_LOGW("overlay: couldn't open %s", url);
+}
+
+void Overlay::showNotice(int notice) {
+    for (int i = 0; i < kHintCount; i++) {
+        if (kHints[i].notice != notice) continue;
+        m_hint[i] = true;
+        m_hintToast[i] = kNoticeLinger;
+    }
 }
 
 void Overlay::previewNotice(int notice) {
@@ -2200,6 +2325,8 @@ void Overlay::previewNotice(int notice) {
 
 void Overlay::updateHints(float dt) {
     Lib &L = lib();
+    bool bombMissing = L.initialized && L.input.status().bombSwitchesMissing;
+    m_bombSwitchesMissingFor = bombMissing ? m_bombSwitchesMissingFor + dt : 0.0f;
     const Lib::HintTimers &h = L.hints;
     bool live = L.initialized && L.droneExists;
     for (int i = 0; i < kHintCount; i++) {
@@ -2211,6 +2338,7 @@ void Overlay::updateHints(float dt) {
         case kHintBattery: t = h.batteryEmpty; break;
         case kHintSignalLost: t = h.signalLost; break;
         case kHintPilotView: t = h.pilotViewUsed ? 0 : h.backInFpv; break;
+        case kHintBombSwitches: t = m_bombSwitchesMissingFor; break;
         }
         bool on = live && t > kHints[i].after;
         if (on && i == kHintPilotView) L.hints.backInFpv = -1;  // once per round of views
@@ -2221,6 +2349,9 @@ void Overlay::updateHints(float dt) {
         if (on && m_hint[i]) m_hintToast[i] = kHintLinger;
         else m_hintToast[i] = std::max(m_hintToast[i] - dt, 0.0f);
     }
+    // the game's notices are a moment's word, not hints to acknowledge
+    for (int i : {kHintNoRespawn, kHintAbandoned})
+        if (m_hintToast[i] <= 0) m_hint[i] = false;
 }
 
 int Overlay::toastHint() const {
@@ -2233,9 +2364,14 @@ void Overlay::hintText(int hint) {
     const char *key = keyName(lib().settings.overlayToggleKey);
     switch (hint) {
     case kHintCrashed:
-        ImGui::TextWrapped("Crashed: broken props or a burned motor, so it won't fly. Press R in the PC ports or "
-                           "Repair in %s > Fly, or turn off \"Props, motors and VTX take damage\" in %s > Drone.",
-                           key, key);
+        if (cheatsLocked())
+            ImGui::TextWrapped("Crashed: broken props or a burned motor, so it won't fly, and with cheats off it can't "
+                               "be repaired. Abandon it (F7 while flying, or hold R, in the PC ports) and launch a "
+                               "new one.");
+        else
+            ImGui::TextWrapped("Crashed: broken props or a burned motor, so it won't fly. Press R in the PC ports or "
+                               "Repair in %s > Fly, or turn off \"Props, motors and VTX take damage\" in %s > Drone.",
+                               key, key);
         break;
     case kHintArming: {
         ImGui::TextWrapped("Won't arm? Betaflight refuses to, and says why:");
@@ -2251,18 +2387,50 @@ void Overlay::hintText(int hint) {
     case kHintUpsideDown:
         ImGui::TextWrapped("Upside down? Turtle mode flips it back: switch it on (T on the keyboard, Y / Triangle on "
                            "a gamepad, AUX4 on a radio), arm, push the roll or pitch stick to roll it over, then "
-                           "disarm and switch turtle off. Or press Respawn in %s > Fly.",
-                           key);
+                           "disarm and switch turtle off. %s",
+                           cheatsLocked() ? "Or abandon it (F7 while flying, or hold R, in the PC ports) and launch "
+                                            "a new one."
+                                          : (std::string("Or press Respawn in ") + key + " > Fly.").c_str());
         break;
     case kHintBattery:
-        ImGui::TextWrapped("Battery empty? Repair in %s > Fly puts in a fresh pack, or turn off \"Battery drains\" "
-                           "in %s > Drone to fly as long as you like.",
-                           key, key);
+        if (cheatsLocked())
+            ImGui::TextWrapped("Battery empty. With cheats off there is no fresh pack in the field: abandon the drone "
+                               "(F7 while flying, or hold R, in the PC ports) and launch a new one.");
+        else
+            ImGui::TextWrapped("Battery empty? Repair in %s > Fly puts in a fresh pack, or turn off \"Battery drains\" "
+                               "in %s > Drone to fly as long as you like.",
+                               key, key);
         break;
     case kHintSignalLost:
-        ImGui::TextWrapped("Lost signal? Go to %s > Drone to disable RC link and to %s > Camera & sound to disable "
-                           "\"Analog video noise\" to fly further.",
+        if (cheatsLocked())
+            ImGui::TextWrapped("Lost signal? Walls, hills and distance between you and the drone cut the video and the "
+                               "radio. Climb, or fly back towards where you stand.");
+        else
+            ImGui::TextWrapped("Lost signal? Go to %s > Drone to disable RC link and to %s > Camera & sound to disable "
+                               "\"Analog video noise\" to fly further.",
+                               key, key);
+        break;
+    case kHintBombSwitches:
+        ImGui::TextWrapped("Your radio's bomb switches aren't set up: without the bomb arm switch the warhead can "
+                           "never go live. Set them up in %s > Kamikaze, or run the radio setup again in %s > Radio "
+                           "(it asks for them now).",
                            key, key);
+        break;
+    case kHintNoRespawn:
+#if defined(LIBFPV_KAMIKAZE)
+        ImGui::TextWrapped("No respawns: cheats are off, so a drone is never repaired or respawned. Dispose of it: "
+                           "blow it up (bomb arm switch, then explode) or abandon it (F7 while flying, or hold R, "
+                           "in the PC ports), then launch a new one.");
+#else
+        ImGui::TextWrapped("No respawns: cheats are off, so a drone is never repaired or respawned. Dispose of it: "
+                           "abandon it (F7 while flying, or hold R, in the PC ports), then launch a new one.");
+#endif
+        break;
+    case kHintAbandoned:
+        ImGui::TextWrapped("Drone abandoned: with cheats off a drone can't be put away in the field. It lost its "
+                           "radio link, dropped, and stays where it fell. Press F7 (or your platform's launch button) "
+                           "again to launch a new one where you stand. To take the goggles off and keep flying it "
+                           "later, use F instead.");
         break;
     case kHintPilotView:
         ImGui::TextWrapped("Take the goggles off: F (or your platform's pilot view button) brings you back to your "
@@ -2284,7 +2452,8 @@ void Overlay::hintToast(int hint) {
     if (ImGui::Begin("##hint", nullptr, flags)) {
         beginWrap();
         hintText(hint);
-        ImGui::TextDisabled("Open %s and press \"Got it\" to stop this hint.", keyName(L.settings.overlayToggleKey));
+        if (hint != kHintNoRespawn && hint != kHintAbandoned)
+            ImGui::TextDisabled("Open %s and press \"Got it\" to stop this hint.", keyName(L.settings.overlayToggleKey));
         ImGui::PopTextWrapPos();
     }
     ImGui::End();
@@ -2311,6 +2480,7 @@ void Overlay::hintSection(int hint) {
     switch (hint) {
     case kHintCrashed:
     case kHintBattery:
+        if (cheatsLocked()) break;
         if (drone && ImGui::SmallButton("Repair")) fpv_drone_repair(&L.drone);
         if (drone) ImGui::SameLine();
         if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
@@ -2318,18 +2488,26 @@ void Overlay::hintSection(int hint) {
     case kHintArming:
         if (ImGui::SmallButton("Fly")) m_requestTab = &Overlay::tabFly;
         break;
+#if defined(LIBFPV_KAMIKAZE)
+    case kHintBombSwitches:
+        if (ImGui::SmallButton("Bomb switches")) m_requestTab = &Overlay::tabKamikaze;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Full setup")) m_requestTab = &Overlay::tabRadio;
+        break;
+#endif
     case kHintUpsideDown:
-        if (drone && ImGui::SmallButton("Respawn")) respawnDrone();
-        if (drone) ImGui::SameLine();
+        if (drone && !cheatsLocked() && ImGui::SmallButton("Respawn")) respawnDrone();
+        if (drone && !cheatsLocked()) ImGui::SameLine();
         if (ImGui::SmallButton("Controls")) m_requestTab = &Overlay::tabControls;
         break;
     case kHintSignalLost:
+        if (cheatsLocked()) break;
         if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
         ImGui::SameLine();
         if (ImGui::SmallButton("Camera & sound")) m_requestTab = &Overlay::tabCamera;
         break;
     }
-    if (hint != kHintPilotView) ImGui::SameLine();
+    if (ImGui::GetItemID() != 0) ImGui::SameLine();  // after its buttons (text has no id), under the text otherwise
     if (ImGui::SmallButton("Got it")) {
         m_hint[hint] = false;
         m_hintToast[hint] = 0;
@@ -2812,7 +2990,7 @@ const fpv_draw_data *Overlay::render(float dt) {
     bool ui = m_open && L.initialized;
     int toast = !ui && L.initialized ? toastHint() : -1;
     bool notice = runtimeNoticeUp();
-    bool collision = m_collision.on() && L.initialized;
+    bool collision = m_collision.on() && L.initialized && !cheatsLocked();
     if (!ui && toast < 0 && !notice && !collision) return nullptr;
     WITH_CTX;
     ImGuiIO &io = ImGui::GetIO();

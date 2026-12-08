@@ -57,8 +57,8 @@
 
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
-#define LIBFPV_VERSION_MINOR 5
-#define LIBFPV_VERSION_PATCH 5
+#define LIBFPV_VERSION_MINOR 6
+#define LIBFPV_VERSION_PATCH 0
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -839,10 +839,60 @@ FPV_API void fpv_sim_set_options(uint32_t options);  /* fpv_sim_options */
 FPV_API uint32_t fpv_sim_get_options(void);
 
 /* ===========================================================================
+ * Cheats
+ *
+ * For a game where the drone is part of the rules (each drone is spent, a
+ * mission is flown with what the player has). The game opts in once after
+ * fpv_global_init; the overlay's Fly tab then shows "Enable cheats", off by
+ * default and saved in settings.json. While cheats are off, libfpv keeps the
+ * flight real whatever the player chose before:
+ *   - props, motors and the VTX take damage, the battery drains, the RC link
+ *     is simulated, the wind blows at the weather's strength (1x), and the
+ *     video feed's noise and resolution effects are on (where the game
+ *     draws the feed);
+ *   - the overlay offers no Repair, Respawn or Pause, no collision view, and
+ *     no change of quad while a drone is out; its hints tell the player to
+ *     dispose of a dead drone (abandon it: F7 while flying, or hold R, in
+ *     the PC ports) and launch a new one.
+ * The game enforces its own part, reading fpv_cheats_enabled(): no respawn
+ * or repair key (R), no moving the pilot to the drone (Y), no chase view.
+ * The player's own choices are kept and come back when cheats are on.
+ * A game that never calls fpv_cheats_set_support plays with cheats always on
+ * and never shows the checkbox (every game before this API).
+ * See docs/INTEGRATION.md#cheats.
+ * ======================================================================== */
+
+enum fpv_cheats_flags {
+    /* The game has cheats: show "Enable cheats" and apply the locks above
+     * while it is off. Without it, the other flags do nothing. */
+    FPV_CHEATS_SUPPORTED = 1u << 0
+#if defined(LIBFPV_KAMIKAZE)
+    ,
+    /* Kamikaze builds. While cheats are off, the ending's cutscene view is
+     * not offered (fpv_kamikaze_get_config reads signal lost); its respawn
+     * stays (the blast spent the drone: a new one, not a repair). The hints
+     * offer blowing a dead drone up as well as abandoning it. With this flag, while cheats are off every quad carries the warhead
+     * (the overlay's "Bomb installed" is locked on), as in a game whose
+     * drones are all strike drones. */
+    FPV_CHEATS_BOMB_ALWAYS = 1u << 1
+#endif
+};
+
+/* Says whether the game has cheats (fpv_cheats_flags), once after
+ * fpv_global_init. 0 = none (cheats always on, the default). */
+FPV_API fpv_result fpv_cheats_set_support(uint32_t flags);
+/* Non-zero while cheats are on: always in a game without them, else the
+ * player's choice. Cheap; read it whenever a rule needs it. */
+FPV_API int fpv_cheats_enabled(void);
+/* Sets and saves the player's choice (for the game's own menu or console). */
+FPV_API fpv_result fpv_cheats_set_enabled(int enabled);
+
+/* ===========================================================================
  * The RC link
  *
- * Optional, off by default: the link between the pilot's radio and the
- * drone's receiver simulated like ExpressLRS. Distance, the antennas,
+ * On by default (the player can turn it off): the link between the
+ * pilot's radio and the drone's receiver simulated like ExpressLRS.
+ * Distance, the antennas,
  * the ground, walls and trees between the pilot position
  * (fpv_drone_set_pilot_position) and the drone (the same rays as the video
  * link, the raycast callback included) and fading decide which packets
@@ -870,10 +920,10 @@ typedef enum fpv_rc_link_mode {
 
 typedef struct fpv_rc_link_config {
     uint32_t struct_size;
-    int32_t enabled;          /* 0 = a perfect link (the default) */
+    int32_t enabled;          /* 1 = simulated (the default), 0 = a perfect link */
     uint32_t mode;            /* fpv_rc_link_mode */
     /* The transmitter's (maximum) power, mW: 10, 25, 50, 100, 250, 500 or
-     * 1000; other values round down to one of those. Default 250. */
+     * 1000; other values round down to one of those. Default 1000. */
     uint32_t max_power_mw;
     /* ELRS dynamic power: from 10 mW up to max_power_mw as the link needs
      * it (default on); off = always max_power_mw. */
@@ -1237,6 +1287,15 @@ FPV_API fpv_result fpv_kamikaze_set_ending_support(uint32_t view_mask,
                                                    uint32_t then_mask,
                                                    uint32_t default_view,
                                                    uint32_t default_then);
+
+/* The bomb switches are part of the game's radio setup (non-zero): the
+ * full setup in F8 > Radio asks for the bomb arm (AUX7) and explode (AUX8)
+ * switches after the flight switches, and a radio that is set up without
+ * them shows as something to finish (F8 > Fly, a hint), from F8 > Kamikaze
+ * or a new full setup. For a game whose drones are strike drones, so the
+ * player doesn't take off without them. Off by default: they have their
+ * own setup in F8 > Kamikaze. Once at startup, after fpv_global_init. */
+FPV_API fpv_result fpv_kamikaze_set_bomb_switch_setup(int in_radio_setup);
 #endif /* LIBFPV_KAMIKAZE */
 
 /* ===========================================================================
@@ -1496,8 +1555,31 @@ enum fpv_overlay_notice {
     /* "Take the goggles off": 3 s back in FPV after the player went
      * through the chase and LOS views (fpv_set_view) without ever using
      * FPV_VIEW_PILOT; the game's pilot view key (F on PC). */
-    FPV_OVERLAY_NOTICE_PILOT_VIEW = 7
+    FPV_OVERLAY_NOTICE_PILOT_VIEW = 7,
+    /* "No respawns": cheats are off (fpv_cheats_set_support) and the player
+     * asked for a respawn or a repair. The game shows it with
+     * fpv_overlay_show_notice when its respawn key is pressed: the drone
+     * has to be blown up or abandoned, then a new one launched. */
+    FPV_OVERLAY_NOTICE_NO_RESPAWN = 8,
+    /* "Drone abandoned": cheats are off and the game just abandoned the
+     * drone (its launch key, F7 on PC, pressed while flying, or its
+     * respawn key held): the drone lost its radio link, dropped, and stays
+     * where it fell; the launch key launches a new one where the pilot
+     * stands. The game shows it with fpv_overlay_show_notice. */
+    FPV_OVERLAY_NOTICE_ABANDONED = 10
+#if defined(LIBFPV_KAMIKAZE)
+    ,
+    /* "Bomb switches": the game's radio setup includes them
+     * (fpv_kamikaze_set_bomb_switch_setup), and the radio in use is set up
+     * without them. */
+    FPV_OVERLAY_NOTICE_BOMB_SWITCHES = 9
+#endif
 };
+/* Shows a notice for a few seconds, as the hints show, from the game's own
+ * event (FPV_OVERLAY_NOTICE_NO_RESPAWN on its respawn key,
+ * FPV_OVERLAY_NOTICE_ABANDONED when it abandons the drone). Unlike the
+ * hints it shows every time, whether the player saw it before or not. */
+FPV_API void fpv_overlay_show_notice(int notice);
 /* Shows a notice (fpv_overlay_notice) now, whether the player saw it
  * before or not: for testing how the game draws it and passes it input. */
 FPV_API void fpv_overlay_preview_notice(int notice);

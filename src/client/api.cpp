@@ -95,6 +95,7 @@ void loadSettings() {
         s.batteryDrain = j.value("batteryDrain", s.batteryDrain);
         s.damage = j.value("damage", s.damage);
         s.bootLogoOnSpawn = j.value("bootLogoOnSpawn", s.bootLogoOnSpawn);
+        s.cheats = j.value("cheats", s.cheats);
         s.rcLink = j.value("rcLink", s.rcLink);
         s.rcLinkMode = std::clamp(j.value("rcLinkMode", s.rcLinkMode), 0, FPV_RC_LINK_MODE_COUNT - 1);
         s.rcLinkMaxPowerMw = std::clamp(j.value("rcLinkMaxPowerMw", s.rcLinkMaxPowerMw), 10, 1000);
@@ -174,6 +175,7 @@ void saveSettings() {
               {"batteryDrain", s.batteryDrain},
               {"damage", s.damage},
               {"bootLogoOnSpawn", s.bootLogoOnSpawn},
+              {"cheats", s.cheats},
               {"rcLink", s.rcLink},
               {"rcLinkMode", s.rcLinkMode},
               {"rcLinkMaxPowerMw", s.rcLinkMaxPowerMw},
@@ -375,12 +377,38 @@ static void recreateEeprom(bool all) { lib().server->resetEeproms(all, currentPr
 void applySimOptions() {
     Lib &L = lib();
     RcLinkConfig rc;
-    rc.enabled = L.settings.rcLink;
+    rc.enabled = effRcLink();
     rc.mode = L.settings.rcLinkMode;
     rc.maxPowerMw = L.settings.rcLinkMaxPowerMw;
     rc.dynamicPower = L.settings.rcLinkDynamic;
-    L.server->setSimOptions(L.settings.batteryDrain, L.settings.damage, rc);
+    L.server->setSimOptions(effBatteryDrain(), effDamage(), rc);
     L.server->setBootLogoOnSpawn(L.settings.bootLogoOnSpawn);
+}
+
+// --- cheats ----------------------------------------------------------------------
+
+bool cheatsLocked() {
+    const Lib &L = lib();
+    return (L.cheatsFlags & FPV_CHEATS_SUPPORTED) && !L.settings.cheats;
+}
+bool effBatteryDrain() { return cheatsLocked() || lib().settings.batteryDrain; }
+bool effDamage() { return cheatsLocked() || lib().settings.damage; }
+bool effRcLink() { return cheatsLocked() || lib().settings.rcLink; }
+bool effWindEnabled() { return cheatsLocked() || lib().settings.windEnabled; }
+float effWindStrength() { return cheatsLocked() ? 1.0f : lib().settings.windStrength; }
+bool effVideoNoise() { return cheatsLocked() || lib().settings.videoNoise; }
+bool effVideoResolution() { return cheatsLocked() || lib().settings.videoResolution; }
+
+void applyCheats() {
+    Lib &L = lib();
+    if (!L.initialized) return;
+    applySimOptions();
+#if defined(LIBFPV_KAMIKAZE)
+    applyKamikazeSettings();  // FPV_CHEATS_BOMB_ALWAYS
+#endif
+    if (cheatsLocked()) {
+        L.server->setPaused(false);  // no pause button with cheats off (the overlay hides the collision view)
+    }
 }
 
 fpv_result resetCurrentPreset() {
@@ -1097,9 +1125,9 @@ FPV_API void fpv_rc_link_config_defaults(fpv_rc_link_config *c) {
     if (!c) return;
     std::memset(c, 0, sizeof(*c));
     c->struct_size = sizeof(*c);
-    c->enabled = 0;
+    c->enabled = 1;
     c->mode = FPV_RC_LINK_2G4_500HZ;
-    c->max_power_mw = 250;
+    c->max_power_mw = 1000;
     c->dynamic_power = 1;
 }
 
@@ -1148,6 +1176,35 @@ FPV_API fpv_result fpv_rc_link_get_state(fpv_rc_link_state *st) {
     st->tx_power_mw = (float)r.txPowerMw;
     st->sensitivity_dbm = m.sensitivityDbm;
     st->packet_rate_hz = m.rateHz;
+    return FPV_OK;
+}
+
+// --- cheats ----------------------------------------------------------------------
+
+FPV_API fpv_result fpv_cheats_set_support(uint32_t flags) {
+    REQUIRE_INIT();
+    uint32_t known = FPV_CHEATS_SUPPORTED;
+#if defined(LIBFPV_KAMIKAZE)
+    known |= FPV_CHEATS_BOMB_ALWAYS;
+#endif
+    L.cheatsFlags = flags & known;
+    applyCheats();
+    FPV_LOGI("cheats: %s by the game, %s", (L.cheatsFlags & FPV_CHEATS_SUPPORTED) ? "supported" : "not supported",
+             cheatsLocked() ? "off (the flight is locked to the real thing)" : "on");
+    return FPV_OK;
+}
+
+FPV_API int fpv_cheats_enabled(void) {
+    Lib &L = lib();
+    std::lock_guard<std::recursive_mutex> lock(L.mutex);
+    return cheatsLocked() ? 0 : 1;
+}
+
+FPV_API fpv_result fpv_cheats_set_enabled(int enabled) {
+    REQUIRE_INIT();
+    L.settings.cheats = enabled != 0;
+    applyCheats();
+    saveSettings();
     return FPV_OK;
 }
 
@@ -1372,7 +1429,7 @@ FPV_API fpv_result fpv_wind_add_blast(const float position[3], float radius) {
     Vec3 p = L.conv.posToInternal({position[0], position[1], position[2]});
     float r = L.conv.lenToInternal(radius);
     if (!finite(p) || !(r > 0) || !std::isfinite(r)) return setError(FPV_ERROR_INVALID_ARGUMENT, "invalid blast");
-    if (L.settings.windEnabled) L.server->addBlast(p, r);
+    if (effWindEnabled()) L.server->addBlast(p, r);
     return FPV_OK;
 }
 
@@ -1440,7 +1497,8 @@ FPV_API fpv_result fpv_cli_exec(const char *commands, char **outOutput) {
     REQUIRE_INIT();
     if (outOutput) *outOutput = nullptr;
     if (!commands) return setError(FPV_ERROR_INVALID_ARGUMENT, "commands is NULL");
-    CliFilterResult f = filterCliCommands(commands, presetNtsc(currentPreset()));
+    const DronePreset &preset = currentPreset();
+    CliFilterResult f = filterCliCommands(commands, presetNtsc(preset), presetOsdWide(preset));
     std::string output;
     for (auto &r : f.refused) output += "# refused: " + r + "\n";
     std::string cliOut;

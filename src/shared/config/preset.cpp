@@ -327,6 +327,13 @@ bool presetNtsc(const DronePreset &p) {
     return !p.vtx.digital && p.camera.system == FPV_VIDEO_NTSC && p.camera.osdRows < FPV_OSD_ROWS;
 }
 
+bool presetOsdWide(const DronePreset &p) {
+    if (p.vtx.digital) return false;
+    // as osdAspect(): the aspect the goggles or DVR show the signal at
+    float a = p.camera.displayAspect > 0.5f ? p.camera.displayAspect : p.camera.aspect;
+    return a > 1.4f;
+}
+
 DronePreset builtinDefaultPreset() {
     // assets/presets/quad/freestyler-5.json with its components
     DronePreset p;

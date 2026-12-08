@@ -32,8 +32,23 @@ void applyKamikazeSettings() {
     L.server->setWarhead(w, kamikazeInstalledOnCurrent(), s.kamikazePayloadKg, s.kamikazePayloadDrop);
 }
 
+bool kamikazeBombForced() { return cheatsLocked() && (lib().cheatsFlags & FPV_CHEATS_BOMB_ALWAYS); }
+
+uint32_t kamikazeViewMask() {
+    const Lib &L = lib();
+    // cheats off: no cutscene (the drone's camera went with it)
+    return L.kamikazeViewMask & ~(cheatsLocked() ? 1u << FPV_KAMIKAZE_VIEW_CUTSCENE : 0u);
+}
+
+uint32_t kamikazeThenMask() {
+    // cheats off too: the blast spent the drone, so the respawn is a new one
+    // (as F7 after an abandon), not a repair
+    return lib().kamikazeThenMask;
+}
+
 bool kamikazeInstalledOnCurrent() {
     Lib &L = lib();
+    if (kamikazeBombForced()) return true;
     if (L.presets.empty()) return false;
     const auto &on = L.settings.kamikazeInstalled;
     return std::find(on.begin(), on.end(), currentPreset().fileName) != on.end();
@@ -42,13 +57,20 @@ bool kamikazeInstalledOnCurrent() {
 uint32_t kamikazeEndingView() {
     const Lib &L = lib();
     int v = L.settings.kamikazeEndingView;
-    return v >= 0 && (L.kamikazeViewMask & (1u << v)) ? (uint32_t)v : L.kamikazeDefaultView;
+    uint32_t mask = kamikazeViewMask();
+    if (v >= 0 && (mask & (1u << v))) return (uint32_t)v;
+    return (mask & (1u << L.kamikazeDefaultView)) ? L.kamikazeDefaultView : (uint32_t)FPV_KAMIKAZE_VIEW_SIGNAL_LOST;
 }
 
 uint32_t kamikazeEndingThen() {
     const Lib &L = lib();
     int t = L.settings.kamikazeEndingThen;
-    return t >= 0 && (L.kamikazeThenMask & (1u << t)) ? (uint32_t)t : L.kamikazeDefaultThen;
+    uint32_t mask = kamikazeThenMask();
+    if (t >= 0 && (mask & (1u << t))) return (uint32_t)t;
+    if (mask & (1u << L.kamikazeDefaultThen)) return L.kamikazeDefaultThen;
+    // a default the game doesn't support: back to the pilot if it can, else wait
+    return (mask & (1u << FPV_KAMIKAZE_THEN_RECALL)) ? (uint32_t)FPV_KAMIKAZE_THEN_RECALL
+                                                     : (uint32_t)FPV_KAMIKAZE_THEN_NOTHING;
 }
 
 }  // namespace fpv
@@ -112,9 +134,11 @@ FPV_API fpv_result fpv_kamikaze_set_installed(int installed) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
-    if ((installed != 0) != kamikazeInstalledOnCurrent()) {
-        auto &on = L.settings.kamikazeInstalled;
-        const std::string &quad = currentPreset().fileName;
+    // the player's own choice per quad (kept while cheats force the bomb on)
+    auto &on = L.settings.kamikazeInstalled;
+    const std::string &quad = currentPreset().fileName;
+    bool saved = std::find(on.begin(), on.end(), quad) != on.end();
+    if ((installed != 0) != saved) {
         if (installed) on.push_back(quad);
         else on.erase(std::remove(on.begin(), on.end(), quad), on.end());
         saveSettings();
@@ -223,6 +247,15 @@ FPV_API fpv_result fpv_kamikaze_get_config(fpv_kamikaze_config *out) {
     uint32_t size = std::min<uint32_t>(out->struct_size, sizeof(c));
     memcpy(out, &c, size);
     out->struct_size = size;
+    return FPV_OK;
+}
+
+FPV_API fpv_result fpv_kamikaze_set_bomb_switch_setup(int in) {
+    Lib &L = lib();
+    std::lock_guard<std::recursive_mutex> lock(L.mutex);
+    if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
+    L.bombSwitchSetup = in != 0;
+    L.input.setBombSwitchesRequired(L.bombSwitchSetup);
     return FPV_OK;
 }
 

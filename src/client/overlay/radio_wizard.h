@@ -34,8 +34,11 @@ public:
         GameControl,  // the game's controls, one after the other (startControls)
         Done
     };
-    // The full setup: sticks, then AUX1..6. Never the bomb switches.
-    void start(const RawDevice &dev);
+    // The full setup: sticks, then AUX1..6. The bomb switches (AUX7, AUX8)
+    // too with `withBombSwitches` (kamikaze builds, a game that asks for
+    // them: fpv_kamikaze_set_bomb_switch_setup), else never.
+    void start(const RawDevice &dev, bool withBombSwitches = false);
+    bool withBombSwitches() const { return m_withBomb; }
 #if defined(LIBFPV_KAMIKAZE)
     // Only the bomb arm (AUX7) and explode (AUX8) switches, on a radio set
     // up already: the other bindings of `current` stay as they are, and the
@@ -141,6 +144,7 @@ private:
 
     bool m_active = false;
     bool m_bombOnly = false;  // startBombSwitches: AUX7 and AUX8 only
+    bool m_withBomb = false;  // the full setup goes on to AUX7 and AUX8
     Step m_step = Step::PickDevice;
     DeviceMapping m_mapping;
     std::vector<float> m_rest;

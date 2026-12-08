@@ -538,6 +538,12 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
             mapRadio(*radio, *radioMap, ch);
             st.source = InputSource::Radio;
             st.deviceName = radio->name;
+#if defined(LIBFPV_KAMIKAZE)
+            if (m_bombRequired) {
+                auto unbound = [](const ChannelBinding &b) { return b.axis < 0 && b.button < 0; };
+                st.bombSwitchesMissing = unbound(radioMap->channels[kAux7]) || unbound(radioMap->channels[kAux8]);
+            }
+#endif
             m_activeGuid = radio->guid;
             m_radioWasActive = true;
         } else {

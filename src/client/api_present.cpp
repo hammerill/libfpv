@@ -415,5 +415,9 @@ FPV_API void fpv_overlay_preview_notice(int notice) {
     std::lock_guard<std::recursive_mutex> lock(lib().mutex);
     overlay().previewNotice(notice);
 }
+FPV_API void fpv_overlay_show_notice(int notice) {
+    std::lock_guard<std::recursive_mutex> lock(lib().mutex);
+    overlay().showNotice(notice);
+}
 
 }  // extern "C"
