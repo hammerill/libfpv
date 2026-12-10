@@ -114,6 +114,12 @@ void Runner::pump() {
 
 void Runner::stop() {
     m_cooperative = false;
+    // Only a running loop (shouldSimulate) clears the auto-pause. The server
+    // outlives fpv_global_terminate, so a flag left set by the last frames
+    // (cooperative timing: the host stopped ticking, then terminated) would
+    // pause every frame of the next init's manual timing, which never
+    // re-evaluates it: the drone's sound muted, recorded flights paused.
+    m_autoPaused = false;
     if (m_thread.joinable()) {
         m_stop = true;
         m_jobCv.notify_all();
