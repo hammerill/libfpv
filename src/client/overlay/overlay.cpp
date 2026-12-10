@@ -812,6 +812,67 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
     }
 }
 
+namespace {
+
+// Each channel of a set-up radio by hand: its source (an axis or a button),
+// which way it reads, a button that flips the channel on each press, and the
+// raw low and high ends. The setup wizard fills all of it; this corrects it
+// without running the setup again.
+void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
+    static const char *names[kChannelCount] = {"Roll", "Pitch", "Throttle", "Yaw",  "AUX1",
+                                               "AUX2", "AUX3",  "AUX4",     "AUX5", "AUX6"};
+    const int axes = (int)d.axes.size(), buttons = (int)d.buttons.size();
+    bool changed = false;
+    ImGui::TextDisabled("Changes apply at once and are saved with the radio's setup.");
+    for (int c = 0; c < kChannelCount; c++) {
+        ChannelBinding &b = m.channels[c];
+        ImGui::PushID(c);
+        sectionTitle(names[c]);
+        // source: none, an axis, or a button
+        const int cur = b.axis >= 0 ? 1 + b.axis : b.button >= 0 ? 1 + axes + b.button : 0;
+        auto label = [&](int i) {
+            return i == 0 ? std::string("None")
+                   : i <= axes ? "Axis " + std::to_string(i)
+                               : "Button " + std::to_string(i - axes);
+        };
+        auto choose = [&](int i) {
+            b.axis = i >= 1 && i <= axes ? i - 1 : -1;
+            b.button = i > axes ? i - 1 - axes : -1;
+            if (b.button < 0) b.toggle = false;
+            changed = true;
+        };
+        int pick = ui::comboPick("Source", 1 + axes + buttons, cur);
+        if (pick >= 0 && pick != cur) choose(pick);
+        if (ui::beginCombo("Source", label(cur).c_str())) {
+            for (int i = 0; i < 1 + axes + buttons; i++)
+                if (ui::selectable(label(i).c_str(), i == cur) && i != cur) choose(i);
+            ImGui::EndCombo();
+        }
+        if (b.axis >= 0) {
+            const float raw = b.axis < axes ? d.axes[b.axis] : 0.0f;
+            ImGui::TextDisabled("Now reads %.2f (from -1 to 1).", raw);
+            changed |= ui::checkbox("Inverted", &b.inverted);
+            changed |= ui::sliderFloat("Low end", &b.min, -1.0f, 1.0f, "%.2f");
+            if (c < kAux1) changed |= ui::sliderFloat("Centre", &b.center, -1.0f, 1.0f, "%.2f");
+            changed |= ui::sliderFloat("High end", &b.max, -1.0f, 1.0f, "%.2f");
+            if (b.max - b.min < 0.05f) {  // keep the range usable
+                b.max = std::min(1.0f, b.min + 0.05f);
+                b.min = b.max - 0.05f;
+            }
+            if (c < kAux1) b.center = std::clamp(b.center, b.min, b.max);
+        } else if (b.button >= 0) {
+            ImGui::TextDisabled(b.button < buttons && d.buttons[b.button] ? "Now pressed." : "Now released.");
+            changed |= ui::checkbox("Inverted", &b.inverted);
+            changed |= ui::checkbox("Toggle", &b.toggle);
+            ImGui::TextDisabled("Toggle: each press flips the channel; otherwise it is on while held.");
+        }
+        ImGui::PopID();
+    }
+    if (changed) in.setMapping(m);
+}
+
+}  // namespace
+
 void Overlay::tabRadio() {
     Lib &L = lib();
     std::vector<RawDevice> devs = L.input.devicesSnapshot();
@@ -912,6 +973,7 @@ void Overlay::tabRadio() {
                     ImGui::SetTooltip("Put this game's own controls on switches or buttons of your radio. The sticks "
                                       "and flight modes stay as they are.");
             }
+            if (ui::collapsingHeader("Edit channels")) channelEditor(L.input, d, m);
         }
         ImGui::PopID();
         ImGui::Separator();
