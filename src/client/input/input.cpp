@@ -113,6 +113,7 @@ void InputManager::loadMappings() {
                 b.inverted = jb.value("inverted", false);
                 b.toggle = jb.value("toggle", false);
                 b.isSwitch = jb.value("switch", false);
+                b.analog = jb.value("analog", false);
                 b.min = jb.value("min", -1.0f);
                 b.center = jb.value("center", 0.0f);
                 b.max = jb.value("max", 1.0f);
@@ -145,7 +146,7 @@ void InputManager::saveMappings() {
         jm["name"] = m.name;
         jm["complete"] = m.complete;
         auto binding = [](const ChannelBinding &b) {
-            return json{{"axis", b.axis},     {"button", b.button}, {"inverted", b.inverted}, {"toggle", b.toggle}, {"switch", b.isSwitch},
+            return json{{"axis", b.axis},     {"button", b.button}, {"inverted", b.inverted}, {"toggle", b.toggle}, {"switch", b.isSwitch}, {"analog", b.analog},
                         {"min", b.min},       {"center", b.center}, {"max", b.max}};
         };
         jm["channels"] = json::array();
@@ -336,7 +337,7 @@ bool InputManager::mapRadio(const RawDevice &d, const DeviceMapping &m, float ou
         const ChannelBinding &b = m.channels[c];
         float v = (c == kThrottle || c >= kAux1) ? -1.0f : 0.0f;
         if (b.axis >= 0 && b.axis < (int)d.axes.size()) {
-            v = c >= kAux1 ? switchPosition(m, c, d.axes[b.axis]) : applyCalibration(b, d.axes[b.axis]);
+            v = c >= kAux1 && !b.analog ? switchPosition(m, c, d.axes[b.axis]) : applyCalibration(b, d.axes[b.axis]);
         } else if (b.button >= 0 && b.button < (int)d.buttons.size()) {
             bool pressed = d.buttons[b.button] != 0;
             v = (pressed != b.inverted) ? 1.0f : -1.0f;

@@ -36,6 +36,10 @@ struct ChannelBinding {
     // button" box unticked): an instant control acts on each flip of it,
     // to ON and back to OFF.
     bool isSwitch = false;
+    // An AUX channel on an axis read as a range, not a switch: a 3-position
+    // switch or a knob gives Betaflight every value between the low and high
+    // ends (the centre in the middle), so one channel can hold three modes.
+    bool analog = false;
     // AUX switches on an axis are positions: "on" at one raw value, "off" at
     // rest. Several switches can share one multi-position switch.
     float switchOn() const { return inverted ? min : max; }
