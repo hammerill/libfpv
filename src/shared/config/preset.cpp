@@ -84,6 +84,27 @@ static bool propSizeFromName(const std::string &name, float &diameter, float &pi
     return true;
 }
 
+std::string presetSourceJson(const std::string &quadJsonPath) {
+    try {
+        fs::path qp = pathFromUtf8(quadJsonPath);
+        fs::path root = qp.parent_path().parent_path();
+        json q = readJson(qp);
+        json out = {{"quad", q}};
+        for (const char *kind : {"motor", "propeller", "battery", "vtx"}) {
+            std::string name = str(q, kind);
+            if (name.empty()) continue;
+            try {
+                out[kind] = findByName(root / kind, name);
+            } catch (const std::exception &) {
+                out[kind] = name;  // gone since: its name at least
+            }
+        }
+        return out.dump();
+    } catch (const std::exception &) {
+        return std::string();
+    }
+}
+
 DronePreset loadPresetFile(const std::string &quadJsonPath) {
     fs::path qp = pathFromUtf8(quadJsonPath);
     fs::path root = qp.parent_path().parent_path();

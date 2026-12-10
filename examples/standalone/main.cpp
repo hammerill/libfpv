@@ -10,7 +10,9 @@
 //      fpv_wind_set                          a breeze from the west (not in the
 //                                            scripted flights)
 //   4. every frame: fpv_set_view             the camera shown (where the drone is heard from)
-//      fpv_drone_tick                        pose + camera + OSD + impacts
+//      fpv_record_host_data                  the platform's height, for replays
+//      fpv_drone_tick                        pose + camera + OSD + impacts (a
+//                                            replay's, while one plays)
 //      place the game camera at frame.camera (or chase/LOS)
 //      draw the drone at frame.position/rotation, props by frame.motors[].rpm
 //      the FPV view through fpv_video_gl3.h: lens distortion, and the video
@@ -22,7 +24,8 @@
 //   6. audio: fpv_audio_read from the audio callback
 //   7. fpv_global_terminate on exit
 //
-// Keys: F8 overlay, V camera (FPV/chase/LOS), R respawn, F11 or Alt+Enter
+// Keys: F8 overlay (its Replay tab plays the flights libfpv records), V
+// camera (FPV/chase/LOS/action camera), R respawn, F11 or Alt+Enter
 // fullscreen, Esc quit.
 // Verification flags: --autopilot (scripted flight), --screenshot out.ppm
 // --frames N (save the N-th frame and exit), --overlay (open it), --camera,
@@ -73,6 +76,8 @@
 #include "fpv_render_gl3.h"
 #define FPV_VIDEO_GL3_IMPLEMENTATION
 #include "fpv_video_gl3.h"
+#define FPV_ACTION_GL3_IMPLEMENTATION
+#include "fpv_action_gl3.h"
 #include "libfpv.h"
 
 // --- tiny math ---------------------------------------------------------------------
@@ -668,7 +673,7 @@ int main(int argc, char **argv) {
 #endif
         else if (a == "--camera") {
             std::string c = nextArg();
-            camMode = c == "chase" ? 1 : c == "los" ? 2 : 0;
+            camMode = c == "chase" ? 1 : c == "los" ? 2 : c == "action" ? 3 : 0;
         }
     }
 
@@ -753,6 +758,10 @@ int main(int argc, char **argv) {
     uint32_t platformId = 0;
     fpv_mesh pm = platform.collision();
     fpv_surface_object_create(&pm, &pt, &platformId);
+    // the platform's clock, and its height's tag in the recordings
+    // (fpv_record_host_data): the game's own state a replay needs
+    double platformTime = 0;
+    const uint32_t kPlatformTag = 0x504C4154u;  // "PLAT"
 #if defined(LIBFPV_KAMIKAZE)
     // targets: surface objects, so a direct hit reports their object_id
     Target targets[] = {{kDemoTarget, {1.2f, 1.0f, 2.2f}}, {{-12, 1.0f, -45}, {1.3f, 1.0f, 2.5f}},
@@ -858,6 +867,10 @@ int main(int argc, char **argv) {
     // without it (a shader failed: the log says why), the FPV view falls back
     // to the plain lens post-process and the OSD, with no video feed effects
     bool videoOk = fpv_video_gl3_init(&video) != 0;
+    // the action camera's lens and motion blur (fpv_action_gl3.h)
+    fpv_action_gl3 actionView{};
+    bool actionOk = fpv_action_gl3_init(&actionView) != 0;
+    bool mouseLook = false;  // the mouse is the free camera's (relative mode)
     if (!videoOk) std::fprintf(stderr, "video feed renderer failed, drawing the FPV view without it\n");
     GLuint fbo = 0, fboTex = 0, fboDepth = 0;
     int fboW = 0, fboH = 0;
@@ -872,6 +885,7 @@ int main(int argc, char **argv) {
     if (openOverlay) fpv_overlay_set_open(1);
 
     double propAngle[4] = {0, 0, 0, 0};
+    double ghostProp[4] = {0, 0, 0, 0};  // a ghost's props (F8 > Replay > Fly with it)
     Uint64 last = SDL_GetPerformanceCounter();
     double time = 0;
     bool running = true;
@@ -916,7 +930,7 @@ int main(int argc, char **argv) {
 #if !defined(__EMSCRIPTEN__)
                     if (e.key.key == SDLK_ESCAPE) running = false;  // a web page has nothing to quit
 #endif
-                    if (e.key.key == SDLK_V) camMode = (camMode + 1) % 3;
+                    if (e.key.key == SDLK_V) camMode = (camMode + 1) % 4;
                     if (e.key.key == SDLK_R) {
 #if defined(LIBFPV_KAMIKAZE)
                         respawn();  // also during the ending view: it cancels the timer
@@ -931,7 +945,9 @@ int main(int argc, char **argv) {
             case SDL_EVENT_TEXT_INPUT: fpv_overlay_text(e.text.text); break;
             case SDL_EVENT_MOUSE_MOTION:
                 lastMouse = time;
-                fpv_overlay_mouse_move(e.motion.x, e.motion.y);
+                // the replay's free camera: the mouse looks around
+                if (mouseLook) fpv_input_mouse_look(e.motion.xrel, e.motion.yrel);
+                else fpv_overlay_mouse_move(e.motion.x, e.motion.y);
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP: {
@@ -981,14 +997,37 @@ int main(int argc, char **argv) {
         }
 #endif
 
-        // moving platform: up and down 2..6 m
-        pt.position[1] = 4 + 2 * (float)std::sin(time * 0.6);
-        fpv_surface_object_move(platformId, &pt);
+        // moving platform: up and down 2..6 m. While a replay plays the
+        // game's world holds still, as the drone's simulation does, and the
+        // platform is drawn where the recording has it (below).
+        fpv_replay_state rs{};
+        rs.struct_size = sizeof rs;
+        fpv_replay_get_state(&rs);
+        if (!rs.playing) {
+            platformTime += dt;
+            pt.position[1] = 4 + 2 * (float)std::sin(platformTime * 0.6);
+            fpv_surface_object_move(platformId, &pt);
+            // the game's own state goes into the recording with the frame
+            fpv_record_host_data(kPlatformTag, &pt.position[1], sizeof(float));
+        }
 
         // 4. tick
         // the view decides where the drone is heard from (F8 > Camera & sound)
-        fpv_set_view(camMode == 0 ? FPV_VIEW_FPV : camMode == 1 ? FPV_VIEW_CHASE : FPV_VIEW_LOS);
+        fpv_set_view(camMode == 1 ? FPV_VIEW_CHASE : camMode == 2 ? FPV_VIEW_LOS : FPV_VIEW_FPV);
         fpv_drone_tick(drone, dt, &frame);
+        // the replay's free camera takes the mouse (hidden, relative) while
+        // it is on screen and the overlay is closed
+        bool look = camMode == 0 && frame.camera_kind == FPV_CAMERA_FREE && !fpv_overlay_wants_input();
+        if (look != mouseLook) {
+            SDL_SetWindowRelativeMouseMode(win, look);
+            mouseLook = look;
+        }
+        float platformY = pt.position[1];
+        if (frame.flags & FPV_DRONE_REPLAY) {
+            // a replay: the drone as recorded; the platform as it was then
+            float y;
+            if (fpv_replay_host_data(nullptr, 0, kPlatformTag, &y, sizeof y) == sizeof y) platformY = y;
+        }
         for (int i = 0; i < 4; i++)
             propAngle[i] += frame.motors[i].rpm / 60.0 * 6.2831853 * dt * frame.motors[i].spin_direction;
         for (uint32_t i = 0; i < frame.impact_count; i++)
@@ -1054,7 +1093,12 @@ int main(int argc, char **argv) {
         SDL_GetWindowSizeInPixels(win, &fbw, &fbh);
         int ww, wh;
         SDL_GetWindowSize(win, &ww, &wh);
-        if (fbw != fboW || fbh != fboH) {
+        // The action camera's lens magnifies the middle of the scene by its
+        // zoom: rendered that much larger, the middle stays sharp (up to 2x).
+        bool lensView = camMode == 3 || (camMode == 0 && frame.camera_kind == FPV_CAMERA_ACTION);
+        float sceneScale = lensView ? std::min(2.0f, std::max(1.0f, frame.action_camera.distortion_zoom)) : 1.0f;
+        int sw = (int)std::lround(fbw * sceneScale), sh = (int)std::lround(fbh * sceneScale);
+        if (sw != fboW || sh != fboH) {
             if (fbo) {
                 glDeleteFramebuffers(1, &fbo);
                 glDeleteTextures(1, &fboTex);
@@ -1064,7 +1108,7 @@ int main(int argc, char **argv) {
             glBindFramebuffer(GL_FRAMEBUFFER, fbo);
             glGenTextures(1, &fboTex);
             glBindTexture(GL_TEXTURE_2D, fboTex);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fbw, fbh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, sw, sh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1072,13 +1116,18 @@ int main(int argc, char **argv) {
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fboTex, 0);
             glGenRenderbuffers(1, &fboDepth);
             glBindRenderbuffer(GL_RENDERBUFFER, fboDepth);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, fbw, fbh);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, sw, sh);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fboDepth);
-            fboW = fbw, fboH = fbh;
+            fboW = sw, fboH = sh;
         }
 
         // scene into the offscreen target
-        const fpv_camera *camPtr = camMode == 0 ? &frame.camera : camMode == 1 ? &frame.chase_camera : &frame.los_camera;
+        // the action camera (V): a camera mounted on the drone, stabilized
+        // (F8 > Replay picks it), without the goggles' OSD or video link
+        const fpv_camera *camPtr = camMode == 0   ? &frame.camera
+                                   : camMode == 1 ? &frame.chase_camera
+                                   : camMode == 2 ? &frame.los_camera
+                                                  : &frame.action_camera;
         bool cutscene = false;
 #if defined(LIBFPV_KAMIKAZE)
         fpv_camera orbit;
@@ -1097,7 +1146,7 @@ int main(int argc, char **argv) {
         float aspect = (float)fbw / (float)std::max(1, fbh);
         M4 viewProj = mul(perspective(cam.fov_y_degrees, aspect, std::max(0.01f, cam.near_plane), 2000), viewFromCamera(cam));
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glViewport(0, 0, fbw, fbh);
+        glViewport(0, 0, sw, sh);
         glClearColor(0.62f, 0.74f, 0.86f, 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glEnable(GL_DEPTH_TEST);
@@ -1112,10 +1161,12 @@ int main(int argc, char **argv) {
         M4 I = identity();
         glUniformMatrix4fv(locModel, 1, GL_FALSE, I.m);
         level.draw();
-        M4 pmod = translate({pt.position[0], pt.position[1], pt.position[2]});
+        M4 pmod = translate({pt.position[0], platformY, pt.position[2]});
         glUniformMatrix4fv(locModel, 1, GL_FALSE, pmod.m);
         platform.draw();
-        bool drawDrone = camMode != 0 || cutscene;
+        // a replay's free camera flies outside the drone, as the chase one does
+        bool drawDrone = (camMode == 1 || camMode == 2) || cutscene ||
+                         (camMode == 0 && frame.camera_kind == FPV_CAMERA_FREE);
 #if defined(LIBFPV_KAMIKAZE)
         for (const Target &t : targets) {
             M4 sc = identity();
@@ -1159,6 +1210,25 @@ int main(int argc, char **argv) {
             }
         }
 
+        // a ghost (F8 > Replay > Fly with it): the recorded drone next to
+        // the live one, tinted, with nothing to hit
+        if (frame.ghost.active) {
+            const fpv_ghost &g = frame.ghost;
+            M4 gm = mul(translate({g.position[0], g.position[1], g.position[2]}), fromQuat(g.rotation));
+            glUniform3f(locTint, 0.55f, 0.85f, 1.6f);
+            glUniformMatrix4fv(locModel, 1, GL_FALSE, gm.m);
+            body.draw();
+            for (int i = 0; i < 4; i++) {
+                if (g.prop_damage[i] >= 1) continue;
+                ghostProp[i] += g.motor_rpm[i] / 60.0 * 6.2831853 * dt * frame.motors[i].spin_direction;
+                const float *mp = g.motor_position[i];
+                M4 pm4 = mul(gm, mul(translate({mp[0], mp[1], mp[2]}), rotY((float)ghostProp[i])));
+                glUniformMatrix4fv(locModel, 1, GL_FALSE, pm4.m);
+                prop.draw();
+            }
+            glUniform3f(locTint, 1, 1, 1);
+        }
+
         // post-process to the window
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fbw, fbh);
@@ -1181,16 +1251,22 @@ int main(int argc, char **argv) {
         if (fpv && (frame.flags & FPV_DRONE_DETONATED)) lost = 1;  // the camera went with the drone
 #endif
         glUniform1f(glGetUniformLocation(postProg, "lost"), lost);
-        glUniform2f(glGetUniformLocation(postProg, "k"), fpv ? frame.camera.distortion_k1 : 0, fpv ? frame.camera.distortion_k2 : 0);
-        glUniform1f(glGetUniformLocation(postProg, "zoom"), fpv ? frame.camera.distortion_zoom : 1.0f);
+        // the lens: the FPV camera's, or the action camera's own
+        bool lens = (fpv || camMode == 3) && !cutscene;
+        glUniform2f(glGetUniformLocation(postProg, "k"), lens ? cam.distortion_k1 : 0, lens ? cam.distortion_k2 : 0);
+        glUniform1f(glGetUniformLocation(postProg, "zoom"), lens ? cam.distortion_zoom : 1.0f);
         glUniform1f(glGetUniformLocation(postProg, "aspect"), aspect);
         glUniform1f(glGetUniformLocation(postProg, "time"), (float)time);
         // With the video feed's noise on, a lost feed (the VTX went with the
         // drone) is the feed's own: the receiver's snow, from libfpv's link.
         bool feedNoise = (frame.video_feed.flags & FPV_VIDEO_FEED_NOISE) != 0;
-        if (fpv && videoOk && (lost == 0 || feedNoise)) {
+        // the action camera: live (V), or a replay seen through it
+        bool actionView_ = !cutscene && (camMode == 3 || (camMode == 0 && frame.camera_kind == FPV_CAMERA_ACTION));
+        if (actionView_ && actionOk && lost == 0) {
+            fpv_action_gl3_draw(&actionView, &cam, frame.action_blur, fboTex, fbw, fbh);
+        } else if (fpv && videoOk && (lost == 0 || feedNoise)) {
             // the goggles: lens, the video feed and the OSD (fpv_video_gl3.h)
-            fpv_video_gl3_draw(&video, &ui, &frame, fboTex, fbw, fbh, fbw, fbh, 1);
+            fpv_video_gl3_draw(&video, &ui, &frame, fboTex, sw, sh, fbw, fbh, 1);
         } else {
             glBindVertexArray(emptyVao);
             glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1235,6 +1311,7 @@ int main(int argc, char **argv) {
     fpv_drone_delete(drone);
     fpv_global_terminate();
     fpv_video_gl3_shutdown(&video);
+    fpv_action_gl3_shutdown(&actionView);
     fpv_gl3_shutdown(&ui);
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(win);

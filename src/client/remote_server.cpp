@@ -329,6 +329,7 @@ public:
         return m_autoPaused;
     }
     void setTimeScale(float scale) override { post(wire::kSetTimeScale, scale); }
+    void setInputWhilePaused(bool on) override { post(wire::kSetInputWhilePaused, on); }
     void heartbeat() override { post(wire::kHeartbeat); }
     void pump() override {}  // the browser's; split builds are native
     void stepManual(float seconds) override { post(wire::kStepManual, seconds); }
@@ -341,11 +342,18 @@ public:
             wire::Reader r(reply);
             FlightSnapshot p, c;
             double pw = 0, cw = 0;
-            if (wire::unpack(r, p, pw, c, cw)) {
+            std::vector<PoseSample> samples;
+            std::string blackbox;
+            if (wire::unpack(r, p, pw, c, cw, samples, blackbox)) {
                 m_prev = p;
                 m_prevWall = pw;
                 m_cur = c;
                 m_curWall = cw;
+                // takeSamples hands them on
+                m_samples.insert(m_samples.end(), samples.begin(), samples.end());
+                if (m_samples.size() > kPoseSampleCap)
+                    m_samples.erase(m_samples.begin(), m_samples.end() - kPoseSampleCap);
+                if (m_blackbox.size() < (8u << 20)) m_blackbox += blackbox;
             }
         }
         // without libfpv-server, the last state it gave
@@ -353,6 +361,16 @@ public:
         prevWall = m_prevWall;
         cur = m_cur;
         curWall = m_curWall;
+    }
+    void takeSamples(std::vector<PoseSample> &out) override {
+        std::lock_guard<std::mutex> lock(m_snapMutex);
+        out.insert(out.end(), m_samples.begin(), m_samples.end());
+        m_samples.clear();
+    }
+    void takeBlackbox(std::string &out) override {
+        std::lock_guard<std::mutex> lock(m_snapMutex);
+        out += m_blackbox;
+        m_blackbox.clear();
     }
     void takeImpacts(std::vector<ImpactEvent> &out) override {
         std::string reply;
@@ -598,6 +616,8 @@ private:
     std::atomic<bool> m_paused{false}, m_autoPaused{false};
     std::mutex m_snapMutex;
     FlightSnapshot m_prev, m_cur;
+    std::vector<PoseSample> m_samples;  // from kSnapshots replies, for takeSamples
+    std::string m_blackbox;             // and the blackbox's log, for takeBlackbox
     double m_prevWall = 0, m_curWall = 0;
 };
 

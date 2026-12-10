@@ -12,7 +12,7 @@
 namespace fpv {
 
 void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
-                        float frameDt);  // api_present.cpp
+                        float frameDt, AudioParams *out);  // api_present.cpp
 
 static_assert(FPV_CHANNEL_COUNT == kChannelCount, "fpv_frame.channels matches the input channels");
 
@@ -65,7 +65,7 @@ static void put4(float out[4], Quat q) {
 }
 
 // Builds a host-convention camera from internal position and look vectors.
-static void makeCamera(fpv_camera &c, Vec3 pos, Vec3 fwd, Vec3 up, float fovY, float aspect, float nearM) {
+void makeCamera(fpv_camera &c, Vec3 pos, Vec3 fwd, Vec3 up, float fovY, float aspect, float nearM) {
     const CoordConverter &cv = lib().conv;
     fwd = normalize(fwd, {0, 0, 1});
     Quat qi = lookRotation(fwd, up);
@@ -550,6 +550,23 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     FlightSnapshot prev, cur;
     double prevWall, curWall;
     L.server->snapshots(prev, prevWall, cur, curWall);
+    // the recorder's samples since the last frame (D52)
+    L.sampleScratch.clear();
+    L.server->takeSamples(L.sampleScratch);
+    L.blackboxScratch.clear();
+    L.server->takeBlackbox(L.blackboxScratch);
+
+    // A replay plays instead of the simulation (paused meanwhile, D52).
+    if (L.replay.playing && !L.replay.ghost) {
+        fpv_frame rf;
+        std::copy(cur.channels.begin(), cur.channels.end(), L.replay.sticks);
+        replayTick(frameDt, rf);
+        L.lastFrame = rf;
+        L.lastFrameValid = true;
+        memcpy(frameOut, &rf, std::min<size_t>(frameOut->struct_size, sizeof(rf)));
+        frameOut->struct_size = std::min<uint32_t>(frameOut->struct_size, sizeof(rf));
+        return FPV_OK;
+    }
 
     // Render one simulation step in the past, interpolating between the two
     // latest steps (frame-rate independent, no extrapolation jitter).
@@ -668,6 +685,8 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     f.camera.distortion_k1 = k1;
     f.camera.distortion_k2 = k2;
     f.camera.distortion_zoom = zoom;
+    f.camera_kind = FPV_CAMERA_FPV;
+    liveActionCamera(f, pos, rot);
 
     // Chase: behind along the heading, smoothed, pulled in front of walls.
     // "Level" is across gravity (fpv_world_set_gravity), -Y by default.
@@ -801,7 +820,10 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
                                    cv.unitsPerMeter());
     }
 
-    updatePresentation(f, pos, vel, cur.wind, cur.beeperSwitch, frameDt);
+    AudioParams audio;
+    updatePresentation(f, pos, vel, cur.wind, cur.beeperSwitch, frameDt, &audio);
+    recordLiveFrame(cur, f, audio, p.camera.offset, tilt);
+    ghostTick(frameDt, f);
     L.lastFrame = f;
     L.lastFrameValid = true;
     memcpy(frameOut, &f, std::min<size_t>(frameOut->struct_size, sizeof(f)));

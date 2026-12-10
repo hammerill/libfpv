@@ -15,6 +15,9 @@ void libfpv_web_clipboard_write(const char *utf8);
 void libfpv_web_clipboard_read(int toImport);
 // Opens the address in a new browser tab.
 void libfpv_web_open_url(const char *utf8);
+// Hands the file at `path` (in the browser's file system) to the browser as
+// a download named `name`.
+void libfpv_web_download(const char *path, const char *name);
 }
 
 #endif

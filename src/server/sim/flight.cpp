@@ -1041,6 +1041,8 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         }
     }
     // --- inputs for SimITL ----------------------------------------------
+    // the blackbox logs every armed flight, for the recorder's .bbl (D52)
+    if (m_bfReady) bfb_blackbox_enable(true);
     updateRcLink();
     for (int i = 0; i < kChannelCount; i++) m_input.rcData[i] = std::clamp(channels[i], -1.0f, 1.0f);
     for (int i = kChannelCount; i < 16; i++) m_input.rcData[i] = -1.0f;  // unused channels

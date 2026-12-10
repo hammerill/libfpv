@@ -64,6 +64,20 @@ exceptions to let new code through.
   all of it passes. For a new file in `src/client` or `src/shared`, at
   least run `cmake -DSRC=. -P tools/check-boundary.cmake`.
 
+## Windows macros
+
+`<windows.h>` (pulled in by SDL, Direct3D and libfpv's own Windows code)
+defines lowercase macros that break ordinary identifiers in code that
+builds fine on Linux: `near`, `far`, `min`, `max`, `small`, `interface`,
+`ERROR`, `IN`, `OUT`... This has broken the Windows build more than once.
+
+- Never name a variable, parameter or member `near`, `far` or `small` (use
+  `nearZ`, `away`, `little`...), in `src/`, `examples/` and `tests/` alike.
+- Nothing defines `NOMINMAX`. If `std::min`/`std::max` fail to compile
+  in a file that includes a Windows header, write `(std::min)(a, b)`.
+- After touching code the Windows builds compile, build `win32-kamikaze`
+  (MinGW) too before calling it done.
+
 ## Overlay layout
 
 Everything in the F8 overlay must fit its window, at any width: no text or

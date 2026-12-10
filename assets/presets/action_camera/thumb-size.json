@@ -1,0 +1,13 @@
+{
+  "name": "Thumb-size action camera",
+  "description": "A small action camera for light quads: 16:9, wide, little crop to spare.",
+  "aspect": 1.7778,
+  "fov": 116,
+  "k1": 0.35,
+  "k2": 0.1,
+  "crop": 0.86,
+  "balanceCrop": 0.78,
+  "mass": 0.035,
+  "fps": 60,
+  "mount": { "offset": [0.0, 0.035, 0.0], "uptilt": 25 }
+}

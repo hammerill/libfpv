@@ -2,8 +2,9 @@
 
 The drones (`quad/`, each a `.json` with an optional Betaflight
 `.diff.txt`) and the components they are built from (`motor/`,
-`propeller/`, `battery/`, `vtx/`, `camera/`) that libfpv writes into the
-player's preset folder on first launch and after an update. Some of them
+`propeller/`, `battery/`, `vtx/`, `camera/`), and the action cameras a
+replay can be seen through (`action_camera/`: lens, crop for stabilization,
+mount; D52), that libfpv writes into the player's preset folder on first launch and after an update. Some of them
 are exports of SimITL's own presets (https://github.com/AJ92/SimITL,
 GPL-3.0); like the rest of libfpv's assets they are GPL-3.0.
 

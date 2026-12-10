@@ -38,6 +38,13 @@ typedef struct {
 } bfbRates_t;
 
 bool bfb_is_armed(void);
+
+/* The blackbox (blackbox_io.c): Betaflight logs each armed flight into
+ * memory while it is on; take moves up to `cap` bytes of it out. Turning it
+ * on or off waits for a disarm. */
+void bfb_blackbox_enable(bool on);
+size_t bfb_blackbox_take(uint8_t *out, size_t cap);
+size_t bfb_blackbox_pending(void);
 uint32_t bfb_arming_disable_flags(void);
 const char *bfb_arming_disable_flag_name(int index);
 int bfb_arming_disable_flag_count(void);

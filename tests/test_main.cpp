@@ -320,6 +320,13 @@ void testOverlayEmbedded() {
 
 // Every tab of the overlay, its hints and their boxes fit their windows
 // (text wraps) and the display: the overlay logs anything that does not.
+// A flight recorded (flyAndRecord, with the replay tests below): its live frames.
+struct RecordedFlight {
+    std::vector<fpv_frame> frames;
+    std::vector<uint32_t> hostData;  // per kept frame
+};
+RecordedFlight flyAndRecord(Session &s);
+
 void testOverlayLayout() {
     // the game draws the video feed: the overlay's video feed settings show
     fpv_global_terminate();
@@ -334,7 +341,8 @@ void testOverlayLayout() {
     loadWorld(makeLevel(Host(cfg.coords), 100, 0));
     Session s;
     float p[3] = {0, 0, 0};
-    s.spawn(p);
+    // a recorded flight: the Replay tab's list, and its player below
+    flyAndRecord(s);
     s.run(0.5f);
     struct Display {
         float w, h, scale;
@@ -371,6 +379,8 @@ void testOverlayLayout() {
         for (int embedded = 0; embedded < 2; embedded++) {
             for (int n : hints) fpv_overlay_preview_notice(n);
             fpv_overlay_set_embedded(embedded);
+            // embedded, a replay plays: the Replay tab's player
+            if (embedded) CHECK(fpv_replay_play(nullptr) == FPV_OK, "a replay for the overlay: %s", fpv_last_error());
             g_exploreDone.clear();
             setEnv("LIBFPV_OVERLAY_EXPLORE", "1");
             fpv_overlay_set_open(1);
@@ -383,6 +393,7 @@ void testOverlayLayout() {
             std::printf("    %.0fx%.0f at %.2f%s: %s (%d frames)\n", d.w, d.h, d.scale, embedded ? ", embedded" : "",
                         g_exploreDone.c_str(), frames);
             CHECK(!g_exploreDone.empty(), "the exploration ends");
+            fpv_replay_stop();
             fpv_overlay_set_open(0);
             fpv_overlay_render(0.016f);
         }
@@ -4320,6 +4331,465 @@ struct Test {
     std::function<void()> fn;
 };
 
+// --- flight recording and replay (D52) --------------------------------------------------
+
+// A short flight, every live frame kept: arm, climb and roll for 3 s, land
+// with the throttle cut, disarm, and wait out the recorder's post-roll.
+// The game's data (a frame counter) goes with each frame.
+RecordedFlight flyAndRecord(Session &s) {
+    RecordedFlight out;
+    float p[3] = {0, 0, 0};
+    s.spawn(p);
+    s.run(0.5f);
+    s.arm();
+    CHECK(s.armed(), "armed for the recording");
+    uint32_t counter = 1000;
+    auto fly = [&](float seconds, float thr, float roll) {
+        s.rc.ch[0] = roll;
+        s.rc.ch[2] = thr;
+        int n = (int)std::lround(seconds / 0.01f);
+        for (int i = 0; i < n; i++) {
+            counter++;
+            fpv_record_host_data(7, &counter, sizeof counter);
+            s.rc.send();
+            fpv_step(0.01f);
+            fpv_drone_tick(s.drone, 0.01f, &s.f);
+            out.frames.push_back(s.f);
+            out.hostData.push_back(counter);
+        }
+    };
+    fly(1.5f, 0.1f, 0.0f);
+    fly(1.5f, -0.1f, 0.25f);
+    fly(1.5f, -1.0f, 0.0f);
+    s.rc.ch[4] = -1;  // disarm
+    fly(2.5f, -1.0f, 0.0f);
+    CHECK(!s.armed(), "disarmed");
+    return out;
+}
+
+void testReplayRoundTrip() {
+    Session s;
+    RecordedFlight live = flyAndRecord(s);
+    // saved when the drone disarmed (after its post-roll)
+    CHECK(fpv_recording_count() == 1, "one flight saved (%u)", fpv_recording_count());
+    fpv_recording *rec = nullptr;
+    CHECK(fpv_recording_open(nullptr, &rec) == FPV_OK, "the last flight opens: %s", fpv_last_error());
+    if (!rec) return;
+    fpv_recording_info info{};
+    info.struct_size = sizeof info;
+    CHECK(fpv_recording_get_info(rec, &info) == FPV_OK, "info");
+    std::printf("    %.2f s, %u markers, %llu bytes, quad \"%s\", %s\n", info.duration, info.marker_count,
+                (unsigned long long)info.file_size, info.quad, info.path);
+    CHECK(info.duration > 4.5 && info.duration < 9, "the flight with its pre- and post-roll (%.2f s)", info.duration);
+    CHECK(info.file_size > 0 && std::string(info.libfpv_version) == fpv_version_string(), "file and version");
+    bool arm = false, disarm = false;
+    for (uint32_t i = 0; i < info.marker_count; i++) {
+        fpv_recording_marker m;
+        fpv_recording_get_marker(rec, i, &m);
+        arm |= m.kind == FPV_MARKER_ARM;
+        disarm |= m.kind == FPV_MARKER_DISARM;
+        CHECK(m.time >= 0 && m.time <= info.duration, "marker %u in the flight", i);
+    }
+    CHECK(arm && disarm, "arm and disarm on the timeline");
+    // Betaflight's blackbox log of it, next to it: one whole log (its
+    // header, then its end at the disarm)
+    {
+        std::string bbl(info.path);
+        bbl = bbl.substr(0, bbl.find_last_of('.')) + ".bbl";
+        std::ifstream in(bbl, std::ios::binary);
+        std::string log((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK((info.flags & FPV_RECORDING_BLACKBOX) != 0, "the recording says it has a blackbox log");
+        CHECK(log.rfind("H Product:Blackbox flight data recorder", 0) == 0, "the .bbl starts with its header (%zu bytes)",
+              log.size());
+        CHECK(log.find("End of log") != std::string::npos, "the .bbl ends the log at the disarm");
+        CHECK(log.size() > 20000, "the .bbl holds the flight's frames (%zu bytes)", log.size());
+    }
+
+    // The replay matches the live frames: pose, OSD, motors, flags.
+    static fpv_frame f, g;
+    f.struct_size = sizeof f;
+    fpv_replay_sample(rec, 0, nullptr, &f);
+    const double start = f.sim_time;
+    int compared = 0, poseOff = 0, osdOff = 0;
+    float worstPos = 0;
+    for (size_t k = 0; k < live.frames.size(); k += 7) {
+        const fpv_frame &l = live.frames[k];
+        double t = l.sim_time - start;
+        if (t < 0 || t > info.duration) continue;
+        f.struct_size = sizeof f;
+        CHECK(fpv_replay_sample(rec, t, nullptr, &f) == FPV_OK, "sample at %.2f", t);
+        CHECK((f.flags & FPV_DRONE_REPLAY) && f.replay_time == t, "a replay frame");
+        float d = 0;
+        for (int i = 0; i < 3; i++) d = std::max(d, std::fabs(f.position[i] - l.position[i]));
+        float qd = std::fabs(f.rotation[0] * l.rotation[0] + f.rotation[1] * l.rotation[1] +
+                             f.rotation[2] * l.rotation[2] + f.rotation[3] * l.rotation[3]);
+        worstPos = std::max(worstPos, d);
+        if (d > 0.01f || qd < 0.9999f) poseOff++;
+        if (std::memcmp(f.osd, l.osd, sizeof f.osd) != 0) osdOff++;
+        CHECK((f.flags & FPV_DRONE_ARMED) == (l.flags & FPV_DRONE_ARMED), "armed as live at %.2f", t);
+        CHECK(std::fabs(f.camera.fov_y_degrees - l.camera.fov_y_degrees) < 1e-3f && f.camera_kind == FPV_CAMERA_FPV,
+              "the goggles' camera at %.2f", t);
+        for (int i = 0; i < 3; i++)
+            CHECK(std::fabs(f.camera.position[i] - l.camera.position[i]) < 0.01f, "the camera where it was at %.2f", t);
+        for (int m = 0; m < 4; m++)
+            CHECK(std::fabs(f.motors[m].rpm - l.motors[m].rpm) <= 0.02f * std::fabs(l.motors[m].rpm) + 50,
+                  "motor %d rpm %.0f, live %.0f at %.2f", m, f.motors[m].rpm, l.motors[m].rpm, t);
+        uint32_t got = 0;
+        CHECK(fpv_replay_host_data(rec, t, 7, &got, sizeof got) == sizeof got && got == live.hostData[k],
+              "the game's data at %.2f: %u, sent %u", t, got, live.hostData[k]);
+        compared++;
+    }
+    std::printf("    %d frames compared, worst position %.4f m\n", compared, worstPos);
+    CHECK(compared > 50, "most of the flight compared (%d)", compared);
+    CHECK(poseOff == 0, "%d frames' pose differ from the live ones", poseOff);
+    CHECK(osdOff == 0, "%d frames' OSD differ from the live ones", osdOff);
+    CHECK(fpv_replay_host_data(rec, 0, 99, nullptr, 0) == 0, "no data under another tag");
+
+    // Every replay of a file is the same: sampled twice, opened twice.
+    fpv_recording *again = nullptr;
+    CHECK(fpv_recording_open(info.path, &again) == FPV_OK, "opens by path");
+    for (double t : {0.0, 1.234, 2.5, info.duration * 0.9}) {
+        f.struct_size = g.struct_size = sizeof f;
+        fpv_replay_sample(rec, t, nullptr, &f);
+        fpv_replay_sample(again, t, nullptr, &g);
+        CHECK(std::memcmp(&f, &g, sizeof f) == 0, "the same frame at %.3f s, every time", t);
+    }
+
+    // The action camera: clean (no OSD, no feed), stabilized, its own lens.
+    fpv_replay_options o;
+    fpv_replay_options_defaults(&o);
+    CHECK(o.struct_size == sizeof o && o.action_camera && o.action_camera[0], "the player's action camera: %s",
+          o.action_camera ? o.action_camera : "(null)");
+    o.camera = FPV_CAMERA_ACTION;
+    for (uint32_t mode = FPV_STABILIZATION_OFF; mode <= FPV_STABILIZATION_HORIZON_LOCK; mode++) {
+        o.stabilization = mode;
+        f.struct_size = sizeof f;
+        CHECK(fpv_replay_sample(rec, 2.5, &o, &f) == FPV_OK, "action camera, stabilization %u", mode);
+        bool blank = true;
+        for (uint8_t c : f.osd) blank = blank && c == ' ';
+        CHECK(f.camera_kind == FPV_CAMERA_ACTION && blank && (f.flags & FPV_DRONE_OSD_DISABLED) &&
+                  f.video_feed.flags == 0,
+              "a clean picture (stabilization %u)", mode);
+        CHECK(std::memcmp(&f.camera, &f.action_camera, sizeof f.camera) == 0, "frame.camera is the action camera");
+        // the FOV is the picture's as seen: wider asked, a wider frustum
+        fpv_replay_options w = o;
+        w.action_fov_deg = 150;
+        static fpv_frame wf;
+        wf.struct_size = sizeof wf;
+        fpv_replay_sample(rec, 2.5, &w, &wf);
+        CHECK(wf.camera.fov_y_degrees > f.camera.fov_y_degrees + 10, "a wider action camera (%.1f, %.1f deg)",
+              wf.camera.fov_y_degrees, f.camera.fov_y_degrees);
+        CHECK(f.camera.fov_y_degrees > 30 && f.camera.fov_y_degrees < 120 && std::fabs(f.camera.aspect_hint - 16.0f / 9) < 0.01f,
+              "its picture: %.1f deg, %.2f", f.camera.fov_y_degrees, f.camera.aspect_hint);
+    }
+    // the motion blur: the camera's turn over the shutter (180 deg at 60 fps:
+    // 1/120 s), as fast as the drone turns; none with a closed shutter
+    {
+        fpv_replay_options b;
+        fpv_replay_options_defaults(&b);
+        b.camera = FPV_CAMERA_ACTION;
+        b.stabilization = FPV_STABILIZATION_OFF;
+        b.action_hard_mount = 0;
+        b.action_shutter_deg = 180;
+        static fpv_frame bf;
+        int checked = 0, wrong = 0;
+        for (double t = 1.0; t < info.duration - 1.0; t += 0.25) {
+            bf.struct_size = sizeof bf;
+            fpv_replay_sample(rec, t, &b, &bf);
+            const float *w = bf.angular_velocity;
+            float rate = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+            if (rate < 1.0f) continue;  // a turn, not hovering
+            float angle = 2 * std::acos(std::min(1.0f, std::fabs(bf.action_blur[3])));
+            float want = rate / 120.0f;
+            if (std::fabs(angle - want) > 0.3f * want) wrong++;
+            checked++;
+        }
+        CHECK(checked > 0 && wrong == 0, "the blur as fast as the turn (%d of %d off)", wrong, checked);
+        b.action_shutter_deg = 0;
+        bf.struct_size = sizeof bf;
+        fpv_replay_sample(rec, 2.5, &b, &bf);
+        CHECK(bf.action_blur[3] == 1 && bf.action_blur[0] == 0, "no blur with the shutter closed");
+    }
+    // its sound, for a game rendering a replay itself: the motors mid-flight,
+    // the same from every open of the file
+    {
+        static float a1[48000 / 4 * 2], a2[48000 / 4 * 2];
+        CHECK(fpv_replay_audio_read(rec, 2.0, a1, 12000, 48000, 2) == 12000, "sound read");
+        fpv_replay_audio_read(again, 2.0, a2, 12000, 48000, 2);
+        double energy = 0;
+        for (float v : a1) energy += (double)v * v;
+        CHECK(energy / 24000 > 1e-6, "the motors heard (rms %.5f)", std::sqrt(energy / 24000));
+        CHECK(std::memcmp(a1, a2, sizeof a1) == 0, "the same sound every time");
+    }
+    fpv_recording_close(again);
+    CHECK(!(info.flags & FPV_RECORDING_CHEATS), "a game without cheats marks no flight cheated");
+    fpv_recording_close(rec);
+
+    // Cheats off (a game with cheats): a replay would pause the flight, so
+    // it plays only while disarmed; a ghost flies along any time.
+    fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);
+    fpv_cheats_set_enabled(0);
+    s.arm();
+    CHECK(s.armed(), "armed again");
+    CHECK(fpv_replay_play(nullptr) == FPV_ERROR_BUSY, "no replay while armed with cheats off: %s", fpv_last_error());
+    CHECK(fpv_replay_ghost(nullptr) == FPV_OK, "a ghost while armed: %s", fpv_last_error());
+    fpv_replay_stop();
+    fpv_cheats_set_enabled(1);
+    CHECK(fpv_replay_play(nullptr) == FPV_OK, "cheats on: a replay while armed: %s", fpv_last_error());
+    fpv_replay_stop();
+    fpv_cheats_set_enabled(0);
+    s.rc.ch[4] = -1;  // disarm
+    s.run(0.5f);
+    CHECK(!s.armed(), "disarmed");
+    CHECK(fpv_replay_play(nullptr) == FPV_OK, "cheats off, disarmed: a replay: %s", fpv_last_error());
+    fpv_replay_stop();
+    fpv_cheats_set_enabled(1);
+    fpv_cheats_set_support(0);
+
+    // A newer format, or not a recording at all: refused with a reason.
+    std::string bad = g_dataDir + "/not-a-recording.fpvrec";
+    std::ofstream(bad, std::ios::binary) << "hello";
+    fpv_recording *none = nullptr;
+    CHECK(fpv_recording_open(bad.c_str(), &none) == FPV_ERROR_PARSE && !none, "refused: %s", fpv_last_error());
+    s.destroy();
+}
+
+void testReplayPlayback() {
+    Session s;
+    flyAndRecord(s);
+    s.run(0.5f);
+    // the live frame has the action camera too, always
+    CHECK(s.f.camera_kind == FPV_CAMERA_FPV && s.f.action_camera.fov_y_degrees > 0, "live: the action camera is there");
+
+    // the live drone, still sliding after its landing: it goes on from here
+    // when the replay stops, as if no time had passed
+    static fpv_frame before;
+    before = s.f;
+    CHECK(fpv_replay_play(nullptr) == FPV_OK, "plays the last flight: %s", fpv_last_error());
+    fpv_replay_state st{};
+    st.struct_size = sizeof st;
+    s.run(1.0f);
+    fpv_replay_get_state(&st);
+    CHECK(st.playing && !st.paused && std::fabs(st.time - 1.0) < 0.02, "playing, 1 s in (%.3f)", st.time);
+    CHECK((s.f.flags & FPV_DRONE_REPLAY) && std::fabs(s.f.replay_time - st.time) < 1e-9, "fpv_drone_tick returns the replay");
+    // the game's data, from a second into the flight (fpv_record_host_data
+    // starts once the drone is armed)
+    fpv_recording *rec = nullptr;
+    CHECK(fpv_recording_open(nullptr, &rec) == FPV_OK, "opens");
+    double armAt = -1;
+    for (uint32_t i = 0; rec && i < 16; i++) {
+        fpv_recording_marker m;
+        if (fpv_recording_get_marker(rec, i, &m) == FPV_OK && m.kind == FPV_MARKER_ARM) armAt = m.time;
+    }
+    fpv_recording_close(rec);
+    CHECK(armAt >= 0, "an arm marker");
+    fpv_replay_seek(armAt + 2.0);
+    s.run(0.05f);
+    uint32_t got = 0, sampled = 0;
+    CHECK(fpv_replay_host_data(nullptr, 0, 7, &got, sizeof got) == sizeof got && got > 1000,
+          "the game's data now (%u)", got);
+    CHECK(fpv_recording_open(nullptr, &rec) == FPV_OK, "opens");
+    fpv_replay_host_data(rec, s.f.replay_time, 7, &sampled, sizeof sampled);
+    fpv_recording_close(rec);
+    CHECK(got == sampled, "the same as fpv_replay_host_data at its time (%u, %u)", got, sampled);
+    // slow motion: the pose moves smoothly, a quarter as fast
+    fpv_replay_set_speed(0.25f);
+    double t0 = s.f.replay_time;
+    s.run(0.4f);
+    CHECK(std::fabs(s.f.replay_time - t0 - 0.1) < 0.005, "a quarter speed (%.4f s in 0.4 s)", s.f.replay_time - t0);
+    fpv_replay_set_speed(1);
+    // the player's action camera follows at once
+    fpv_replay_options o;
+    fpv_replay_options_defaults(&o);
+    o.camera = FPV_CAMERA_ACTION;
+    CHECK(fpv_replay_set_options(&o) == FPV_OK, "set options");
+    s.run(0.05f);
+    CHECK(s.f.camera_kind == FPV_CAMERA_ACTION && (s.f.flags & FPV_DRONE_OSD_DISABLED), "the action camera in the replay");
+    // the free camera: from the chase camera, flown with the sticks (they
+    // still reach libfpv while the replay holds the simulation)
+    o.camera = FPV_CAMERA_FREE;
+    fpv_replay_set_options(&o);
+    fpv_replay_set_paused(1);
+    s.run(0.01f);  // its first frame
+    CHECK(s.f.camera_kind == FPV_CAMERA_FREE && (s.f.flags & FPV_DRONE_OSD_DISABLED), "the free camera");
+    CHECK(s.f.flags & FPV_DRONE_HEARD_FROM_PILOT, "the free camera hears the drone from where it is, not onboard");
+    float d0 = 0;
+    for (int i = 0; i < 3; i++) d0 = std::max(d0, std::fabs(s.f.camera.position[i] - s.f.chase_camera.position[i]));
+    CHECK(d0 < 1e-3f, "it starts at the chase camera (%.4f)", d0);
+    fpv_camera c0 = s.f.camera;
+    s.rc.ch[2] += 1.0f;  // the throttle up from where it was: forwards
+    s.run(0.5f);
+    float moved = 0;
+    for (int i = 0; i < 3; i++) moved += (s.f.camera.position[i] - c0.position[i]) * c0.forward[i];
+    CHECK(moved > 3.0f && moved < 6.0f, "forwards at its speed, paused (%.2f m in 0.5 s)", moved);
+    s.rc.ch[2] -= 1.0f;
+    s.rc.ch[0] = 0.8f;  // roll: looks to the side
+    c0 = s.f.camera;
+    s.run(0.5f);
+    s.rc.ch[0] = 0;
+    float turned = std::acos(std::min(1.0f, c0.forward[0] * s.f.camera.forward[0] + c0.forward[1] * s.f.camera.forward[1] +
+                                                c0.forward[2] * s.f.camera.forward[2]));
+    CHECK(turned > 0.3f, "turns with the right stick (%.2f rad)", turned);
+    // the keyboard: W forwards (Shift: four times as fast), Space up
+    auto dist = [](const fpv_camera &a, const fpv_camera &b, const float *axis) {
+        float d = 0;
+        for (int i = 0; i < 3; i++) d += (b.position[i] - a.position[i]) * axis[i];
+        return d;
+    };
+    c0 = s.f.camera;
+    fpv_input_key('W', 1);
+    s.run(0.5f);
+    fpv_input_key('W', 0);
+    moved = dist(c0, s.f.camera, c0.forward);
+    CHECK(moved > 3.0f && moved < 6.0f, "W: forwards (%.2f m in 0.5 s)", moved);
+    c0 = s.f.camera;
+    fpv_input_key(FPV_KEY_LSHIFT, 1);
+    fpv_input_key('W', 1);
+    s.run(0.5f);
+    fpv_input_key('W', 0);
+    fpv_input_key(FPV_KEY_LSHIFT, 0);
+    moved = dist(c0, s.f.camera, c0.forward);
+    CHECK(moved > 15.0f && moved < 25.0f, "Shift+W: four times as fast (%.2f m in 0.5 s)", moved);
+    c0 = s.f.camera;
+    fpv_input_key(FPV_KEY_LALT, 1);
+    fpv_input_key('W', 1);
+    s.run(0.5f);
+    fpv_input_key('W', 0);
+    fpv_input_key(FPV_KEY_LALT, 0);
+    moved = dist(c0, s.f.camera, c0.forward);
+    CHECK(moved > 0.8f && moved < 1.6f, "Alt+W: four times slower (%.2f m in 0.5 s)", moved);
+    c0 = s.f.camera;
+    fpv_input_key(FPV_KEY_SPACE, 1);
+    s.run(0.5f);
+    fpv_input_key(FPV_KEY_SPACE, 0);
+    float rise = 0, along = std::fabs(dist(c0, s.f.camera, c0.forward));
+    for (int i = 0; i < 3; i++) rise += (s.f.camera.position[i] - c0.position[i]) * (s.f.camera.position[i] - c0.position[i]);
+    rise = std::sqrt(rise);
+    CHECK(rise > 3.0f && rise < 6.0f, "Space: up (%.2f m in 0.5 s)", rise);
+    CHECK(rise - along > 0.5f, "up, not forwards (%.2f of %.2f m)", along, rise);
+    // the mouse looks around: 100 pixels right turn it 0.3 rad about up
+    c0 = s.f.camera;
+    fpv_input_mouse_look(100, 0);
+    s.run(0.01f);
+    turned = std::acos(std::min(1.0f, c0.forward[0] * s.f.camera.forward[0] + c0.forward[1] * s.f.camera.forward[1] +
+                                          c0.forward[2] * s.f.camera.forward[2]));
+    CHECK(turned > 0.1f && turned < 0.32f, "the mouse turns it (%.3f rad)", turned);
+    // the sound: from the free camera's place, not onboard. Backed 100 m
+    // away (Shift+S, 2.5 s), the motors are far quieter than in the goggles.
+    {
+        fpv_input_key(FPV_KEY_LSHIFT, 1);
+        fpv_input_key('S', 1);
+        s.run(2.5f);
+        fpv_input_key('S', 0);
+        fpv_input_key(FPV_KEY_LSHIFT, 0);
+        fpv_audio_configure(48000, 2);
+        fpv_audio_set_volume(1.0f);
+        std::vector<float> buf(4800 * 2);
+        auto energy = [&] {
+            double e = 0;
+            for (int i = 0; i < 4; i++) {  // 0.4 s of the replay going on
+                s.run(0.1f);
+                fpv_audio_read(buf.data(), 4800);
+                for (float v : buf) e += v * v;
+            }
+            return e;
+        };
+        fpv_replay_set_paused(0);
+        fpv_replay_seek(st.duration * 0.5);
+        energy();  // the synth settles
+        double away = energy();
+        o.camera = FPV_CAMERA_FPV;
+        fpv_replay_set_options(&o);
+        fpv_replay_seek(st.duration * 0.5);
+        energy();
+        double onboard = energy();
+        CHECK(onboard > 0 && away < onboard * 0.05, "100 m away it is quieter than onboard (%.3g vs %.3g)", away,
+              onboard);
+        fpv_replay_set_paused(1);
+        o.camera = FPV_CAMERA_FREE;
+        fpv_replay_set_options(&o);
+    }
+    fpv_replay_set_paused(0);
+    o.camera = FPV_CAMERA_FPV;
+    fpv_replay_set_options(&o);
+    // to the end: it holds the last frame, paused
+    fpv_replay_seek(st.duration - 0.2);
+    s.run(0.5f);
+    fpv_replay_get_state(&st);
+    CHECK(st.paused && std::fabs(st.time - st.duration) < 1e-6, "held at the end (%.2f of %.2f)", st.time, st.duration);
+    CHECK(s.f.flags & FPV_DRONE_PAUSED, "a paused replay says so");
+    // the game's own pause meanwhile stays the game's
+    CHECK(!fpv_is_paused(), "the game is not paused");
+    fpv_replay_stop();
+    CHECK(fpv_drone_tick(s.drone, 0, &s.f) == FPV_OK && !(s.f.flags & FPV_DRONE_REPLAY), "live again");
+    CHECK(s.f.sim_time == before.sim_time, "no simulation while the replay played (%.4f, %.4f)", s.f.sim_time,
+          before.sim_time);
+    float d = 0;
+    for (int i = 0; i < 3; i++) d = std::max(d, std::fabs(s.f.position[i] - before.position[i]));
+    CHECK(d < 1e-4f, "the live drone where it was (%.5f m)", d);
+    fpv_replay_get_state(&st);
+    CHECK(!st.playing, "stopped");
+
+    // a ghost: the live drone flies on, the recorded one next to it
+    double simBefore = s.f.sim_time;
+    CHECK(fpv_replay_ghost(nullptr) == FPV_OK, "a ghost: %s", fpv_last_error());
+    s.run(1.0f);
+    fpv_replay_get_state(&st);
+    CHECK(st.playing && st.ghost && !(s.f.flags & FPV_DRONE_REPLAY), "live, with a ghost");
+    CHECK(s.f.sim_time - simBefore > 0.95, "the simulation runs (%.3f s)", s.f.sim_time - simBefore);
+    CHECK(s.f.ghost.active && std::fabs(s.f.ghost.time - 1.0) < 0.02, "the ghost 1 s in (%.3f)", s.f.ghost.time);
+    {
+        fpv_recording *gr = nullptr;
+        fpv_recording_open(nullptr, &gr);
+        static fpv_frame gf;
+        gf.struct_size = sizeof gf;
+        fpv_replay_sample(gr, s.f.ghost.time, nullptr, &gf);
+        fpv_recording_close(gr);
+        float gd = 0;
+        for (int i = 0; i < 3; i++) gd = std::max(gd, std::fabs(gf.position[i] - s.f.ghost.position[i]));
+        CHECK(gd < 1e-4f, "where the recording has it (%.5f)", gd);
+        CHECK(std::fabs(s.f.ghost.motor_rpm[0] - gf.motors[0].rpm) < 1 &&
+                  std::fabs(s.f.ghost.motor_position[2][0] - gf.motors[2].position[0]) < 1e-5f,
+              "its motors");
+    }
+    float here[3];
+    std::memcpy(here, s.f.position, sizeof here);
+    fpv_drone_reset(s.drone, here, nullptr);  // a new attempt
+    s.run(0.1f);
+    CHECK(s.f.ghost.active && s.f.ghost.time < 0.15, "a respawn starts it again (%.3f)", s.f.ghost.time);
+    fpv_replay_stop();
+    s.run(0.05f);
+    CHECK(!s.f.ghost.active, "no ghost once stopped");
+    // no recording of the replay itself
+    CHECK(fpv_recording_count() == 1, "still one flight (%u)", fpv_recording_count());
+    // the player's "Save flight" after landing keeps it from the size limit
+    char *path = nullptr;
+    CHECK(fpv_record_save(&path) == FPV_OK && path, "save flight: %s", fpv_last_error());
+    rec = nullptr;
+    if (path) CHECK(fpv_recording_open(path, &rec) == FPV_OK, "the kept flight opens");
+    fpv_recording_info info{};
+    info.struct_size = sizeof info;
+    if (rec) fpv_recording_get_info(rec, &info);
+    CHECK(info.flags & FPV_RECORDING_KEPT, "kept");
+    fpv_recording_close(rec);
+    // the player's name for it: in the file, and the flight kept
+    char *named = nullptr;
+    CHECK(path && fpv_recording_rename(path, "Best line", &named) == FPV_OK && named, "renamed: %s", fpv_last_error());
+    rec = nullptr;
+    if (named) fpv_recording_open(named, &rec);
+    fpv_recording_info ni{};
+    ni.struct_size = sizeof ni;
+    if (rec) fpv_recording_get_info(rec, &ni);
+    CHECK(std::string(ni.title) == "Best line" && (ni.flags & FPV_RECORDING_KEPT), "named \"%s\", kept", ni.title);
+    CHECK(ni.duration == info.duration, "the same flight");
+    fpv_recording_close(rec);
+    fpv_free(path);
+    path = named;
+    CHECK(path && fpv_recording_delete(path) == FPV_OK && fpv_recording_count() == 0, "deleted");
+    fpv_free(path);
+    s.destroy();
+}
+
 }  // namespace
 
 // FPV_SIM_NO_BATTERY_DRAIN keeps the charge but not the sag; FPV_SIM_NO_DAMAGE
@@ -5256,6 +5726,8 @@ int main(int argc, char **argv) {
         {"cargo", testCargo},
         {"cargo_on_line", testCargoOnLine},
         {"game_controls", testGameControls},
+        {"replay_round_trip", testReplayRoundTrip},
+        {"replay_playback", testReplayPlayback},
 #if defined(LIBFPV_KAMIKAZE)
         {"kamikaze_arming_block", testKamikazeArmingBlock},
         {"kamikaze_impact", testKamikazeImpact},

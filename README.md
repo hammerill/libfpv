@@ -79,6 +79,15 @@ _None for now. You can become the first one!_
   resolution and aspect, black bars included. Presets name real cameras and
   VTXs (Caddx Ratel 2 with a TBS Unify Pro32 HV, BetaFPV C03, HDZero
   Nano 90...).
+- **Replays.** Every flight is recorded and saved when the drone disarms.
+  F8 > Replay plays it back as the goggles showed it, or through an action
+  camera on the drone (full-size, thumb-size or the air unit's own) with
+  smooth, horizon-balancing or horizon-lock stabilization, motion blur and
+  hard-mount jello. A free camera (W A S D and the mouse, Shift faster, Alt slower) flies around the
+  replay, and "Fly with it" races the recorded flight as a ghost. Slow
+  motion, seeking, naming flights and markers for arming, crashes and
+  impacts are included. Each flight also gets Betaflight's own blackbox
+  log (`.bbl`) for Blackbox Explorer.
 - **Web builds.** A game with source code available can ship its mod as a
   web page. The game and libfpv compile to WebAssembly, and players fly from
   a link with nothing to install. Radio, keys, overlay, OSD, sound and saved
@@ -335,7 +344,7 @@ src/          library: client/ (C API, overlay, OSD, audio, input), server/ (sim
               Betaflight glue), shared/ (presets, collision, links), web/ (browser runtime)
 assets/       presets and OSD fonts (embedded into the library at build time)
 patches/      patch series applied to the SimITL and Betaflight submodules
-third_party/  SimITL, Betaflight, libwebsockets, fmt, SDL, Dear ImGui, nlohmann/json
+third_party/  SimITL, Betaflight, libwebsockets, fmt, SDL, Dear ImGui, nlohmann/json, zstd
 examples/     fpv_minimal and fpv_standalone
 tests/        test suite and real-quad `diff all` fixtures
 cmake/        core build, file embedding, toolchains, symbol export lists

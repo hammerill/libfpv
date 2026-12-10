@@ -158,8 +158,12 @@ file(GLOB BFEXT_SOURCES
 # with every object linked that collides with msvcrt. The platform libc is
 # used instead, plus src/server/core/bf_compat.c for what MinGW lacks.
 list(FILTER BFEXT_SOURCES EXCLUDE REGEX "string_light\\.c$")
+# SimITL's blackbox device writes blackbox.bbl in the working folder; libfpv's
+# keeps the log in memory for the flight recorder (a .bbl per flight).
+list(FILTER BFEXT_SOURCES EXCLUDE REGEX "blackbox_io_fake\\.c$")
 list(APPEND BFEXT_SOURCES
   "${PROJECT_SOURCE_DIR}/src/server/core/bf_compat.c"
+  "${PROJECT_SOURCE_DIR}/src/server/core/blackbox_io.c"
   "${BFEXT_DIR}/src/main/drivers/pwm_output_fake.c"
   "${BFEXT_DIR}/src/main/drivers/sound_beeper.c"
   "${BF_DIR}/lib/main/google/olc/olc.c"

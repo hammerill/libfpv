@@ -72,6 +72,9 @@ private:
     void tabOsd();
     void tabImport();
     void tabCamera();
+    void tabReplay();
+    void replayPlayer();
+    void replayCameraSection();
     void tabControls();
     void tabConfigurator();
     void configuratorConnection();
@@ -100,6 +103,7 @@ private:
     void checkLayout();
     // LIBFPV_OVERLAY_EXPLORE: the next step through every tab's states
     void exploreStep();
+    void dropBacklog();  // input queued while no frame ran
     std::string exploreContext() const;  // the states set now, for checkLayout
     int m_tabCount = 0;
     const fpv_draw_data *convert();
@@ -145,6 +149,13 @@ private:
     std::string m_osdSelected = "osd_vbat_pos";  // the OSD element setting being placed
     std::string m_osdFilter;
     bool m_cameraAnglePending = false;  // the uptilt changed in flight
+    // the Replay tab: the flight picked in its list, a note on the last action,
+    // a delete waiting for its confirmation
+    std::string m_replayPick;
+    std::string m_replayNote;
+    std::string m_replayDelete;
+    char m_replayTitle[128] = "";  // the picked flight's name, as typed
+    std::string m_replayTitleFor;  // the flight it was read from
     int m_rateAxis = 0;
     bool m_rebindingToggle = false;
     std::string m_rebindingControl;  // the game control whose key is being changed

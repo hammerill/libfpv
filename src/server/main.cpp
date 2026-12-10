@@ -351,6 +351,11 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         if (wire::unpack(r, scale)) server.setTimeScale(scale);
         return true;
     }
+    case wire::kSetInputWhilePaused: {
+        bool on = false;
+        if (wire::unpack(r, on)) server.setInputWhilePaused(on);
+        return true;
+    }
     case wire::kHeartbeat:
         server.heartbeat();
         return true;
@@ -364,7 +369,12 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         FlightSnapshot prev, cur;
         double prevWall = 0, curWall = 0;
         server.snapshots(prev, prevWall, cur, curWall);
-        return reply(s, op, prev, prevWall, cur, curWall);
+        // and the recorder's samples, in the same round trip
+        std::vector<PoseSample> samples;
+        server.takeSamples(samples);
+        std::string blackbox;
+        server.takeBlackbox(blackbox);
+        return reply(s, op, prev, prevWall, cur, curWall, samples, blackbox);
     }
     case wire::kTakeImpacts: {
         std::vector<ImpactEvent> impacts;

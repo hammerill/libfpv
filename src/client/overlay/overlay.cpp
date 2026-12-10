@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <set>
@@ -303,7 +304,10 @@ bool Overlay::fontTexture(fpv_texture &out) {
 void Overlay::setOpen(bool open) {
     if (open == m_open) return;
     m_open = open;
-    if (open) m_bf.invalidate();
+    if (open) {
+        m_bf.invalidate();
+        dropBacklog();
+    }
     if (open && !envUtf8("LIBFPV_OVERLAY_EXPLORE").empty() && envUtf8("LIBFPV_OVERLAY_EXPLORE") != "0") {
         g_explore = Explorer{};
         g_explore.on = true;
@@ -327,6 +331,33 @@ void Overlay::setDisplay(float w, float h, float scale) {
     ImGuiContext *prev_ = ImGui::GetCurrentContext(); \
     ImGui::SetCurrentContext(m_ctx)
 #define END_CTX ImGui::SetCurrentContext(prev_)
+
+// Input reaches ImGui's queue whether or not a frame runs, and only a frame
+// takes it out. While nothing is drawn the game's mouse (and the Vita's
+// touches) pile up there, and ImGui replays a queue one click per frame:
+// the overlay, when it opened, saw the cursor run over the screen clicking
+// wherever the player had. What came while no frame ran is dropped; only
+// where the mouse is now is kept.
+void Overlay::dropBacklog() {
+    if (!m_ctx) return;
+    WITH_CTX;
+    ImGuiContext &g = *GImGui;
+    ImGuiIO &io = g.IO;
+    if (!g.InputEventsQueue.empty()) {
+        bool moved = false;
+        ImVec2 pos;
+        for (const ImGuiInputEvent &e : g.InputEventsQueue)
+            if (e.Type == ImGuiInputEventType_MousePos) {
+                moved = true;
+                pos = ImVec2(e.MousePos.PosX, e.MousePos.PosY);
+            }
+        io.ClearEventsQueue();
+        io.ClearInputMouse();
+        io.ClearInputKeys();
+        if (moved) io.AddMousePosEvent(pos.x, pos.y);
+    }
+    END_CTX;
+}
 
 void Overlay::mouseMove(float x, float y) {
     WITH_CTX;
@@ -1877,6 +1908,359 @@ void Overlay::tabCamera() {
     }
 }
 
+// --- Replay (D52) ---------------------------------------------------------------------
+
+static std::string clockText(double seconds) {
+    int s = (int)std::max(0.0, seconds);
+    char buf[32];
+    if (s >= 3600) std::snprintf(buf, sizeof buf, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+    else std::snprintf(buf, sizeof buf, "%d:%02d", s / 60, s % 60);
+    return buf;
+}
+
+static const char *markerName(uint32_t kind) {
+    switch (kind) {
+    case FPV_MARKER_ARM: return "Armed";
+    case FPV_MARKER_DISARM: return "Disarmed";
+    case FPV_MARKER_IMPACT: return "Impact";
+    case FPV_MARKER_CRASH: return "Crash";
+    case FPV_MARKER_PORTAL: return "Portal";
+    case FPV_MARKER_RESPAWN: return "Respawn";
+#if defined(LIBFPV_KAMIKAZE)
+    case FPV_MARKER_DETONATION: return "Detonation";
+#endif
+    default: return "Marker";
+    }
+}
+
+static std::string flightTitle(const RecordingMeta &m) {
+    char when[32] = "";
+    std::time_t t = (std::time_t)m.recordedAt;
+    if (std::tm *tm = std::localtime(&t)) std::strftime(when, sizeof when, "%Y-%m-%d %H:%M", tm);
+    std::string s = std::string(when) + "  " + clockText(m.end - m.start) + "  " + m.quad;
+    if (!m.title.empty()) s = m.title + "  " + s;
+    if (!m.level.empty()) s += ", " + m.level;
+    if (m.cheats) s += "  (cheats)";
+    return s;
+}
+
+void Overlay::tabReplay() {
+    Lib &L = lib();
+    Settings &st = L.settings;
+    sectionTitle("Recording");
+    bool changed = false;
+    if (ui::checkbox("Record flights", &st.recordFlights)) changed = true;
+    ImGui::TextDisabled("Every flight is saved once you disarm (arming again within 15 s carries it on), from 2 s "
+                        "before arming to 1.5 s after the disarm. Nothing goes over the network.");
+    if (st.recordFlights) {
+        ui::sliderFloat("In memory (min)", &st.recordMemoryMinutes, 1, 30, "%.0f");
+        changed |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::TextDisabled("The flight now: what \"Save flight\" keeps if the flight is longer.");
+        ui::sliderInt("On disk (MB)", &st.recordDiskMb, 20, 4000);
+        changed |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::TextDisabled("Past this, the oldest flights go. Kept flights are apart: never deleted, not counted.");
+    }
+    if (changed) {
+        st.recordMemoryMinutes = std::clamp(st.recordMemoryMinutes, 1.0f, 30.0f);
+        st.recordDiskMb = std::clamp(st.recordDiskMb, 20, 4000);
+        applyRecorderSettings();
+        saveSettings();
+    }
+    const std::vector<RecordingMeta> &list = recordingList(false);
+    uint64_t onDisk = 0, kept = 0;
+    for (const RecordingMeta &m : list) (m.kept ? kept : onDisk) += m.fileSize;
+    if (st.recordFlights)
+        ImGui::Text("Memory %s (%.1f MB), disk %.1f of %d MB, kept %.1f MB",
+                    clockText(L.recorder.bufferedSeconds()).c_str(), L.recorder.bufferedBytes() / 1048576.0,
+                    onDisk / 1048576.0, st.recordDiskMb, kept / 1048576.0);
+    ImGui::BeginDisabled(!st.recordFlights || (L.replay.playing && !L.replay.ghost));  // a ghost: a live flight
+    if (ImGui::Button("Save flight")) {
+        std::string path = L.recorder.save();
+        L.recorder.flush();
+        m_replayNote = path.empty() ? "Nothing to save: fly first." : "Kept: " + pathToUtf8(pathFromUtf8(path).filename());
+        recordingList(true);
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("Keeps the flight now (or the last one), apart from the size limit. Bind a key or switch to it in "
+                        "Controls or Radio.");
+    if (!m_replayNote.empty()) ImGui::TextUnformatted(m_replayNote.c_str());
+
+    if (L.replay.playing) {
+        ImGui::PushID("player");
+        replayPlayer();
+        ImGui::PopID();
+    }
+
+    // the kept flights and the recent ones (cleaned up past the limit), apart
+    auto flightList = [&](const char *id, bool keptOnes) {
+        size_t n = 0;
+        for (const RecordingMeta &m : list) n += m.kept == keptOnes;
+        if (n == 0) {
+            ImGui::TextDisabled(keptOnes ? "None yet: Keep a flight, name it, or use \"Save flight\"."
+                                         : "No flights yet.");
+            return;
+        }
+        float line = ImGui::GetTextLineHeightWithSpacing();
+        float h = std::min(line * (float)std::min<size_t>(n, 6) + line * 0.5f,
+                           std::max(ImGui::GetContentRegionAvail().y * 0.35f, line * 3));
+        if (ImGui::BeginChild(id, ImVec2(0, h), ImGuiChildFlags_Borders)) {
+            beginWrap();
+            for (size_t i = 0; i < list.size(); i++) {
+                if (list[i].kept != keptOnes) continue;
+                std::string label = flightTitle(list[i]) + "##f" + std::to_string(i);
+                if (ui::selectable(label.c_str(), list[i].path == m_replayPick)) {
+                    m_replayPick = list[i].path;
+                    m_replayDelete.clear();
+                }
+            }
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndChild();
+    };
+    sectionTitle("Kept flights");
+    flightList("kept", true);
+    sectionTitle("Recent flights");
+    ImGui::TextDisabled("The oldest go past the size limit.");
+    flightList("recent", false);
+    if (!list.empty()) ImGui::TextDisabled("%s", fpv_recording_directory());
+    const RecordingMeta *pick = nullptr;
+    for (const RecordingMeta &m : list)
+        if (m.path == m_replayPick) pick = &m;
+    if (pick) {
+        const RecordingMeta m = *pick;  // the list may be read again below
+        ImGui::PushID("picked");
+        // its name: typed here, saved with Enter or the button
+        if (m_replayTitleFor != m.path) {
+            m_replayTitleFor = m.path;
+            std::snprintf(m_replayTitle, sizeof m_replayTitle, "%s", m.title.c_str());
+        }
+        ui::fitLabel("Name");
+        bool enter = ImGui::InputText("Name", m_replayTitle, sizeof m_replayTitle, ImGuiInputTextFlags_EnterReturnsTrue);
+        bool changedName = m.title != m_replayTitle;
+        ImGui::BeginDisabled(!changedName);
+        if ((ImGui::Button("Rename") || enter) && changedName) {
+            std::string error, to = renameRecording(m.path, m_replayTitle, error);
+            if (to.empty()) {
+                m_replayNote = "Not renamed: " + error;
+            } else {
+                m_replayNote.clear();
+                m_replayPick = m_replayTitleFor = to;
+            }
+            recordingList(true);
+        }
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("A named flight is kept.");
+        ImGui::Text("%s, %s", m.quad.c_str(), clockText(m.end - m.start).c_str());
+        ImGui::TextDisabled("%s, libfpv %s, %.1f MB", m.hostName.empty() ? "libfpv" : m.hostName.c_str(),
+                            m.libfpvVersion.c_str(), m.fileSize / 1048576.0);
+        std::string bbl = blackboxPath(m.path);
+        std::error_code bec;
+        bool hasBbl = std::filesystem::exists(pathFromUtf8(bbl), bec);
+        if (hasBbl)
+            ImGui::TextDisabled("Blackbox log: %s, next to it (Blackbox Explorer opens it).",
+                                pathToUtf8(pathFromUtf8(bbl).filename()).c_str());
+        const bool playLocked = replayLockedByCheats();
+        ImGui::BeginDisabled(!L.droneExists);
+        ImGui::BeginDisabled(playLocked);
+        if (ImGui::Button("Play")) {
+            if (fpv_replay_play(m.path.c_str()) == FPV_OK) m_replayNote.clear();
+            else m_replayNote = fpv_last_error();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Fly with it")) {
+            if (fpv_replay_ghost(m.path.c_str()) == FPV_OK) m_replayNote.clear();
+            else m_replayNote = fpv_last_error();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (!m.kept && ImGui::Button("Keep")) {
+            std::string error, to = keepRecording(m.path, error);
+            m_replayNote = to.empty() ? "Not kept: " + error : "Kept: " + pathToUtf8(pathFromUtf8(to).filename());
+            if (!to.empty()) m_replayPick = to;
+            recordingList(true);
+        }
+        if (!m.kept) ImGui::SameLine();
+#if defined(__EMSCRIPTEN__)
+        if (ImGui::Button("Download")) {
+            std::string name = pathToUtf8(pathFromUtf8(m.path).filename());
+            libfpv_web_download(m.path.c_str(), name.c_str());
+        }
+        ImGui::SameLine();
+        if (hasBbl && ImGui::Button("Blackbox")) {
+            std::string name = pathToUtf8(pathFromUtf8(bbl).filename());
+            libfpv_web_download(bbl.c_str(), name.c_str());
+        }
+        if (hasBbl) ImGui::SameLine();
+#endif
+        if (m_replayDelete != m.path) {
+            if (ImGui::Button("Delete")) m_replayDelete = m.path;
+        } else {
+            if (ImGui::Button("Delete it")) {
+                if (fpv_recording_delete(m.path.c_str()) != FPV_OK) m_replayNote = fpv_last_error();
+                m_replayDelete.clear();
+                m_replayPick.clear();
+                recordingList(true);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) m_replayDelete.clear();
+        }
+        if (!L.droneExists) ImGui::TextDisabled("A replay plays in the drone's place: spawn one first.");
+        if (playLocked) ImGui::TextDisabled("Disarm to play it: cheats are off, and a replay pauses the flight.");
+        if (m.cheats) ImGui::TextDisabled("Flown with cheats on.");
+        ImGui::TextDisabled("Fly with it: you fly, the recorded drone flies next to you as a ghost.");
+        ImGui::PopID();
+    }
+    replayCameraSection();
+}
+
+void Overlay::replayPlayer() {
+    Lib &L = lib();
+    Lib::Replay &R = L.replay;
+    sectionTitle(R.ghost ? "Ghost" : "Replay");
+    const RecordingMeta &m = R.rec->meta();
+    ImGui::TextUnformatted(flightTitle(m).c_str());
+    if (ImGui::Button(R.paused ? "Play" : "Pause")) fpv_replay_set_paused(R.paused ? 0 : 1);
+    ImGui::SameLine();
+    if (ImGui::Button("Stop")) {
+        fpv_replay_stop();
+        return;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("-5 s")) fpv_replay_seek(R.time - 5);
+    ImGui::SameLine();
+    if (ImGui::Button("+5 s")) fpv_replay_seek(R.time + 5);
+    float dur = (float)R.rec->duration();
+    float t = (float)R.time;
+    std::string at = clockText(R.time) + " / " + clockText(dur);
+    if (ui::sliderFloat("Time", &t, 0, std::max(dur, 0.01f), at.c_str())) fpv_replay_seek(t);
+    float speed = R.speed;
+    if (ui::sliderFloat("Speed", &speed, 0.1f, 4.0f, "%.2fx", ImGuiSliderFlags_Logarithmic)) fpv_replay_set_speed(speed);
+    if (ImGui::Button("1x")) fpv_replay_set_speed(1);
+    ImGui::SameLine();
+    if (ImGui::Button("0.25x")) fpv_replay_set_speed(0.25f);
+    if (!m.markers.empty() && ui::collapsingHeader("Markers")) {
+        for (size_t i = 0; i < m.markers.size(); i++) {
+            const rec::MarkerRec &k = m.markers[i];
+            char label[96];
+            double when = std::max(0.0, k.simTime - m.start);
+            if (k.kind == FPV_MARKER_IMPACT)
+                std::snprintf(label, sizeof label, "%s  %s, %.1f m/s##mk%zu", clockText(when).c_str(), markerName(k.kind),
+                              k.value, i);
+            else
+                std::snprintf(label, sizeof label, "%s  %s##mk%zu", clockText(when).c_str(), markerName(k.kind), i);
+            if (ui::selectable(label, false)) fpv_replay_seek(std::max(0.0, when - 1.0));
+        }
+    }
+    ImGui::TextDisabled(R.ghost ? "You fly on; a respawn starts the ghost again."
+                                : "The game is paused while a replay plays; stop it to fly on.");
+}
+
+void Overlay::replayCameraSection() {
+    Lib &L = lib();
+    Settings &st = L.settings;
+    sectionTitle("Replay camera");
+    bool save = false;
+    const char *cams[] = {"Goggles (DVR)", "Action camera", "Free camera"};
+    int cam = std::clamp(st.replayCamera, 0, 2);  // fpv_camera_kind's order
+    if (ui::combo("Camera", &cam, cams, 3)) {
+        st.replayCamera = cam;
+        L.replay.freeValid = false;  // starts at the chase camera, looking at the drone
+        save = true;
+    }
+    static const char *const kCamNotes[] = {
+        "What the goggles showed, with the OSD and the video link.",
+        "The picture a camera on the drone records: clean and stabilized, no OSD.",
+        "Fly around the replay, paused too: close this window first.",
+    };
+    ImGui::TextDisabled("%s", kCamNotes[cam]);
+    if (cam == FPV_CAMERA_FREE) {
+        bulletText("W A S D: forwards, back and sideways; Space up, Ctrl down");
+        bulletText("Shift: faster; Alt: slower");
+        bulletText("Mouse: look around");
+        bulletText("Radio: left stick moves, right stick looks");
+        ImGui::TextDisabled("The throttle moves it from where it was when the free camera started.");
+        ui::sliderFloat("Speed (m/s)", &st.freeCameraSpeed, 1, 60, "%.0f", ImGuiSliderFlags_Logarithmic);
+        save |= ImGui::IsItemDeactivatedAfterEdit();
+        ui::sliderFloat("Mouse", &st.freeMouse, 0.1f, 5, "%.1f", ImGuiSliderFlags_Logarithmic);
+        save |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::Button("Back to the drone")) L.replay.freeValid = false;
+    }
+    // the action camera: preset, mount, stabilization (the live frame's
+    // action_camera follows these too)
+    if (L.actionCameras.empty()) loadActionCameras();
+    const ActionCameraPreset &cur = currentActionCamera();
+    int n = (int)L.actionCameras.size(), at = 0;
+    for (int i = 0; i < n; i++)
+        if (L.actionCameras[i].fileName == cur.fileName) at = i;
+    int picked = ui::comboPick("Action camera", n, at);
+    if (ui::beginCombo("Action camera", cur.name.c_str())) {
+        for (int i = 0; i < n; i++) {
+            ImGui::PushID(i);
+            if (ImGui::Selectable(L.actionCameras[i].name.c_str(), i == at)) picked = i;
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (picked >= 0 && picked < n) {
+        st.actionCamera = L.actionCameras[picked].fileName;
+        save = true;
+    }
+    const ActionCameraPreset &ac = currentActionCamera();
+    if (!ac.description.empty()) ImGui::TextDisabled("%s", ac.description.c_str());
+    float fov = st.actionFov >= 40 ? st.actionFov : ac.fov;
+    if (ui::sliderFloat("Field of view (deg)", &fov, 60, 160, "%.0f")) st.actionFov = fov;
+    save |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::TextDisabled("Across the picture as you see it, as action cameras quote it.");
+    if (st.actionFov >= 40 && ImGui::Button("Camera's own FOV")) {
+        st.actionFov = -1;
+        save = true;
+    }
+    ui::sliderFloat("Shutter (deg)", &st.actionShutter, 0, 360, st.actionShutter > 0 ? "%.0f" : "no blur");
+    save |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::TextDisabled("Motion blur: 180 is half the frame time, film's look. Games draw it with the lens.");
+    if (ui::checkbox("Hard mount", &st.actionHardMount)) save = true;
+    ImGui::TextDisabled("Strapped on without dampers: the motors' vibration shows as \"jello\", worse with a "
+                        "damaged prop. Stabilization can't take it out.");
+    const char *modes[] = {"Off", "Smooth", "Horizon balancing", "Horizon lock"};
+    int mode = std::clamp(st.stabilization, 0, 3);
+    if (ui::combo("Stabilization", &mode, modes, 4)) {
+        st.stabilization = mode;
+        save = true;
+    }
+    static const char *const kModeNotes[] = {
+        "The camera's own shake, as mounted.",
+        "Smooths the shake and keeps the turns, within the crop.",
+        "Smooth, and levels the horizon up to 45 deg of roll. Crops more.",
+        "Smooth, and keeps the horizon level through flips and rolls. Crops the most.",
+    };
+    ImGui::TextDisabled("%s", kModeNotes[mode]);
+    if (!ac.onboard) {
+        std::vector<const char *> mounts;
+        mounts.push_back("The camera's own");
+        for (int i = 1; i < kMountPositionCount; i++) mounts.push_back(mountPosition(i).name);
+        if (st.actionMount < 0) mounts.push_back("The game's");
+        int mount = st.actionMount < 0 ? (int)mounts.size() - 1 : std::min(st.actionMount, kMountPositionCount - 1);
+        if (ui::combo("Mount", &mount, mounts.data(), (int)mounts.size())) {
+            if (mount < kMountPositionCount) st.actionMount = mount;
+            save = true;
+        }
+        float tilt = st.actionUptilt >= 0 ? st.actionUptilt : ac.mountUptiltDeg;
+        if (ui::sliderFloat("Camera tilt (deg)", &tilt, -30, 80, "%.0f")) st.actionUptilt = tilt;
+        save |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::Button("Camera's own tilt")) {
+            st.actionUptilt = -1;
+            save = true;
+        }
+    } else {
+        ImGui::TextDisabled("Records from the FPV camera itself, at its tilt.");
+    }
+    if (save) {
+        saveSettings();
+        L.liveStab.reset();
+    }
+}
+
 void Overlay::tabControls() {
     Lib &L = lib();
     ImGui::Text("Open/close this overlay: %s (Esc closes it too)", keyName(L.settings.overlayToggleKey));
@@ -2224,6 +2608,7 @@ void Overlay::tabAbout() {
 #endif
     credit("{fmt}", "MIT", "text formatting");
     credit("nlohmann/json", "MIT", "presets and settings");
+    credit("Zstandard", "BSD-3-Clause", "flight recordings");
 }
 
 #if defined(LIBFPV_KAMIKAZE_PROMOTE)
@@ -2854,6 +3239,7 @@ void Overlay::buildUi() {
                                      {"OSD", &Overlay::tabOsd},
                                      {"Import & CLI", &Overlay::tabImport},
                                      {"Camera & sound", &Overlay::tabCamera},
+                                     {"Replay", &Overlay::tabReplay},
                                      {"Controls", &Overlay::tabControls},
                                      {"Configurator", &Overlay::tabConfigurator},
                                      {"About", &Overlay::tabAbout}};
@@ -2991,7 +3377,10 @@ const fpv_draw_data *Overlay::render(float dt) {
     int toast = !ui && L.initialized ? toastHint() : -1;
     bool notice = runtimeNoticeUp();
     bool collision = m_collision.on() && L.initialized && !cheatsLocked();
-    if (!ui && toast < 0 && !notice && !collision) return nullptr;
+    if (!ui && toast < 0 && !notice && !collision) {
+        dropBacklog();  // no frame takes it this time
+        return nullptr;
+    }
     WITH_CTX;
     ImGuiIO &io = ImGui::GetIO();
     io.MouseDrawCursor = ui || notice;  // games usually hide the OS cursor

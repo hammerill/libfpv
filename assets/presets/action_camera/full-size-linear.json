@@ -1,0 +1,13 @@
+{
+  "name": "Full-size action camera, linear",
+  "description": "The same camera in its linear mode: straight lines stay straight, a narrower view.",
+  "aspect": 1.7778,
+  "fov": 87,
+  "k1": 0.0,
+  "k2": 0.0,
+  "crop": 0.85,
+  "balanceCrop": 0.78,
+  "mass": 0.154,
+  "fps": 60,
+  "mount": { "offset": [0.0, 0.045, -0.005], "uptilt": 20 }
+}

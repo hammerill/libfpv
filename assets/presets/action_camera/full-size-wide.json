@@ -1,0 +1,13 @@
+{
+  "name": "Full-size action camera, wide",
+  "description": "A full-size action camera strapped on top of the frame, in its wide mode: 16:9, a strong barrel lens.",
+  "aspect": 1.7778,
+  "fov": 118,
+  "k1": 0.4,
+  "k2": 0.15,
+  "crop": 0.82,
+  "balanceCrop": 0.74,
+  "mass": 0.154,
+  "fps": 60,
+  "mount": { "offset": [0.0, 0.045, -0.005], "uptilt": 20 }
+}

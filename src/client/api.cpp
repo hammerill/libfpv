@@ -114,6 +114,22 @@ void loadSettings() {
         if (hints != j.end() && hints->is_array())
             for (const auto &h : *hints)
                 if (h.is_string()) s.hintsSeen.push_back(h.get<std::string>());
+        s.recordFlights = j.value("recordFlights", s.recordFlights);
+        s.recordMemoryMinutes = std::clamp(j.value("recordMemoryMinutes", s.recordMemoryMinutes), 1.0f, 30.0f);
+        s.recordDiskMb = std::clamp(j.value("recordDiskMb", s.recordDiskMb), 20, 20000);
+        s.replayCamera = std::clamp(j.value("replayCamera", s.replayCamera), 0, 2);
+        s.freeCameraSpeed = std::clamp(j.value("freeCameraSpeed", s.freeCameraSpeed), 1.0f, 60.0f);
+        s.freeMouse = std::clamp(j.value("freeMouse", s.freeMouse), 0.1f, 5.0f);
+        s.actionCamera = j.value("actionCamera", s.actionCamera);
+        s.stabilization = std::clamp(j.value("stabilization", s.stabilization), 0, 3);
+        s.actionMount = std::clamp(j.value("actionMount", s.actionMount), -1, kMountPositionCount - 1);
+        auto off = j.find("actionOffset");
+        if (off != j.end() && off->is_array() && off->size() == 3 && (*off)[0].is_number())
+            for (int i = 0; i < 3; i++) s.actionOffset[i] = std::clamp((*off)[i].get<float>(), -1.0f, 1.0f);
+        s.actionUptilt = std::min(j.value("actionUptilt", s.actionUptilt), 80.0f);
+        s.actionFov = std::min(j.value("actionFov", s.actionFov), 160.0f);
+        s.actionHardMount = j.value("actionHardMount", s.actionHardMount);
+        s.actionShutter = std::clamp(j.value("actionShutter", s.actionShutter), 0.0f, 360.0f);
 #if defined(LIBFPV_KAMIKAZE)
         s.kamikazeArmingDelay = std::clamp(j.value("kamikazeArmingDelay", s.kamikazeArmingDelay), 0.0f, 600.0f);
         s.kamikazeMinImpactSpeed = std::clamp(j.value("kamikazeMinImpactSpeed", s.kamikazeMinImpactSpeed), 0.1f, 30.0f);
@@ -186,6 +202,20 @@ void saveSettings() {
               {"standInReturnDistance", s.standInReturnDistance}};
     if (!s.controlKeys.empty()) j["controlKeys"] = s.controlKeys;
     if (!s.hintsSeen.empty()) j["hintsSeen"] = s.hintsSeen;
+    j["recordFlights"] = s.recordFlights;
+    j["recordMemoryMinutes"] = s.recordMemoryMinutes;
+    j["recordDiskMb"] = s.recordDiskMb;
+    j["replayCamera"] = s.replayCamera;
+    j["freeCameraSpeed"] = s.freeCameraSpeed;
+    j["freeMouse"] = s.freeMouse;
+    j["actionCamera"] = s.actionCamera;
+    j["stabilization"] = s.stabilization;
+    j["actionMount"] = s.actionMount;
+    j["actionOffset"] = {s.actionOffset[0], s.actionOffset[1], s.actionOffset[2]};
+    j["actionUptilt"] = s.actionUptilt;
+    j["actionFov"] = s.actionFov;
+    j["actionHardMount"] = s.actionHardMount;
+    j["actionShutter"] = s.actionShutter;
 #if defined(LIBFPV_KAMIKAZE)
     j["kamikazeArmingDelay"] = s.kamikazeArmingDelay;
     j["kamikazeMinImpactSpeed"] = s.kamikazeMinImpactSpeed;
@@ -228,14 +258,25 @@ static int findPreset(const std::string &key) {
 
 CliResult runCli(const std::string &script, std::string &output) { return lib().server->cli(script, output); }
 
-int osdVisibleRows() { return presetNtsc(currentPreset()) ? 13 : FPV_OSD_ROWS; }
+// In a replay, the recorded quad's (its header).
+static const RecordingMeta *replayOsd() {
+    const Lib &L = lib();
+    return L.replay.playing && L.replay.rec ? &L.replay.rec->meta() : nullptr;
+}
+
+int osdVisibleRows() {
+    if (const RecordingMeta *m = replayOsd()) return m->osdRows;
+    return presetNtsc(currentPreset()) ? 13 : FPV_OSD_ROWS;
+}
 
 bool osdNtscLines() {
+    if (const RecordingMeta *m = replayOsd()) return m->osdNtsc;
     const DronePreset &p = currentPreset();
     return !p.vtx.digital && p.camera.system == FPV_VIDEO_NTSC;
 }
 
 float osdAspect() {
+    if (const RecordingMeta *m = replayOsd()) return m->osdAspect;
     const DronePreset &p = currentPreset();
     if (p.vtx.digital) return 4.0f / 3.0f;
     // as videoSpec(): the signal is shown at the display aspect, the OSD in it too
@@ -436,6 +477,8 @@ fpv_result resetEverything() {
     std::string err;
     if (!materializePresets(err, true)) FPV_LOGW("presets: %s", err.c_str());
     reloadPresets("freestyler-5");  // the first-launch drone
+    loadActionCameras();
+    applyRecorderSettings();
     saveSettings();
     recreateEeprom(true);
     applySimOptions();
@@ -682,6 +725,7 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     for (auto &e : errors) FPV_LOGW("preset ignored: %s", e.c_str());
     if (L.presets.empty()) L.presets.push_back(builtinDefaultPreset());
     loadSettings();
+    loadActionCameras();
     for (auto &kv : L.settings.controlKeys) L.input.setControlKey(kv.first, kv.second);
     L.input.setKeyboardHover(L.settings.keyboardHover);
     L.input.setKeyboardThrottleExpo(L.settings.keyboardThrottleExpo);
@@ -736,6 +780,8 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     L.pendingMoves.clear();
     L.frameClock = {};
     L.manualClockSet = false;
+    applyRecorderSettings();
+    applyControls(L.input.controls());  // libfpv's own "Save flight" with the game's
     L.initialized = true;
     L.everInitialized = true;
     FPV_LOGI("libfpv %s ready (preset \"%s\", %s timing, configurator %s)", LIBFPV_VERSION_STRING,
@@ -750,6 +796,9 @@ FPV_API void fpv_global_terminate(void) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return;
+    stopReplay();
+    L.recorder.endFlight();  // a flight still going is saved
+    L.recorder.flush();
     L.server->stop();
     L.droneExists = false;
     L.drone.magic = 0;
@@ -1011,6 +1060,8 @@ FPV_API fpv_result fpv_drone_create(const fpv_drone_desc *descIn, fpv_drone **ou
 FPV_API fpv_result fpv_drone_delete(fpv_drone *d) {
     REQUIRE_DRONE(d);
     if (L.server->threaded()) applySurfaceMoves(0.0, false);  // no more ticks to wait for
+    stopReplay();
+    L.recorder.endFlight();
     L.server->despawn();
     L.droneExists = false;
     // the synth would otherwise keep the last frame's sound (a beeper on, the motors) for good
@@ -1044,6 +1095,11 @@ FPV_API fpv_result fpv_drone_reset(fpv_drone *d, const float position[3], const 
         L.server->worldSetProxyPlanes({}, {});
     }
     L.server->reset(pos, rot);
+    L.recorder.marker(FPV_MARKER_RESPAWN, 0);
+    if (L.replay.playing && L.replay.ghost) {
+        L.replay.time = 0;  // a new attempt: the ghost starts again with it
+        L.replay.paused = false;
+    }
     notePlaced(pos, rot);
     L.chaseValid = false;
     L.windProbe.reset();
@@ -1326,6 +1382,8 @@ FPV_API fpv_result fpv_controls_set(const fpv_control_desc *controls, uint32_t c
             const fpv_control_desc &c = *reinterpret_cast<const fpv_control_desc *>(base + (size_t)i * stride);
             if (!c.id || !c.name || !c.name[0])
                 return setError(FPV_ERROR_INVALID_ARGUMENT, "control %u: a non-zero id and a name", i);
+            if (c.id == kSaveFlightControl || std::strncmp(c.name, "libfpv.", 7) == 0)
+                return setError(FPV_ERROR_INVALID_ARGUMENT, "control %u: id %u and names starting with \"libfpv.\" are libfpv's own", i, c.id);
             for (const ControlDesc &o : out)
                 if (o.id == c.id || o.name == c.name)
                     return setError(FPV_ERROR_INVALID_ARGUMENT, "control %u: id and name must be unique", i);
@@ -1341,7 +1399,7 @@ FPV_API fpv_result fpv_controls_set(const fpv_control_desc *controls, uint32_t c
             out.push_back(d);
         }
     }
-    L.input.setControls(out);
+    applyControls(out);
     return FPV_OK;
 }
 
@@ -1435,8 +1493,19 @@ FPV_API fpv_result fpv_wind_add_blast(const float position[3], float radius) {
 
 // --- time ------------------------------------------------------------------------
 
-FPV_API void fpv_set_paused(int p) { lib().server->setPaused(p != 0); }
-FPV_API int fpv_is_paused(void) { return lib().server->paused() || lib().server->autoPaused(); }
+FPV_API void fpv_set_paused(int p) {
+    Lib &L = lib();
+    std::lock_guard<std::recursive_mutex> lock(L.mutex);
+    // a replay holds the simulation: the game's pause applies after it
+    if (L.replay.playing) L.replay.simPaused = p != 0;
+    else L.server->setPaused(p != 0);
+}
+FPV_API int fpv_is_paused(void) {
+    Lib &L = lib();
+    std::lock_guard<std::recursive_mutex> lock(L.mutex);
+    if (L.replay.playing) return L.replay.simPaused ? 1 : 0;
+    return L.server->paused() || L.server->autoPaused();
+}
 FPV_API void fpv_set_time_scale(float s) {
     if (std::isfinite(s)) lib().server->setTimeScale(std::clamp(s, 0.05f, 4.0f));
 }

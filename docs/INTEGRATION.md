@@ -54,6 +54,12 @@ Every game:
 - [Audio](#audio) and [sound effects for the game's reactions](#sound-effects-for-the-games-reactions)
   (launch, recall, refused, camera switch, impact bump).
 - [Game controls](#game-controls) for anything the pilot does besides flying.
+- [Replays](#replays): replay frames drawn as replays (the game's world
+  held still, no game logic on them), the action camera's view (its lens
+  and motion blur, `docs/renderers/fpv_action_*.h`), the drone drawn for
+  the free camera with the mouse captured for it (`fpv_input_mouse_look`),
+  the ghost (`frame.ghost`), and the game's own moving state through
+  `fpv_record_host_data`.
 - [The About tab](#the-about-tab-host_name-host_build-host_url):
   `host_name` and `host_build` filled in, and **`host_url` empty until the
   user gives the exact link** (never a guessed repository).
@@ -831,6 +837,12 @@ before:
   simulated, and the wind blows at the weather's strength (1x);
 - the video feed's noise and resolution effects are on, where the game draws
   the feed;
+- no replay while the drone is armed (`fpv_replay_play` returns
+  `FPV_ERROR_BUSY`): playing one holds the drone, a pause by another name.
+  Flying with a ghost (`fpv_replay_ghost`) stays allowed. Flights flown
+  with cheats on at some moment are marked (`FPV_RECORDING_CHEATS` in
+  `fpv_recording_info.flags`): a game whose ghosts are races can refuse
+  them;
 - the overlay offers no Repair, Respawn or Pause, no time scale, no
   collision view, and no change of quad or preset while a drone is out;
 - its hints (crashed, upside down, battery empty, signal lost) tell the
@@ -1208,6 +1220,174 @@ bool grab = fpv_control_poll(2, NULL);
   other than SOUTH, EAST and NORTH.
 - They never reach Betaflight: they are not AUX channels, and the
   Configurator's Modes tab doesn't see them.
+
+## Replays
+
+libfpv records every flight on its own and saves it once the drone has
+stayed disarmed for 15 s (armed again sooner, after a crash, it is the same
+flight), from 2 s before it armed to 1.5 s after the disarm, into
+`<data_dir>/recordings/<host_name>/`. Listing or opening the flights
+(`fpv_recording_count`, `fpv_recording_open(NULL)`, F8 > Replay) saves a
+flight that is waiting at once, so the one just landed is always there. Past a size limit (200 MB by default)
+the oldest flights go; the ones the player keeps are apart from it, never
+deleted and not counted. The player plays them
+in F8 > Replay, as the goggles showed them (the DVR) or through an **action
+camera** mounted on the drone: a stabilized, clean picture with its own
+lens, the way a pilot films with a full-size or thumb-size action camera.
+libfpv adds a "Save flight" control to the game's controls
+(`libfpv.save_flight`; names starting with `libfpv.` are libfpv's own, and
+`fpv_controls_set` refuses them).
+
+A replay plays through `fpv_drone_tick`: while one plays, the simulation is
+paused and the frames come from the recording, with
+`FPV_DRONE_REPLAY` set. The game keeps drawing what the frame says, as it
+does live, and does five things.
+
+**1. Treat replay frames as pictures, not as the flight.** The drone isn't
+there. Don't run game logic on a replay frame: no damage to things it
+passes, no pickups, no portal or cargo reactions (`portal_passes`,
+`impacts` and the rest are the recorded ones). Impacts may still make their
+sound and dust. Hold the game's own world still while a replay plays (its
+AI, its traffic, its clock), as libfpv holds the drone's, so the flight
+goes on from where it was when the replay stops:
+
+```c
+fpv_drone_tick(drone, dt, &frame);
+if (frame.flags & FPV_DRONE_REPLAY) {
+    /* draw the drone, the camera and the OSD from frame as usual;
+       the world stays where it was (or as recorded: below) */
+} else {
+    game_world_step(dt);
+    apply_impacts_to_game(&frame);
+}
+```
+
+`FPV_DRONE_PAUSED` is set while the player pauses a replay;
+`fpv_is_paused()` stays the game's own pause.
+
+The game's views work as live. The pilot view (**F**, `FPV_VIEW_PILOT`)
+shows the replayed drone from the game's camera on its character, and the
+sound follows the view the game shows now, not the one recorded: onboard
+in FPV and chase, from the pilot in LOS, from the game's listener in the
+pilot view. The character is wherever the player is now, not where they
+stood in the flight (the LOS view uses the recorded spot). Don't do
+**Y** (move the pilot to the drone) on a replay frame: the drone there is
+a recording.
+
+**2. Draw `frame.camera` as it is.** It is the goggles' camera, or the
+action camera when the player picks it (`frame.camera_kind` is
+`FPV_CAMERA_ACTION`). Both carry their lens in `distortion_k1/k2/zoom`:
+apply it as on the FPV view ([Lens distortion](#lens-distortion)). With the
+action camera the OSD is blank, `FPV_DRONE_OSD_DISABLED` is set and
+`frame.video_feed.flags` is 0: draw the picture clean, with no feed
+effects and no game UI, as an action camera records it. Its aspect is
+`camera.aspect_hint` (16:9 for most).
+
+The action camera's picture has its own renderer, next to the goggles' one:
+`docs/renderers/fpv_action_gl3.h` (GL 3.3, GLES 3, WebGL 2),
+`fpv_action_gl2.h` (GL 2.1, GLES 2, WebGL 1) and `fpv_action_d3d9.h`. It
+draws the lens and the **motion blur** in one pass: `frame.action_blur` is
+the rotation the real camera went through while its shutter was open (the
+player sets the shutter), so a stabilized picture keeps the shake's blur,
+as on a real action camera. A game porting it to its own renderer: the
+header says how. The lens magnifies the middle of the picture by
+`distortion_zoom` (about 1.4 for a wide action camera): render the scene
+that much larger than the output (up to 2x) or its middle looks blocky.
+
+`frame.camera_kind` is `FPV_CAMERA_FREE` when the player flies a free
+camera around the replay ("noclip"). The drone isn't where the camera is:
+draw the drone, as on the chase view. libfpv hears it from the free
+camera, as from a pilot standing there (`FPV_DRONE_HEARD_FROM_PILOT` is
+set): leave the listener alone. The free camera moves on the
+player's sticks and on the keyboard and mouse: keys go through
+`fpv_input_key` as always (W A S D, Space up, Ctrl down, Shift faster,
+Alt slower),
+and while the free camera is on screen and the overlay is closed, capture
+the mouse (hidden, relative: `SDL_SetWindowRelativeMouseMode`, the Pointer
+Lock API, the game's own mouse look) and send its motion to
+`fpv_input_mouse_look(dx, dy)` in pixels:
+
+```c
+int look = (frame.camera_kind == FPV_CAMERA_FREE) && !fpv_overlay_wants_input();
+set_mouse_captured(look);
+/* on each mouse motion event: */
+if (look) fpv_input_mouse_look(event.dx, event.dy);
+else fpv_overlay_mouse_move(event.x, event.y);
+```
+
+**3. The action camera live.** `frame.action_camera` is filled on every
+frame, live too, stabilized as the player set it up. Offer it as one more
+view in the game's camera cycle (FPV, chase, LOS, action camera): it is the
+one players record their flights with. Hear it onboard (`FPV_VIEW_FPV`). Its
+stabilization works from the drone's motion over the last moments, so it
+lags the shake a little on purpose; a replay's is smoother still, as it
+sees the whole flight.
+
+**4. The game's state that moves.** A replay shows the drone as it flew,
+but the lift it flew through, the train it chased or the time of day are
+the game's. Hand libfpv what a replay needs to show them, every frame or
+when it changes, before `fpv_drone_tick`, and read it back while a replay
+plays:
+
+```c
+/* live */
+struct lift_state ls = { lift_height, door_open };
+fpv_record_host_data(TAG_LIFT, &ls, sizeof ls);   /* a tag of the game's */
+fpv_drone_tick(drone, dt, &frame);
+
+/* in a replay (frame.flags & FPV_DRONE_REPLAY) */
+struct lift_state rs;
+if (fpv_replay_host_data(NULL, 0, TAG_LIFT, &rs, sizeof rs) == sizeof rs)
+    draw_lift(rs.height, rs.door_open);
+```
+
+The data is opaque to libfpv and up to 64 KiB per tag and frame. Keep it
+small (a few numbers per moving thing near the drone) and version it
+yourself: an old recording comes back with what the game sent then.
+`fpv_record_set_level("Docks")` names where the flight is, for the list.
+
+**5. The ghost.** "Fly with it" (`fpv_replay_ghost`) plays a recording
+*next to* the live drone instead: the simulation runs, the frames are live
+ones (no `FPV_DRONE_REPLAY`), and `frame.ghost` holds the recorded drone
+while `ghost.active` is set: its position, rotation, velocity, motor speeds
+and prop damage. Draw a second drone there, see-through or tinted so it
+doesn't pass for a real one, and with no collisions: it isn't in the
+simulation. `fpv_drone_reset` (a respawn) starts it again from the
+beginning, so the player races it from the start.
+
+**The game's own replay UI.** A game with a replay editor of its own
+(cuts, free cameras, slow motion through its own clock) reads recordings
+without playing them: `fpv_recording_count`, `fpv_recording_path`,
+`fpv_recording_open` (`NULL` = the last flight), `fpv_recording_get_info`
+and `_get_marker` (arm, disarm, impacts, crashes, portals) for a timeline,
+and `fpv_replay_sample(rec, t, &options, &frame)` for the frame at any
+time, through any camera (`fpv_replay_options_defaults` gives the
+player's). Nothing in libfpv changes while it samples. The options also
+carry the action camera's field of view (`action_fov_deg`), its hard
+mount (`action_hard_mount`: the motors' "jello" in the picture) and its
+shutter (`action_shutter_deg`, the motion blur). With
+`FPV_CAMERA_FREE` a sampled frame's camera is the chase camera: the game's
+editor has its own free camera. `fpv_replay_audio_read(rec, t, ...)` gives
+the drone's sound from time `t` on, for an editor that plays or exports
+it. `fpv_replay_play`, `_stop`, `_set_paused`, `_set_speed` and `_seek`
+drive the replay `fpv_drone_tick` plays, as F8 > Replay does.
+
+Notes:
+- The recordings are independent of `fpv_frame`'s layout and of the game's
+  build: a newer libfpv plays older files. A recording of a newer format is
+  refused with a reason (`FPV_ERROR_PARSE`).
+- Web builds keep the recordings in the browser's storage with the other
+  settings; F8 > Replay has a "Download" button.
+- `fpv_record_save` is the "Save flight" control's action, for a game's own
+  button: it keeps the flight now (or the last one), apart from the size limit.
+- `fpv_recording_rename(path, title, &new_path)` gives a flight the player's
+  name (`fpv_recording_info.title`). A named flight is kept, so its file
+  name changes: use the new path.
+- Each flight has Betaflight's own **blackbox log** next to it when
+  `FPV_RECORDING_BLACKBOX` is set in its info: the same path with `.bbl`,
+  which Betaflight Blackbox Explorer opens (gyro, PIDs, setpoints, motors,
+  eRPM). It is renamed, kept and deleted with the recording. Web builds
+  have a "Blackbox" download button for it.
 
 ## Portals
 

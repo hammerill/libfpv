@@ -169,6 +169,48 @@ if(LIBFPV_SPLIT_PROCESS)
   target_sources(fpv_shared PRIVATE src/shared/ipc/socket.cpp src/shared/simapi/wire.cpp)
 endif()
 
+# zstd (BSD): the flight recordings' chunks (src/client/replay). Built into
+# libfpv with hidden symbols, so it never meets a game's own zstd, also in
+# the static web and PS Vita archives (their hidden symbols are made local).
+set(ZSTD_DIR ${PROJECT_SOURCE_DIR}/third_party/zstd/lib)
+add_library(fpv_zstd OBJECT
+  ${ZSTD_DIR}/common/debug.c
+  ${ZSTD_DIR}/common/entropy_common.c
+  ${ZSTD_DIR}/common/error_private.c
+  ${ZSTD_DIR}/common/fse_decompress.c
+  ${ZSTD_DIR}/common/pool.c
+  ${ZSTD_DIR}/common/threading.c
+  ${ZSTD_DIR}/common/xxhash.c
+  ${ZSTD_DIR}/common/zstd_common.c
+  ${ZSTD_DIR}/compress/fse_compress.c
+  ${ZSTD_DIR}/compress/hist.c
+  ${ZSTD_DIR}/compress/huf_compress.c
+  ${ZSTD_DIR}/compress/zstd_compress.c
+  ${ZSTD_DIR}/compress/zstd_compress_literals.c
+  ${ZSTD_DIR}/compress/zstd_compress_sequences.c
+  ${ZSTD_DIR}/compress/zstd_compress_superblock.c
+  ${ZSTD_DIR}/compress/zstd_double_fast.c
+  ${ZSTD_DIR}/compress/zstd_fast.c
+  ${ZSTD_DIR}/compress/zstd_lazy.c
+  ${ZSTD_DIR}/compress/zstd_ldm.c
+  ${ZSTD_DIR}/compress/zstd_opt.c
+  ${ZSTD_DIR}/compress/zstd_preSplit.c
+  ${ZSTD_DIR}/decompress/huf_decompress.c
+  ${ZSTD_DIR}/decompress/zstd_ddict.c
+  ${ZSTD_DIR}/decompress/zstd_decompress.c
+  ${ZSTD_DIR}/decompress/zstd_decompress_block.c)
+set_target_properties(fpv_zstd PROPERTIES
+  C_VISIBILITY_PRESET hidden
+  POSITION_INDEPENDENT_CODE ON)
+if(EMSCRIPTEN OR VITA)
+  set_target_properties(fpv_zstd PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+endif()
+# no assembly (one C build everywhere), no threads, no legacy formats; its
+# API without default visibility, so the preset above hides it
+target_compile_definitions(fpv_zstd PRIVATE
+  ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0 ZSTD_MULTITHREAD_SUPPORT_DEFAULT=0
+  ZSTDLIB_VISIBLE= ZSTDERRORLIB_VISIBLE= ZSTDLIB_HIDDEN= ZSTDERRORLIB_HIDDEN=)
+
 add_library(fpv_server OBJECT
   src/server/sim/flight.cpp
   src/server/sim/runner.cpp
@@ -187,6 +229,7 @@ target_include_directories(fpv_server PRIVATE
 set(LIBFPV_CLIENT_SOURCES
   src/client/api.cpp
   src/client/api_present.cpp
+  src/client/api_replay.cpp
   src/client/frame.cpp
   src/client/input/input.cpp
   src/client/input/sdl_backend.cpp
@@ -194,6 +237,11 @@ set(LIBFPV_CLIENT_SOURCES
   src/client/input/vita_backend.cpp
   src/client/osd/osd.cpp
   src/client/audio/synth.cpp
+  src/client/replay/action_camera.cpp
+  src/client/replay/format.cpp
+  src/client/replay/recorder.cpp
+  src/client/replay/recording.cpp
+  src/client/replay/stabilizer.cpp
   src/client/util/platform.cpp
   ${LIBFPV_GEN_DIR}/build_info.cpp
 )
@@ -220,9 +268,9 @@ add_custom_target(libfpv_build_info
 # server. Split builds leave the server out: it runs in libfpv-server.
 if(LIBFPV_SPLIT_PROCESS)
   list(APPEND LIBFPV_CLIENT_SOURCES src/client/remote_server.cpp)
-  set(LIBFPV_PART_OBJECTS $<TARGET_OBJECTS:fpv_shared>)
+  set(LIBFPV_PART_OBJECTS $<TARGET_OBJECTS:fpv_shared> $<TARGET_OBJECTS:fpv_zstd>)
 else()
-  set(LIBFPV_PART_OBJECTS $<TARGET_OBJECTS:fpv_shared> $<TARGET_OBJECTS:fpv_server>)
+  set(LIBFPV_PART_OBJECTS $<TARGET_OBJECTS:fpv_shared> $<TARGET_OBJECTS:fpv_server> $<TARGET_OBJECTS:fpv_zstd>)
 endif()
 if(LIBFPV_STATIC_BUILD)
   # linked statically into the game's WebAssembly module or executable
@@ -252,7 +300,8 @@ target_include_directories(fpv
     $<INSTALL_INTERFACE:include>
   PRIVATE
     ${PROJECT_SOURCE_DIR}/src/client
-    ${PROJECT_SOURCE_DIR}/third_party)
+    ${PROJECT_SOURCE_DIR}/third_party
+    ${ZSTD_DIR})
 if(LIBFPV_KAMIKAZE)
   # public: the kamikaze API in libfpv.h exists only with this definition
   target_compile_definitions(fpv PUBLIC LIBFPV_KAMIKAZE=1)

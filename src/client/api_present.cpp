@@ -156,11 +156,38 @@ static Hearing hearing(Vec3 dronePos, Vec3 droneVel, float frameDt) {
     return h;
 }
 
+// The drone heard from an ear that isn't the pilot's: the replay's free
+// camera (its position and axes, internal frame). As from the pilot: the
+// travel time (and Doppler from its change), spreading, the air, the
+// direction; the room's reverberation stays the recorded one, its walls,
+// echoes and ground aren't probed from there.
+Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3 droneVel, const Hearing &recorded) {
+    Hearing h;
+    h.fromPilot = 1;
+    Vec3 d = dronePos - ear;
+    float r = length(d);
+    float rr = std::max(r, 0.3f);
+    float closing = r > 1e-3f ? dot(droneVel, d / r) : 0.0f;
+    h.delay = r / std::max(0.5f * kSpeedOfSound, kSpeedOfSound + closing);
+    h.gain = std::min(1.0f, kReferenceDistance / rr);
+    h.airCutoff = std::min(20000.0f, std::sqrt(3.0f / (kAirAbsorption * rr)));
+    if (r > 1e-3f) {
+        Vec3 u = d / r;
+        float side = std::min(1.0f, r / kNoSideWithin);
+        h.pan = std::clamp(dot(u, earRight) * side, -1.0f, 1.0f);
+        h.front = std::clamp(dot(u, earForward) * side + (1 - side), -1.0f, 1.0f);
+    }
+    h.reverb = recorded.reverb * std::min(1.0f, std::sqrt(kReferenceDistance / rr));
+    h.reverbTime = recorded.reverbTime;
+    h.onboardReverb = recorded.onboardReverb;
+    return h;
+}
+
 void silenceAudio() { audioSynth().silence(); }
 
 // Called by fpv_drone_tick with the API mutex held.
 void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
-                        float frameDt) {
+                        float frameDt, AudioParams *out) {
     Lib &L = lib();
     const DronePreset &p = currentPreset();
     AudioParams ap;
@@ -192,6 +219,7 @@ void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 w
     ap.windNoise = {p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb};
     ap.hearing = hearing(dronePos, droneVel, frameDt);
     audioSynth().setParams(ap);
+    if (out) *out = ap;  // for the recorder
     audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
 }
 
@@ -325,12 +353,28 @@ FPV_API void fpv_input_key(int key, int down) {
         overlay().toggle();
         return;
     }
+    int fk = freeKey(key);
     if (overlay().wantsInput()) {
         overlay().key(key, down != 0);
         L.input.key(key, false);  // no flying while typing
+        if (fk >= 0) L.replay.keys[fk] = false;
         return;
     }
+    if (fk >= 0) {
+        L.replay.keys[fk] = down != 0;
+        // the replay's free camera has them: not the keyboard's sticks
+        // (a release still goes, for a key held since before)
+        if (down && freeCameraActive()) return;
+    }
     L.input.key(key, down != 0);
+}
+
+FPV_API void fpv_input_mouse_look(float dx, float dy) {
+    Lib &L = lib();
+    std::lock_guard<std::recursive_mutex> lock(L.mutex);
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !freeCameraActive() || overlay().wantsInput()) return;
+    L.replay.lookX += dx;
+    L.replay.lookY += dy;
 }
 
 FPV_API void fpv_overlay_set_open(int open) {

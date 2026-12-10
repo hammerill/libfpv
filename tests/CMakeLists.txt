@@ -56,6 +56,22 @@ find_package(Threads REQUIRED)
 target_link_libraries(fpv_log_tests PRIVATE Threads::Threads)
 add_test(NAME fpv_log_tests COMMAND fpv_log_tests)
 
+# Flight recording and replay, without the library: the format (old files
+# read by newer code), the recorder's flights and size limit, stabilization.
+add_executable(fpv_replay_tests test_replay.cpp
+  ${PROJECT_SOURCE_DIR}/src/client/replay/format.cpp ${PROJECT_SOURCE_DIR}/src/client/replay/recorder.cpp
+  ${PROJECT_SOURCE_DIR}/src/client/replay/recording.cpp ${PROJECT_SOURCE_DIR}/src/client/replay/stabilizer.cpp
+  ${PROJECT_SOURCE_DIR}/src/shared/util/fs.cpp ${PROJECT_SOURCE_DIR}/src/shared/util/log.cpp
+  $<TARGET_OBJECTS:fpv_zstd>)
+target_include_directories(fpv_replay_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/client ${PROJECT_SOURCE_DIR}/src/shared
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/third_party ${ZSTD_DIR})
+target_compile_features(fpv_replay_tests PRIVATE cxx_std_17)
+target_link_libraries(fpv_replay_tests PRIVATE Threads::Threads)
+if(EMSCRIPTEN)
+  target_link_options(fpv_replay_tests PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1)
+endif()
+add_test(NAME fpv_replay_tests COMMAND fpv_replay_tests)
+
 # The client and the shared code never include Betaflight, SimITL or the
 # server's headers (docs/DECISIONS.md, D37).
 add_test(NAME license_boundary

@@ -126,6 +126,10 @@ bool ensureCameraClearance(DronePreset &p);
 // the sibling folders. Errors are reported per file in `errors`.
 std::vector<DronePreset> loadPresetDirectory(const std::string &dir, std::vector<std::string> &errors);
 DronePreset loadPresetFile(const std::string &quadJsonPath);  // throws std::runtime_error
+// The quad preset's JSON and its components' (motor, propeller, battery,
+// VTX) as one object {"quad": ..., "motor": ...}: a flight recording's
+// self-contained record of what flew (D52). "" if the file can't be read.
+std::string presetSourceJson(const std::string &quadJsonPath);
 
 // The Freestyler 5" (the default preset), used when no preset files are found.
 DronePreset builtinDefaultPreset();

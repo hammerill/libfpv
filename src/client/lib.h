@@ -13,6 +13,10 @@
 #include "input/input.h"
 #include "libfpv.h"
 #include "fpv_math.h"
+#include "replay/action_camera.h"
+#include "replay/recorder.h"
+#include "replay/recording.h"
+#include "replay/stabilizer.h"
 #include "simapi/portal.h"
 #include "simapi/server.h"
 #include "simapi/state.h"
@@ -78,6 +82,29 @@ struct Settings {
     // the overlay's one-time hints the player acknowledged (overlay.cpp,
     // kHint*); "Reset everything" brings them back
     std::vector<std::string> hintsSeen;
+    // flight recording and replay (F8 > Replay, D52): the recorder, its ring
+    // buffer's minutes and the folder's size limit; the replay's camera
+    // (fpv_camera_kind), the action camera (preset file name, "" = the
+    // full-size wide one), its stabilization (fpv_stabilization), mount position
+    // (mountPosition) and uptilt (degrees, < 0 = the preset's)
+    bool recordFlights = true;
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
+    float recordMemoryMinutes = 5;
+#else
+    float recordMemoryMinutes = 10;
+#endif
+    int recordDiskMb = 200;
+    int replayCamera = FPV_CAMERA_FPV;
+    std::string actionCamera;
+    int stabilization = FPV_STABILIZATION_SMOOTH;
+    float freeCameraSpeed = 10;  // m/s at full stick (the replay's free camera)
+    float freeMouse = 1;         // its mouse look, x 0.003 rad a pixel
+    int actionMount = 0;            // < 0 = actionOffset (the game's, fpv_replay_set_options)
+    float actionOffset[3] = {0, 0, 0};  // metres, internal axes
+    float actionUptilt = -1;
+    float actionFov = -1;  // degrees across the picture, < 0 = the preset's
+    bool actionHardMount = false;  // the motors' "jello" in its picture
+    float actionShutter = 180;     // degrees of the frame time (motion blur), 0 = none
 #if defined(LIBFPV_KAMIKAZE)
     // fpv_kamikaze_config, internal units (seconds, m/s, kg, metres)
     float kamikazeArmingDelay = 0.0f, kamikazeMinImpactSpeed = 0.25f;
@@ -249,6 +276,41 @@ struct Lib {
     std::vector<HostAction> hostActions;
     std::vector<uint32_t> clickedActions;  // oldest first
 
+    // flight recording and replay (src/client/replay, D52)
+    Recorder recorder;
+    std::vector<ActionCameraPreset> actionCameras;  // <data_dir>/presets/action_camera
+    std::string recordLevel;                          // fpv_record_set_level
+    std::vector<PoseSample> sampleScratch;            // this tick's, from the server
+    std::string blackboxScratch;                      // and Betaflight's blackbox log
+    LiveStabilizer liveStab;                          // the live frame.action_camera
+    // the replay fpv_drone_tick plays (F8 > Replay, fpv_replay_play)
+    struct Replay {
+        std::shared_ptr<Recording> rec;
+        bool playing = false, paused = false;
+        bool ghost = false;  // next to the live drone (fpv_replay_ghost): the simulation runs
+        float speed = 1;
+        double time = 0;      // seconds into the recording
+        double lastSim = -1;  // the last frame's simulated time: impacts since then
+        bool simPaused = false;  // the game's own pause, restored at the end
+        float frameDt = 0;       // the host's frame, for the free camera (not the replay's speed)
+        float sticks[kChannelCount] = {};  // the sticks now (read while the pause holds the drone)
+        // the free camera: where, which way (yaw about gravity's up, pitch
+        // from level), and the throttle it was started at (its "still")
+        bool freeValid = false;
+        Vec3 freePos;
+        float freeYaw = 0, freePitch = 0, freeThrottle0 = 0;
+        Vec3 freeForward, freeRight;  // its axes now (the ear's)
+        // its keyboard (W A S D, Space, Ctrl, Shift, Alt: freeKey) and the
+        // mouse's motion since the last frame (fpv_input_mouse_look), in pixels
+        bool keys[8] = {};
+        float lookX = 0, lookY = 0;
+    } replay;
+    std::string replayOptionsCamera;  // fpv_replay_options_defaults' action_camera
+    // the saved recordings' headers (recordingList), and what they were read at
+    std::vector<RecordingMeta> recordings;
+    uint32_t recordingsChanges = 0xffffffffu;
+    double recordingsScanned = -1;
+
     // created lazily, never destroyed (see lib())
     Overlay *overlay = nullptr;
     OsdRenderer *osd = nullptr;
@@ -349,6 +411,56 @@ uint32_t kamikazeThenMask();
 uint32_t kamikazeEndingView();
 uint32_t kamikazeEndingThen();
 #endif
+
+// --- flight recording and replay (api_replay.cpp, D52) ---------------------------
+// libfpv's own game control: the player's "Save flight" on a key or a
+// radio switch (F8 > Controls), next to the game's (fpv_controls_set).
+constexpr uint32_t kSaveFlightControl = 0xF9F05AFEu;
+// The game's controls with libfpv's own after them.
+void applyControls(const std::vector<ControlDesc> &game);
+// The recorder's folder and limits from the settings; the action cameras.
+void applyRecorderSettings();
+void loadActionCameras();
+const ActionCameraPreset &currentActionCamera();
+// How the replay and the live action camera look: the player's choices
+// (NULL) or the game's options, made internal.
+struct ReplayView {
+    int camera = FPV_CAMERA_FPV;
+    ActionCameraPreset cam;
+    StabMode mode = StabMode::Smooth;
+    Vec3 mountOffset;   // metres, internal axes
+    float uptiltRad = 0;
+    float fovDeg = 118;  // across the action camera's picture, as seen
+    bool hardMount = false;  // jelloRotation
+    float shutterDeg = 180;  // motion blur
+};
+ReplayView replayView(const fpv_replay_options *o);
+// fpv_drone_tick's parts: the recorder's frame, the live action camera,
+// and a replay's frame in place of the simulation's.
+void recordLiveFrame(const FlightSnapshot &cur, const fpv_frame &f, const AudioParams &audio, Vec3 camOffset,
+                     float uptiltRad);
+void liveActionCamera(fpv_frame &f, Vec3 pos, Quat rot);
+void replayTick(float frameDt, fpv_frame &f);
+// A ghost's pose into a live frame (frame.ghost), its clock on.
+void ghostTick(float frameDt, fpv_frame &f);
+// The replay is seen through the free camera (its keys and mouse are its).
+bool freeCameraActive();
+// Cheats are off and the live drone is armed: no replay (it would pause it).
+bool replayLockedByCheats();
+// A key for the free camera: its index in Replay::keys, -1 if not one.
+int freeKey(int key);
+void stopReplay();
+// The saved recordings, newest first (headers only; read again when files
+// change, or `rescan`).
+const std::vector<RecordingMeta> &recordingList(bool rescan);
+// Keeps a saved flight from the size limit ("-kept" in its name): the
+// recorder's last one through Recorder::save, any other renamed. Its new
+// path, or "" (error set).
+std::string keepRecording(const std::string &path, std::string &error);
+// Names a saved flight (in its header) and keeps it. Its new path, or "".
+std::string renameRecording(const std::string &path, const std::string &title, std::string &error);
+// A host-convention camera from internal position and look vectors (frame.cpp).
+void makeCamera(fpv_camera &c, Vec3 pos, Vec3 fwd, Vec3 up, float fovY, float aspect, float nearM);
 
 // Cheats (fpv_cheats_*). cheatsLocked: the game has cheats and the player
 // has them off, so the settings below read as the real thing whatever the

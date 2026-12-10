@@ -158,6 +158,10 @@ public:
     virtual bool paused() = 0;
     virtual bool autoPaused() = 0;
     virtual void setTimeScale(float scale) = 0;
+    // While a pause holds the drone (armed or in the air), the sticks are
+    // still read, without a step: into the snapshot's channels (a replay's
+    // free camera flies with them, D52). Off: a pause reads nothing.
+    virtual void setInputWhilePaused(bool on) = 0;
     // The host's frames: a long gap auto-pauses the simulation.
     virtual void heartbeat() = 0;
     // Browsers: runs the simulation up to now (no thread). No-op elsewhere.
@@ -170,6 +174,12 @@ public:
     virtual void snapshots(FlightSnapshot &prev, double &prevWall, FlightSnapshot &cur, double &curWall) = 0;
     // Impacts since the last call, oldest first.
     virtual void takeImpacts(std::vector<ImpactEvent> &out) = 0;
+    // The drone's PoseSamples since the last call, oldest first (at most
+    // kPoseSampleCap: older ones are dropped). Call after snapshots().
+    virtual void takeSamples(std::vector<PoseSample> &out) = 0;
+    // Betaflight's blackbox log since the last call (appended to `out`): it
+    // logs while armed, a new log at each arm. Call after snapshots().
+    virtual void takeBlackbox(std::string &out) = 0;
 
 #if defined(LIBFPV_KAMIKAZE)
     // --- the warhead ------------------------------------------------------------------------

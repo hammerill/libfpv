@@ -71,12 +71,15 @@ public:
     bool paused() const { return m_paused; }
     bool autoPaused() const { return m_autoPaused; }
     void setTimeScale(float s) { m_timeScale = s; }
+    void setInputWhilePaused(bool on) { m_inputWhilePaused = on; }
     // Host heartbeat, from fpv_drone_tick.
     void heartbeat() { m_lastHeartbeat = wallSeconds(); }
 
     // Latest two snapshots with the wall time they were produced.
     void snapshots(FlightSnapshot &prev, double &prevWall, FlightSnapshot &cur, double &curWall);
     void takeImpacts(std::vector<ImpactEvent> &out);
+    void takeSamples(std::vector<PoseSample> &out);
+    void takeBlackbox(std::string &out);
     float stepSeconds() const { return 1.0f / m_cfg.simRateHz; }
 
     // Statistics for the latency benchmark and the overlay.
@@ -88,6 +91,9 @@ private:
     void advance();
     void runJobs();
     void stepOnce(double wall);
+    // a pause holds the drone: only the sticks (setInputWhilePaused)
+    // dt: the host's step (manual timing), or 0 to time it by the wall clock
+    void pollHeld(double wall, float dt);
     bool shouldSimulate();
 
     Flight &m_flight;
@@ -117,6 +123,8 @@ private:
     std::atomic<bool> m_jobsPending{false};  // m_jobs is not empty: run them between steps
 
     std::atomic<bool> m_paused{false};
+    std::atomic<bool> m_inputWhilePaused{false};
+    double m_heldPollWall = -1;  // pollHeld's last read
     std::atomic<bool> m_autoPaused{false};
     std::atomic<float> m_timeScale{1.0f};
     std::atomic<double> m_lastHeartbeat{0.0};
@@ -125,6 +133,10 @@ private:
     FlightSnapshot m_prev, m_cur;
     double m_prevWall = 0, m_curWall = 0;
     std::vector<ImpactEvent> m_impacts;
+    // the recorder's samples (PoseSample), every m_sampleStride-th step
+    std::deque<PoseSample> m_samples;
+    std::string m_blackbox;  // Betaflight's log, for takeBlackbox
+    uint32_t m_sampleCount = 0;
     double m_avgStepUs = 0;
 };
 

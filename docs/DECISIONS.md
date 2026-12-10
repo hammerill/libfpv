@@ -2258,6 +2258,206 @@ Verified with `fpv_standalone --screenshot` (FPV with fisheye and bars,
 chase, both modes). No automated test: the overlay reads the variable once,
 when it is created, and `fpv_tests` creates it in an earlier test.
 
+### D52. Flight recording and replay; the action camera
+
+**Decision.** libfpv records state, not inputs, and plays it back through
+`fpv_drone_tick` (feasibility study: `data/libfpv-REPLAY.md`, kept out of
+the repository).
+
+- **What is recorded.** The server keeps a pose sample (`PoseSample`:
+  position, velocity, rotation, angular velocity, rpm, prop damage, a
+  teleport counter) every 2 ms (`kPoseSampleHz` = 500, a stride of
+  simulation steps) in a queue the client drains on each tick
+  (`Server::takeSamples`; capped at `kPoseSampleCap`). Split builds send
+  them with the snapshots (`kSnapshots`'s reply, with the blackbox's bytes
+  below; wire protocol "libfpv-wire 5", which includes
+  `sizeof(PoseSample)`). Per host frame the
+  client adds a frame record (flags, motors' thrust, current and
+  temperature, battery, video link, channels, wind, portals, cargo, the FPV
+  camera's lens and mount, the pilot's position, gravity), the OSD grid
+  when its revision changes, the video feed's line table once per field
+  (only when the game draws the feed), impacts, the synth's parameters at
+  up to 100 Hz, markers and the game's opaque data
+  (`fpv_record_host_data`, stamped with the frame it precedes). The frame
+  record also carries the view the game showed (`view`), unused so far. The
+  header carries the quad's whole preset (`presetSourceJson`: the quad,
+  motor, battery and the rest, as JSON), so a recording says what flew
+  even after the preset changes; the recorder caches it per quad file.
+- **Format** (`src/client/replay/format.*`). "LIBFPVR\0", a format
+  version, a JSON header (the quad, motor positions, level, game, libfpv
+  version, OSD geometry, markers), then chunks of about a second: "CHNK",
+  a kind (main or video, so a seek never inflates video it won't show),
+  the time range, sizes, and a zstd frame (level 3). A chunk is a list of
+  records: type, length, then explicit little-endian fields. Records only
+  grow at the end, a reader takes the fields it knows and zeros for the
+  ones an older file lacks, unknown types are skipped, and a damaged tail
+  is ignored (the flight before it still plays). A newer format version is
+  refused with a reason. Nothing depends on `fpv_frame`'s layout, so a
+  game built for any kind of libfpv reads any file.
+- **Zstandard** is vendored (`third_party/zstd`, v1.5.7, BSD-3-Clause) and
+  built as an object library into libfpv only: no multithreading, no
+  legacy formats, no assembly, hidden symbols (it never clashes with a
+  game's own zstd). Measured in `replay_round_trip` (no video feed, 100
+  frames a second): about 2.5 MB a minute, 2-3x smaller than the raw
+  records, so the default 200 MB holds over an hour of flights. Delta
+  coding the samples would shrink it further; it hasn't been needed.
+- **The recorder** (`recorder.*`) keeps a ring of sealed chunks in memory
+  (10 minutes on desktop, 5 on the web and the Vita; F8 > Replay), cuts
+  flights from arming (2 s before) to disarming (1.5 s after), drops
+  flights armed less than 2 s in all. **A disarm ends the flight only if
+  the drone stays disarmed 15 s** (user, 2026-12-10): a crash, then
+  re-arming to flip the quad over, is one flight, in one file with both
+  arms. The file still ends 1.5 s after the last disarm (user): the window
+  is cut off, the chunks it reaches into packed again without the records
+  after the end (`trimChunk`, on the writer thread; every record starts
+  with its time). Listing or opening the flights (`settle`) saves a
+  waiting flight at once, so the player never misses the one just landed;
+  arming after that starts a new one. and writes on a background thread (the web
+  writes at once: there are no threads, and IDBFS persists it). **Every
+  flight is saved when it ends (the window below); past the folder's size limit (200 MB) the
+  oldest go** (user, 2026-12-10). Kept flights ("-kept" in the file name:
+  "Save flight", F8 > Replay's Keep) are kept apart: never deleted and
+  not counted toward the limit (user, 2026-12-10), so keeping flights
+  never makes the automatic ones go sooner. The flight just saved counts
+  but is never the one deleted. "Save flight" during a flight keeps
+  it, and the whole flight goes into the same file when it ends. Files go
+  in `<data_dir>/recordings/<host_name>/`, named by local time.
+  Renaming (`fpv_recording_rename`, F8 > Replay's Name) writes the title
+  into the header and keeps the flight: a player who named it wants it
+  (the file is rewritten under its "-kept" name, the old one removed).
+- **The blackbox log.** Betaflight's own blackbox runs: SimITL's device
+  (`blackbox_io_fake.c`, one `blackbox.bbl` in the working folder) is
+  replaced by `src/server/core/blackbox_io.c`, which keeps the log in
+  memory ("serial" device to Betaflight, capped at 8 MB unread).
+  `bfb_blackbox_enable` turns `blackbox_device` on at each step while
+  disarmed (the player's EEPROM may say NONE; it only changes in memory
+  until a save). The runner drains it after each step, `Server::takeBlackbox`
+  hands it on, and the recorder keeps the bytes that arrive during a flight
+  (Betaflight logs from the arm to just after the disarm, all inside the
+  flight's post-roll) and writes them as `<flight>.bbl` with the
+  recording, a real Blackbox Explorer log: about 60 KB a second at
+  Betaflight's default rate (8 kHz loop, P interval 4), capped at 48 MB a
+  flight on desktop, 12 MB on the web and the Vita (the log cut, not
+  dropped). It counts toward the size limit with its recording and goes
+  with it when renamed, kept or deleted. Chosen over writing a `.bbl` from
+  the 500 Hz samples: Betaflight's log has its PIDs, setpoints, filtered
+  and raw gyro and eRPM, which is what pilots tune with, at no cost.
+- **Playback through `fpv_drone_tick`** (user, 2026-12-10). The server is
+  paused (the game's own pause is kept and given back), the chase camera
+  restarts, and each tick samples the recording at the replay's clock:
+  Hermite position from the samples' velocities, slerp rotation, no
+  interpolation across a teleport (a portal, a respawn). The OSD, video
+  field and synth parameters are the last at or before that time. The
+  recorded sound goes to the synth, so a replay sounds as the flight did
+  (`fpv_replay_audio_read` renders it offline for a game's editor, its
+  own synth per opened recording).
+  `fpv_replay_sample` does the same without changing anything, for a
+  game's own replay UI. Replays never record. **Cheats** (user,
+  2026-12-10): with cheats off a replay can't start while the drone is
+  armed, since holding the simulation for a replay is a pause, which cheats
+  off forbids (it would freeze a dying drone and the game's clock). A ghost
+  stays allowed: the flight runs on. A flight with cheats on at any moment
+  while flying is marked in its header (`cheats`, `FPV_RECORDING_CHEATS`),
+  only in a game that has cheats, for games that race ghosts. While a replay holds the
+  pause, the server still polls the player's sticks
+  (`Server::setInputWhilePaused`, the runner's `pollHeld`: from the
+  host's step in manual timing, every 4 ms otherwise), so the free camera
+  moves on them.
+- **The free camera** ("noclip", `FPV_CAMERA_FREE`): starts at the chase
+  camera looking at the drone, and moves on the sticks (the throttle from
+  where it was, yaw sideways, roll and pitch to look) and on the keyboard
+  and mouse: W A S D, Space up, Ctrl down, Shift four times as fast, Alt
+  four times slower (for framing a shot close to the drone)
+  (`fpv_input_key`; those keys don't reach the keyboard's sticks while
+  it is on, releases do), and `fpv_input_mouse_look` (relative pixels,
+  0.003 rad a pixel times the player's "Mouse"). The game captures the
+  mouse for it: libfpv can't, and the overlay's absolute mouse positions
+  can't turn a camera without the cursor hitting the window's edge. A
+  sampled frame (`fpv_replay_sample`) has no free camera of its own: it
+  gets the chase camera, the game's editor has its own. It hears the
+  drone from where it is (user: "hearing own drone's sound in this view
+  makes no sense"): `hearingAt` gives the travel time, Doppler, spreading,
+  air absorption and direction from its position and axes, keeps the
+  recorded reverberation, and leaves out the walls, the echoes and the
+  ground's reflection, which are probed around the live ear only.
+- **The sound follows today's view.** The recorded `AudioParams` hold how
+  the flight was heard then (onboard or from the pilot). A replay hears it
+  as the game's view says now: onboard, or from the pilot (`hearingAt` from
+  the game's listener, or the recorded pilot's head facing the drone).
+  `fpv_replay_audio_read` keeps the recorded hearing: an editor exports
+  what the pilot heard.
+- **The ghost** (`fpv_replay_ghost`, "Fly with it"): the recording plays
+  next to the live drone, which flies on; `frame.ghost` is the recorded
+  drone at the replay's clock, and `fpv_drone_reset` restarts it. It is
+  only drawn, never simulated: a second drone in the simulation would be
+  a second Betaflight, and racing a ghost needs no collisions. The spec's
+  "spawn another drone" is this.
+- **The action camera** (`action_camera.*`, presets in
+  `assets/presets/action_camera`). A sensor field of view and aspect, a
+  barrel lens (k1, k2), the share of the sensor kept for stabilization,
+  and a mount (position, uptilt). "The air unit's own recording" uses the
+  FPV camera itself. A preset's `fov` is the horizontal field of view as
+  seen in the output, after the lens and the stabilization's crop (what a
+  camera's spec sheet calls its FOV, 118 deg for a wide full-size one); the
+  player can change it (F8, 60-160 deg). libfpv works back from it: the
+  sensor is the output divided by the crop, and the rendered frustum is
+  widened by the lens's edge factor ((1 + k1 r^2 + k2 r^4) / zoom at the
+  side edge), the sensor capped at 85 deg half-angle. The first version
+  zoomed the lens into a sensor-sized frustum, which made a 118 deg camera
+  look about 70 deg wide (user: "FOV is very low"). The camera's mass is read but not simulated yet:
+  carrying it as a payload would conflict with the game's own cargo.
+- **Stabilization** (`stabilizer.*`), in the camera's frame. Smooth
+  low-passes the camera's forward and up vectors forwards and backwards
+  (zero phase, a time constant of 0.16 s, cascaded), then limits the result
+  so the output rectangle's corners stay on the sensor (a bisection slerp
+  towards the real orientation: the picture holds on to the sensor's edge
+  and catches up, as a real electronic stabilizer does, never a gimbal).
+  A second, short pass smooths where the limit bit. Horizon balancing
+  levels the roll up to 45 deg, and its crop is chosen so a 45 deg turn of
+  the output fits. Horizon lock keeps the roll level at any angle, with
+  the crop inscribed in the sensor's circle. The live view
+  (`frame.action_camera`) runs the same with a causal filter
+  (`LiveStabilizer`, 0.1 s), fed with the 500 Hz samples.
+- **Jello** ("Hard mount"): a camera bolted to the frame without dampers
+  records the motors' vibration as a wobble. Each motor's rotation
+  frequency is aliased against the camera's frame rate (folded to at most
+  half of it), so it shows as the slow wobble a real camera records, with
+  an amplitude growing with the motor's load squared and six times more
+  with a damaged prop. Applied after the stabilization, which can't take
+  it out (it is faster than the stabilizer follows), like on a real
+  camera. A model of the look, not of a rolling shutter.
+- **Motion blur** (`frame.action_blur`): the real camera's rotation over
+  the shutter (the player's shutter angle, 180 deg by default, at the
+  camera's frame rate), expressed in the output camera's axes so a
+  stabilized picture keeps the shake's blur as a real one does. Live, it
+  comes from the last 0.15 s of samples; in a replay, from the recorded
+  pose a shutter earlier. Only the rotation: a drone's translation in
+  1/120 s barely moves the picture next to its turns, and a rotation needs
+  no depth. `docs/renderers/fpv_action_*.h` (GL 3, GL 2, D3D9) draw the
+  lens and the blur in one pass, 16 taps along each pixel's path. The
+  standalone example renders the action camera's scene `distortion_zoom`
+  times larger (up to 2x): rendered at the output's size, the lens
+  magnified its middle into visible blocks.
+
+**Why.** Inputs can't be replayed: Betaflight runs in its own thread at
+its own rate, the game's world isn't libfpv's, and a replay must survive a
+libfpv update. State at 500 Hz is what a real flight controller's blackbox
+logs and enough for stabilization, which needs the shake, not only the
+path. Playback through the tick lets a game that never heard of replays
+show them: the drone, its camera and its OSD are already drawn from the
+frame.
+
+**Not done yet.** The camera's weight, the replay of portal-crossing camera
+transforms, and a use for the recorded per-frame view. The D3D9 and GL 2
+action renderers compile but haven't run on a device. The game integrations adopt
+replays one by one ([Replays](INTEGRATION.md#replays)).
+
+**Reversing it.** "Record flights" off in F8 > Replay stops recording;
+nothing else depends on it. Taking it out of the code removes
+`src/client/replay`, `api_replay.cpp`, the samples and the blackbox in the
+server and the snapshots' reply (wire 3), `blackbox_io.c` (back to
+SimITL's), and zstd.
+
 ## Platforms
 
 ### Adding a platform: the player's data folder

@@ -74,6 +74,7 @@ public:
     bool paused() override { return m_runner.paused(); }
     bool autoPaused() override { return m_runner.autoPaused(); }
     void setTimeScale(float scale) override { m_runner.setTimeScale(scale); }
+    void setInputWhilePaused(bool on) override { m_runner.setInputWhilePaused(on); }
     void heartbeat() override { m_runner.heartbeat(); }
     void pump() override { m_runner.pump(); }
     void stepManual(float seconds) override { m_runner.stepManual(seconds); }
@@ -82,6 +83,8 @@ public:
         m_runner.snapshots(prev, prevWall, cur, curWall);
     }
     void takeImpacts(std::vector<ImpactEvent> &out) override { m_runner.takeImpacts(out); }
+    void takeSamples(std::vector<PoseSample> &out) override { m_runner.takeSamples(out); }
+    void takeBlackbox(std::string &out) override { m_runner.takeBlackbox(out); }
 
 #if defined(LIBFPV_KAMIKAZE)
     void setWarhead(const WarheadConfig &config, bool installed, float payloadKg, float payloadDrop) override;

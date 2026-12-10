@@ -68,6 +68,23 @@ struct FlightSnapshot {
 #endif
 };
 
+// The drone's state at one simulation step, for the flight recorder
+// (src/client/replay): kept by the server at kPoseSampleHz, more often than
+// the host's frames see it, and drained by the client every frame.
+struct PoseSample {
+    double simTime = 0;
+    Vec3 pos, vel, angVel;
+    Quat rot;
+    float rpm[4] = {0, 0, 0, 0};
+    float propDamage[4] = {0, 0, 0, 0};
+    uint32_t teleports = 0;  // a change: no interpolation across it
+};
+
+// How often the server keeps a PoseSample (every step at lower rates), and
+// how many it holds for a client that does not drain them (8 s).
+constexpr float kPoseSampleHz = 500.0f;
+constexpr size_t kPoseSampleCap = 4000;
+
 // Something the drone carries (fpv_drone_set_cargo), body frame.
 struct Cargo {
     float mass = 0;   // kg, 0 = none

@@ -1,0 +1,11 @@
+{
+  "name": "Air unit's own recording",
+  "description": "What a digital air unit records on board: the FPV camera's own picture, clean, without the link's breakup or the OSD.",
+  "onboard": true,
+  "aspect": 1.7778,
+  "fov": 130,
+  "crop": 0.84,
+  "balanceCrop": 0.76,
+  "mass": 0.0,
+  "fps": 60
+}

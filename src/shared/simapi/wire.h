@@ -82,10 +82,11 @@ enum Op : uint16_t {
     kSetPaused,
     kPaused,  // reply: paused, autoPaused
     kSetTimeScale,
+    kSetInputWhilePaused,
     kHeartbeat,
     kStepManual,
     // state
-    kSnapshots,    // reply: prev, prevWall, cur, curWall
+    kSnapshots,    // reply: prev, prevWall, cur, curWall, the PoseSamples since the last
     kTakeImpacts,  // reply: impacts
 #if defined(LIBFPV_KAMIKAZE)
     kSetWarhead,

@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 
+#include "core/bf_bridge.h"
 #include "util/log.h"
 
 #if defined(_WIN32)
@@ -164,6 +166,26 @@ bool Runner::shouldSimulate() {
     return !m_flight.active() || (!s.armed && s.onGround);
 }
 
+void Runner::pollHeld(double wall, float dt) {
+    if (!m_inputWhilePaused) {
+        m_heldPollWall = -1;
+        return;
+    }
+    if (dt <= 0) {
+        // the simulation thread's own clock: every 4 ms is plenty for a
+        // camera; the first read after a while counts as one short step
+        // for the keyboard's ramps
+        if (m_heldPollWall >= 0 && wall - m_heldPollWall < 0.004) return;
+        dt = m_heldPollWall < 0 ? 0.004f : (float)std::min(wall - m_heldPollWall, 0.05);
+    }
+    m_heldPollWall = wall;
+    float ch[kChannelCount];
+    bool radioLost = false;  // the flight's business, once it steps again
+    m_input.update(wall, dt, ch, radioLost);
+    std::lock_guard<std::mutex> lock(m_snapMutex);
+    std::copy(ch, ch + kChannelCount, m_cur.channels.begin());
+}
+
 void Runner::stepOnce(double wall) {
     float dt = 1.0f / m_cfg.simRateHz;
     float ch[kChannelCount];
@@ -194,6 +216,39 @@ void Runner::stepOnce(double wall) {
     m_curWall = wall;
     m_flight.takeImpacts(m_impacts);
     if (m_impacts.size() > 256) m_impacts.erase(m_impacts.begin(), m_impacts.end() - 256);
+    // the recorder's samples: every step up to kPoseSampleHz, every n-th above
+    uint32_t stride = std::max<uint32_t>(1, (uint32_t)std::lround(m_cfg.simRateHz / kPoseSampleHz));
+    if (s.active && m_sampleCount++ % stride == 0) {
+        PoseSample p;
+        p.simTime = s.simTime;
+        p.pos = s.pos;
+        p.vel = s.vel;
+        p.angVel = s.angVel;
+        p.rot = s.rot;
+        for (int i = 0; i < 4; i++) {
+            p.rpm[i] = s.motors[i].rpm;
+            p.propDamage[i] = s.motors[i].propDamage;
+        }
+        p.teleports = s.teleports;
+        m_samples.push_back(p);
+        if (m_samples.size() > kPoseSampleCap) m_samples.pop_front();
+    }
+    // the blackbox's log, for the recorder; past 8 MB nobody takes it: dropped
+    uint8_t bb[4096];
+    for (size_t n; (n = bfb_blackbox_take(bb, sizeof bb)) > 0;)
+        if (m_blackbox.size() < (8u << 20)) m_blackbox.append((const char *)bb, n);
+}
+
+void Runner::takeBlackbox(std::string &out) {
+    std::lock_guard<std::mutex> lock(m_snapMutex);
+    out += m_blackbox;
+    m_blackbox.clear();
+}
+
+void Runner::takeSamples(std::vector<PoseSample> &out) {
+    std::lock_guard<std::mutex> lock(m_snapMutex);
+    out.insert(out.end(), m_samples.begin(), m_samples.end());
+    m_samples.clear();
 }
 
 void Runner::advance() {
@@ -230,6 +285,7 @@ void Runner::advance() {
         }
     } else {
         m_acc = 0;
+        pollHeld(now, 0);
     }
 }
 
@@ -303,6 +359,7 @@ void Runner::stepManual(float seconds) {
         const FlightSnapshot &s = m_flight.snapshot();
         if (m_paused && m_flight.active() && (s.armed || !s.onGround)) {
             m_manualCarry = 0;
+            pollHeld(wall, std::min(seconds, 0.05f));  // the host's step is the clock
             break;
         }
         stepOnce(wall);
