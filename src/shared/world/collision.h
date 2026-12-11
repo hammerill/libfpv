@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "fpv_math.h"
@@ -119,6 +120,11 @@ public:
     // reached (leadAlt). Each object finds out which from how smoothly its
     // moves line up with either (D39).
     bool moveObject(uint32_t id, const RigidTransform &t, double simTime, double lead = 0, double leadAlt = 0);
+    // Many moves at once, under one lock: a host moving every solid of its
+    // level each frame took the lock once per object, and the simulation
+    // thread waited behind each of them. Unknown ids are skipped.
+    void moveObjects(const std::vector<std::pair<uint32_t, RigidTransform>> &moves, double simTime, double lead,
+                     double leadAlt);
     bool deleteObject(uint32_t id);
     bool hasObject(uint32_t id) const {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -148,6 +154,17 @@ public:
     void gatherStatic(Vec3 lo, Vec3 hi, std::vector<StaticCandidate> &out) const;
     size_t sphereContacts(Vec3 centre, float radius, double simTime, const std::vector<StaticCandidate> &statics,
                           std::vector<Contact> &out) const;
+    // The same for the moving objects: those whose bounds may reach the box
+    // lo..hi at simTime, with their motion there, gathered once; each sphere
+    // then reads that short list instead of every object of the level. A
+    // host with many solids loaded (a level's platforms, doors, enemies) made
+    // every sphere of every substep walk them all: on a slow core that alone
+    // could cost more than the step simulates. Same contacts in the same
+    // order as without it. Valid while the mutex stays held.
+    struct ObjectCandidate;
+    void gatherObjects(Vec3 lo, Vec3 hi, double simTime, std::vector<ObjectCandidate> &out) const;
+    size_t sphereContacts(Vec3 centre, float radius, double simTime, const std::vector<StaticCandidate> &statics,
+                          const std::vector<ObjectCandidate> &objects, std::vector<Contact> &out) const;
     bool raycast(Vec3 origin, Vec3 dir, float maxDist, double simTime, float &outT, Vec3 &outNormal,
                  uint8_t &outMat, uint32_t &outObject, bool forVideo = false) const;
     Material material(uint8_t id) const { return m_materials[id]; }
@@ -167,10 +184,11 @@ public:
 
     std::mutex &mutex() const { return m_mutex; }
     size_t staticTriangleCount() const { return m_static ? m_static->size() : 0; }
+    size_t objectCount() const { return m_objects.size(); }  // mutex() held
 
 private:
     size_t sphereContacts(Vec3 centre, float radius, double simTime, const std::vector<StaticCandidate> *statics,
-                          std::vector<Contact> &out) const;
+                          const std::vector<ObjectCandidate> *objects, std::vector<Contact> &out) const;
     // The host's moves, newest last: when each came and the pose it gave.
     struct MoveSample {
         double t, tAlt;  // when it is for: by `lead`, by `leadAlt`
@@ -231,6 +249,13 @@ private:
     // leadAlt), and the tally that says so
     bool m_alt = false;
     float m_altEvidence = 0;
+
+public:
+    struct ObjectCandidate {
+        uint32_t id;
+        const Object *object;
+        ObjectMotion motion;
+    };
 };
 
 // Closest point on triangle abc to p (Ericson, Real-Time Collision Detection).

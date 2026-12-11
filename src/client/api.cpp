@@ -562,10 +562,8 @@ void applySurfaceMoves(double frameDt, bool frame) {
     L.frameStamp = c.set ? c.stamp : now;
     if (L.pendingMoves.empty()) return;
     double lead = c.stamp - now, leadAlt = had ? before - now : lead;
-    for (const auto &pm : L.pendingMoves) {
-        L.world.moveObject(pm.first, pm.second, now, lead, leadAlt);
-        L.server->worldMoveObject(pm.first, pm.second, now, lead, leadAlt);
-    }
+    L.world.moveObjects(L.pendingMoves, now, lead, leadAlt);  // one lock for them all
+    for (const auto &pm : L.pendingMoves) L.server->worldMoveObject(pm.first, pm.second, now, lead, leadAlt);
     L.pendingMoves.clear();
 }
 
@@ -1527,10 +1525,8 @@ FPV_API fpv_result fpv_step(float seconds) {
     L.manualClock += seconds;
     if (!L.pendingMoves.empty()) {
         double lead = L.manualClock + L.manualOffset - now;
-        for (const auto &pm : L.pendingMoves) {
-            L.world.moveObject(pm.first, pm.second, now, lead, leadAlt);
-            L.server->worldMoveObject(pm.first, pm.second, now, lead, leadAlt);
-        }
+        L.world.moveObjects(L.pendingMoves, now, lead, leadAlt);  // one lock for them all
+        for (const auto &pm : L.pendingMoves) L.server->worldMoveObject(pm.first, pm.second, now, lead, leadAlt);
         L.pendingMoves.clear();
     }
     L.server->stepManual(seconds);

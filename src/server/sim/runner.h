@@ -90,7 +90,9 @@ private:
     // One pass of the real-time loop: jobs, then the steps due by now.
     void advance();
     void runJobs();
-    void stepOnce(double wall);
+    // `periods` whole periods of simulated time in one step (advance merges
+    // them when single steps don't keep real time)
+    void stepOnce(double wall, int periods);
     // a pause holds the drone: only the sticks (setInputWhilePaused)
     // dt: the host's step (manual timing), or 0 to time it by the wall clock
     void pollHeld(double wall, float dt);
@@ -111,8 +113,8 @@ private:
     struct LoopProfile {
         bool on = false;
         double since = 0;          // window start, wall seconds
-        uint32_t passes = 0, steps = 0, burstPasses = 0, maxSteps = 0, capped = 0;
-        double lateSum = 0, lateMax = 0, gapMax = 0, stepMaxUs = 0, droppedS = 0;
+        uint32_t passes = 0, steps = 0, burstPasses = 0, maxSteps = 0, capped = 0, merged = 0;
+        double lateSum = 0, lateMax = 0, gapMax = 0, stepMaxUs = 0, droppedS = 0, simS = 0, stepSumUs = 0;
         uint32_t late1 = 0, late4 = 0;  // wake-ups more than 1 ms / 4 ms late
     } m_prof;
     void profileWake(double target, double now);
@@ -138,6 +140,12 @@ private:
     std::string m_blackbox;  // Betaflight's log, for takeBlackbox
     uint32_t m_sampleCount = 0;
     double m_avgStepUs = 0;
+    // a single step's cost over the time it simulates, averaged (1: it takes
+    // all of it); past kMergeLoad the real-time loop merges steps
+    double m_fineLoad = 0;
+    double m_debugStepCostUs = 0;  // LIBFPV_DEBUG_STEP_COST_US
+    static constexpr double kMergeLoad = 0.8;
+    static constexpr int kMaxMergedPeriods = 4;
 };
 
 template <typename F>

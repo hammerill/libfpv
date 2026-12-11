@@ -115,6 +115,20 @@ public:
     // Lowest point of the collision shape below the centre of mass (metres).
     float restHeight() const;
 
+    // LIBFPV_PROFILE: where a step's time goes, summed until taken (the
+    // runner logs it with the loop's timing). Simulation thread.
+    struct StepProfile {
+        uint32_t steps = 0;
+        double lockWaitUs = 0, preUs = 0, bfUs = 0, contactsUs = 0, propUs = 0, restUs = 0;
+        uint64_t substeps = 0, objects = 0, nearObjects = 0, nearTris = 0;
+    };
+    void setProfiling(bool on) { m_profOn = on; }
+    StepProfile takeProfile() {
+        StepProfile p = m_prof;
+        m_prof = StepProfile();
+        return p;
+    }
+
 private:
     using Sphere = ShapeSphere;
 
@@ -186,6 +200,9 @@ private:
     StateInput m_input{};
     std::vector<Contact> m_contacts;
     std::vector<CollisionWorld::StaticCandidate> m_staticCandidates;  // resolveContacts' gather
+    std::vector<CollisionWorld::ObjectCandidate> m_objectCandidates;  // and its moving objects
+    bool m_profOn = false;
+    StepProfile m_prof;
     std::vector<ImpactEvent> m_impacts;
     FlightSnapshot m_snap;
     std::mutex m_portalMutex;

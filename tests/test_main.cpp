@@ -2246,6 +2246,54 @@ void testTerminateReinit() {
     s.destroy();
 }
 
+// Steps that cost more than they simulate (a slow core near dense or moving
+// collision) must not slow the flight down: the real-time loop merges them
+// and keeps the simulated clock on the wall clock. Each step here is made
+// 1.5 ms dear (LIBFPV_DEBUG_STEP_COST_US): one step at a time, the clock
+// would keep only two thirds of real time.
+void testRealTimeOverrun() {
+#if defined(__EMSCRIPTEN__)
+    // the browser steps from the host's frames, on no thread of its own: no
+    // real-time loop to check
+    return;
+#else
+    fpv_global_terminate();
+    setEnv("LIBFPV_DEBUG_STEP_COST_US", "1500");
+    fpv_global_config cfg;
+    fpv_global_config_defaults(&cfg);
+    cfg.data_dir = g_dataDir.c_str();
+    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR;
+    cfg.log = logCb;
+    CHECK(fpv_global_init(&cfg) == FPV_OK, "threaded init: %s", fpv_last_error());
+    setEnv("LIBFPV_DEBUG_STEP_COST_US", "");  // read once, at the thread's start
+    loadWorld(makeLevel(Host(cfg.coords), 100, 0));
+    fpv_drone *d = nullptr;
+    CHECK(fpv_drone_create(nullptr, &d) == FPV_OK, "create");
+    fpv_frame f{};
+    f.struct_size = sizeof(f);
+    float ch[8] = {0, 0, -1, 0, -1, -1, -1, -1};
+    auto tick = [&] {
+        fpv_input_set_channels(ch, 8);
+        fpv_drone_tick(d, 0.016f, &f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    };
+    // the first boot and the loop's first measurements first
+    for (auto w = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - w < std::chrono::milliseconds(500);)
+        tick();
+    double sim0 = f.sim_time;
+    auto w0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - w0 < std::chrono::seconds(2)) tick();
+    double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
+    double ratio = (f.sim_time - sim0) / wall;
+    std::printf("  1.5 ms steps: simulated %.2f s in %.2f s (%.0f %%)\n", f.sim_time - sim0, wall, ratio * 100);
+    // a busy machine may hold the thread now and then; one step at a time
+    // gave 67 %
+    CHECK(ratio > 0.9, "real time kept with overrunning steps: %.0f %%", ratio * 100);
+    fpv_drone_delete(d);
+    fpv_global_terminate();
+#endif
+}
+
 void testThreadedMode() {
     fpv_global_terminate();
     fpv_global_config cfg;
@@ -3295,6 +3343,84 @@ void testSlowFarFromOrigin() {
         std::printf("    deck at %.2f m/s: carried %.3f, %.3f m of %.3f m\n", speed, dx, dz, moved);
         CHECK(std::fabs(dx - moved) < 0.1f * moved + 0.01f && std::fabs(dz - moved) < 0.1f * moved + 0.01f,
               "carried with the deck at %.2f m/s (%.3f, %.3f of %.3f m)", speed, dx, dz, moved);
+        s.destroy();
+        fpv_surface_object_delete(id);
+    }
+}
+
+// A host that hands over its moving platforms as surface objects and runs
+// its logic slower than it draws: each platform is created far below and
+// put in place by its first move, then moved once per logic frame (30 Hz)
+// while the drone ticks every displayed frame (60 Hz). A disarmed quad on
+// a turntable or a sliding deck must ride along, not stay where it landed
+// while the deck turns or slides away under it.
+void testPerchLogicRate() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    World deck;
+    float a[3], b[3], c[3], d[3];
+    h.pos(-4, 0, -4, a);
+    h.pos(4, 0, -4, b);
+    h.pos(4, 0, 4, c);
+    h.pos(-4, 0, 4, d);
+    deck.quad(a, b, c, d);
+    fpv_mesh m = deck.mesh();
+    const float kDeckUp = 1.5f, kRate = 0.736f;  // rad/s: 42 deg/s
+    struct Case {
+        const char *name;
+        bool turns;
+        float sitRight;  // m from the deck's centre
+    } cases[] = {{"turntable 42 deg/s, 2.5 m off centre", true, 2.5f}, {"deck sliding 1.2 m/s back and forth", false, 0.5f}};
+    for (const Case &cs : cases) {
+        // the deck's pose at t: speeds up over the first 2 s
+        auto pose = [&](double t, fpv_transform &x) {
+            x = fpv_transform{};
+            x.rotation[3] = 1;
+            float s = t < 2 ? (float)(t * t / 4) : (float)(t - 1);  // the distance a unit speed covers
+            if (cs.turns) {
+                float yaw = kRate * s;
+                hq(h.U, yaw, x.rotation);
+                h.pos(0, kDeckUp, 0, x.position);
+            } else {
+                h.pos(1.2f * 2.5f * std::sin(s / 2.5f), kDeckUp, 0, x.position);
+            }
+        };
+        fpv_transform t{};
+        t.rotation[3] = 1;
+        h.pos(0, -1000, 0, t.position);  // placed by the first move
+        uint32_t id = 0;
+        CHECK(fpv_surface_object_create(&m, &t, &id) == FPV_OK, "deck: %s", fpv_last_error());
+        Session s;
+        float p[3];
+        h.pos(cs.sitRight, kDeckUp + 0.05f, 0, p);
+        s.spawn(p, "freestyler-5");
+        const float frame = 1.0f / 60;
+        double game = -1.0;  // 1 s on the still deck first
+        int frames = 0;
+        float worst = 0;
+        bool offDeck = false;
+        while (game < 8.0) {
+            if (frames++ % 2 == 0) {  // a logic frame
+                pose(std::max(0.0, game), t);
+                fpv_surface_object_move(id, &t);
+            }
+            s.rc.send();
+            fpv_step(frame);
+            fpv_drone_tick(s.drone, frame, &s.f);
+            game += frame;
+            if (game < 0) continue;
+            // the quad in the deck's frame, against where it sat
+            float rel[3] = {s.f.position[0] - t.position[0], s.f.position[1] - t.position[1],
+                            s.f.position[2] - t.position[2]};
+            float inv[4] = {-t.rotation[0], -t.rotation[1], -t.rotation[2], t.rotation[3]}, l[3];
+            hqrot(inv, rel, l);
+            float dr = h.right(l) - cs.sitRight, df = h.fwd(l);
+            worst = std::max(worst, std::sqrt(dr * dr + df * df));
+            if (h.up(l) < -0.3f) offDeck = true;
+        }
+        std::printf("    %-40s worst slip %.3f m%s\n", cs.name, worst, offDeck ? ", fell" : "");
+        CHECK(!offDeck, "%s: stays on the deck", cs.name);
+        // a logic frame of the deck's motion at most (0.05 m at 1.8 m/s)
+        CHECK(worst < 0.15f, "%s: rides along (slipped %.3f m)", cs.name, worst);
         s.destroy();
         fpv_surface_object_delete(id);
     }
@@ -5693,6 +5819,7 @@ int main(int argc, char **argv) {
         {"wind_sources", testWindSources},
         {"resting_yaw", testRestingYaw},
         {"slow_far_from_origin", testSlowFarFromOrigin},
+        {"perch_logic_rate", testPerchLogicRate},
         {"perch_moving", testPerchMoving},
         {"perch_moving_threaded", testPerchMovingThreaded},
         {"perch_moving_raycast", testPerchMovingRaycast},
@@ -5719,6 +5846,7 @@ int main(int argc, char **argv) {
         {"raycast_ground_held_by_reset", testRaycastGroundHeldByReset},
         {"raycast_ground_two_sided_at_spawn", testRaycastGroundTwoSidedAtSpawn},
         {"pinned", testPinned},
+        {"real_time_overrun", testRealTimeOverrun},
         {"terminate_reinit", testTerminateReinit},
         {"threaded", testThreadedMode},
         {"portals", testPortals},

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 
 #include "core/bf_bridge.h"
@@ -192,8 +193,8 @@ void Runner::pollHeld(double wall, float dt) {
     std::copy(ch, ch + kChannelCount, m_cur.channels.begin());
 }
 
-void Runner::stepOnce(double wall) {
-    float dt = 1.0f / m_cfg.simRateHz;
+void Runner::stepOnce(double wall, int periods) {
+    float dt = (float)periods / m_cfg.simRateHz;
     float ch[kChannelCount];
     bool radioLost = false;
     {
@@ -209,8 +210,22 @@ void Runner::stepOnce(double wall) {
     m_input.update(wall, dt, ch, radioLost);
     auto t0 = std::chrono::steady_clock::now();
     m_flight.step(dt, ch, radioLost);
+    if (m_debugStepCostUs > 0) {
+        // LIBFPV_DEBUG_STEP_COST_US: a step as dear as on a slow core
+        while (std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() <
+               m_debugStepCostUs) {
+        }
+    }
     double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
     m_avgStepUs = m_avgStepUs * 0.99 + us * 0.01;
+    // what a single step costs against the time it simulates (merged ones
+    // spread their collision work: they would say it fits when it doesn't)
+    if (periods == 1) m_fineLoad = m_fineLoad * 0.98 + us * 1e-6 * m_cfg.simRateHz * 0.02;
+    if (m_prof.on && periods > 1) m_prof.merged++;
+    if (m_prof.on) {
+        m_prof.simS += dt;
+        m_prof.stepSumUs += us;
+    }
     if (m_prof.on && us > m_prof.stepMaxUs) m_prof.stepMaxUs = us;
     const FlightSnapshot &s = m_flight.snapshot();
     if (radioLost && !s.armed) m_input.resetRadioLatch();
@@ -279,9 +294,22 @@ void Runner::advance() {
             // a host call waits for one step, not for a whole catch-up pass
             // (up to 50 ms of steps when they cost more than they simulate)
             if (m_jobsPending.load(std::memory_order_acquire)) runJobs();
-            m_acc -= period;
+            // Real time first. When a step costs nearly what it simulates (a
+            // slow core near dense or moving collision), catching up one step
+            // at a time never catches up: the drone flew in slow motion. Then
+            // the steps behind are merged, up to kMaxMergedPeriods at once:
+            // Betaflight and the flight model still run every loop of them
+            // (SimITL splits the time), only the collision, ground effect and
+            // video link run once per merged step. Where steps fit (every
+            // desktop) nothing changes.
+            int periods = 1;
+            if (m_fineLoad > kMergeLoad) {
+                int behind = (int)(m_acc / period + 1e-9);
+                periods = std::clamp(behind, 1, kMaxMergedPeriods);
+            }
+            m_acc -= period * periods;
             // each step gets the wall time it represents, for interpolation
-            stepOnce(now - m_acc / scale);
+            stepOnce(now - m_acc / scale, periods);
         }
         if (m_prof.on) {
             m_prof.passes++;
@@ -304,6 +332,22 @@ void Runner::threadMain() {
     const char *prof = std::getenv("LIBFPV_PROFILE");
     m_prof = LoopProfile();
     m_prof.on = prof && (*prof == '1' || *prof == 't' || *prof == 'T');
+#if defined(__vita__)
+    // no environment on the console: a file named `profile` in the shared
+    // data folder turns it on
+    if (FILE *f = std::fopen("ux0:data/libfpv/profile", "rb")) {
+        std::fclose(f);
+        m_prof.on = true;
+    }
+#endif
+#if defined(LIBFPV_PROFILE_DEFAULT_ON)
+    m_prof.on = true;  // a diagnostic build
+#endif
+    m_flight.setProfiling(m_prof.on);
+    // a fixed cost added to every step, to try the real-time loop's merging
+    // on a fast machine (a slow core's collision cost is per step too)
+    const char *cost = std::getenv("LIBFPV_DEBUG_STEP_COST_US");
+    m_debugStepCostUs = cost ? std::max(0.0, std::atof(cost)) : 0.0;
     m_prof.since = wallSeconds();
     FPV_LOGI("simulation thread running at %.0f Hz%s", m_cfg.simRateHz, m_prof.on ? " (LIBFPV_PROFILE: timing logged)" : "");
     bool slept = false;
@@ -337,13 +381,23 @@ void Runner::profileFlush(double now) {
     if (now - m_prof.since < 5.0) return;
     if (m_prof.steps) {
         double s = now - m_prof.since;
-        FPV_LOGI("sim timing: %u steps in %.2f s (%.0f Hz), %u passes; wake late avg %.0f us max %.1f ms, "
+        FPV_LOGI("sim timing: %.1f%% of real time; %u steps in %.2f s (%.0f Hz), %u passes; wake late avg %.0f us max %.1f ms, "
                  ">1 ms %u, >4 ms %u; longest gap %.1f ms; %u catch-up passes (>2 steps, max %u); "
-                 "%u capped (%.0f ms dropped); step max %.0f us, avg %.0f us",
-                 m_prof.steps, s, m_prof.steps / s, m_prof.passes,
+                 "%u capped (%.0f ms dropped); step max %.0f us, avg %.0f us; load %.2f, %u merged steps",
+                 m_prof.simS / s * 100.0, m_prof.steps, s, m_prof.steps / s, m_prof.passes,
                  m_prof.passes ? m_prof.lateSum / m_prof.passes * 1e6 : 0.0, m_prof.lateMax * 1e3, m_prof.late1,
                  m_prof.late4, m_prof.gapMax * 1e3, m_prof.burstPasses, m_prof.maxSteps, m_prof.capped,
-                 m_prof.droppedS * 1e3, m_prof.stepMaxUs, m_avgStepUs);
+                 m_prof.droppedS * 1e3, m_prof.stepMaxUs, m_avgStepUs, m_fineLoad, m_prof.merged);
+        Flight::StepProfile fp = m_flight.takeProfile();
+        if (fp.steps) {
+            double n = fp.steps;
+            double rest = m_prof.stepSumUs - fp.lockWaitUs - fp.preUs - fp.bfUs - fp.contactsUs - fp.propUs;
+            FPV_LOGI("sim step: avg %.0f us = lock wait %.0f, ground effect+wind %.0f, Betaflight+model %.0f, "
+                     "contacts %.0f (%.1f substeps, %.1f objects near of %.1f, %.1f triangles near), "
+                     "prop strikes %.0f, rest %.0f",
+                     m_prof.stepSumUs / n, fp.lockWaitUs / n, fp.preUs / n, fp.bfUs / n, fp.contactsUs / n,
+                     fp.substeps / n, fp.nearObjects / n, fp.objects / n, fp.nearTris / n, fp.propUs / n, rest / n);
+        }
     }
     bool on = m_prof.on;
     m_prof = LoopProfile();
@@ -368,7 +422,7 @@ void Runner::stepManual(float seconds) {
             pollHeld(wall, std::min(seconds, 0.05f));  // the host's step is the clock
             break;
         }
-        stepOnce(wall);
+        stepOnce(wall, 1);
     }
 }
 

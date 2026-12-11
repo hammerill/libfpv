@@ -309,6 +309,15 @@ bool CollisionWorld::moveObject(uint32_t id, const RigidTransform &t, double sim
     return true;
 }
 
+void CollisionWorld::moveObjects(const std::vector<std::pair<uint32_t, RigidTransform>> &moves, double simTime,
+                                 double lead, double leadAlt) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto &mv : moves) {
+        auto it = m_objects.find(mv.first);
+        if (it != m_objects.end()) moveLocked(*it->second, mv.second, simTime, lead, leadAlt);
+    }
+}
+
 void CollisionWorld::moveLocked(Object &o, const RigidTransform &t, double simTime, double lead, double leadAlt) {
     struct Uncache {  // the path changes below
         const Object &o;
@@ -541,17 +550,36 @@ void CollisionWorld::gatherStatic(Vec3 lo, Vec3 hi, std::vector<StaticCandidate>
     });
 }
 
+void CollisionWorld::gatherObjects(Vec3 lo, Vec3 hi, double simTime, std::vector<ObjectCandidate> &out) const {
+    out.clear();
+    Vec3 centre = (lo + hi) * 0.5f;
+    float reach = length(hi - lo) * 0.5f;
+    for (auto &kv : m_objects) {
+        const Object &o = *kv.second;
+        ObjectMotion om = objectMotion(o, simTime);
+        // a sphere inside the box is within `reach` of its centre: an object
+        // farther than that plus its bound touches none of them
+        if (length(centre - om.pose.pos) > o.boundRadius + reach) continue;
+        out.push_back({kv.first, &o, om});
+    }
+}
+
 size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, std::vector<Contact> &out) const {
-    return sphereContacts(c, r, simTime, nullptr, out);
+    return sphereContacts(c, r, simTime, nullptr, nullptr, out);
 }
 
 size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std::vector<StaticCandidate> &statics,
                                       std::vector<Contact> &out) const {
-    return sphereContacts(c, r, simTime, &statics, out);
+    return sphereContacts(c, r, simTime, &statics, nullptr, out);
+}
+
+size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std::vector<StaticCandidate> &statics,
+                                      const std::vector<ObjectCandidate> &objects, std::vector<Contact> &out) const {
+    return sphereContacts(c, r, simTime, &statics, &objects, out);
 }
 
 size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std::vector<StaticCandidate> *statics,
-                                      std::vector<Contact> &out) const {
+                                      const std::vector<ObjectCandidate> *objects, std::vector<Contact> &out) const {
     size_t before = out.size();
     auto addTri = [&](const Triangle &t, Vec3 centre, const auto &toWorldPoint, const auto &toWorldDir,
                       const auto &velAt, Vec3 angVel, uint32_t objectId) {
@@ -596,17 +624,20 @@ size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std
     } else if (m_static) {
         m_static->queryAabb(c - rr, c + rr, [&](const Triangle &t) { addTri(t, c, ident, ident, zeroVel, Vec3{}, 0); });
     }
-    for (auto &kv : m_objects) {
-        const Object &o = *kv.second;
-        ObjectMotion om = objectMotion(o, simTime);
+    auto objectContacts = [&](uint32_t id, const Object &o, const ObjectMotion &om) {
         const RigidTransform &pose = om.pose;
-        if (length(c - pose.pos) > o.boundRadius + r) continue;
+        if (length(c - pose.pos) > o.boundRadius + r) return;
         Quat inv = conj(pose.rot);
         Vec3 lc = rotate(inv, c - pose.pos);
         auto toWorldP = [&](Vec3 v) { return pose.pos + rotate(pose.rot, v); };
         auto toWorldD = [&](Vec3 v) { return rotate(pose.rot, v); };
         auto vel = [&](Vec3 p) { return om.linVel + cross(om.angVel, p - pose.pos); };
-        o.bvh.queryAabb(lc - rr, lc + rr, [&](const Triangle &t) { addTri(t, lc, toWorldP, toWorldD, vel, om.angVel, kv.first); });
+        o.bvh.queryAabb(lc - rr, lc + rr, [&](const Triangle &t) { addTri(t, lc, toWorldP, toWorldD, vel, om.angVel, id); });
+    };
+    if (objects) {
+        for (const ObjectCandidate &oc : *objects) objectContacts(oc.id, *oc.object, oc.motion);
+    } else {
+        for (auto &kv : m_objects) objectContacts(kv.first, *kv.second, objectMotion(*kv.second, simTime));
     }
     for (const Contact &p0 : m_proxyPlanes) {
         Contact p;

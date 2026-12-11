@@ -3,6 +3,7 @@
 #include "sim/flight.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 #include "core/bf_bridge.h"
@@ -640,10 +641,11 @@ void Flight::resolveContacts(float dt) {
         hi = {std::max(hi.x, centre.x + s.radius), std::max(hi.y, centre.y + s.radius), std::max(hi.z, centre.z + s.radius)};
     }
     m_world->gatherStatic(lo, hi, m_staticCandidates);
+    m_world->gatherObjects(lo, hi, m_contactTime, m_objectCandidates);
     for (const Sphere &s : m_shape) {
         m_contacts.clear();
         Vec3 centre = m_pos + rot * s.local;
-        m_world->sphereContacts(centre, s.radius, m_contactTime, m_staticCandidates, m_contacts);
+        m_world->sphereContacts(centre, s.radius, m_contactTime, m_staticCandidates, m_objectCandidates, m_contacts);
         dropPortalHoleContacts(0);
         for (const Contact &c : m_contacts) {
             // a detail sphere sits on the outside: a surface can only push
@@ -760,12 +762,23 @@ void Flight::propStrikes(float dt) {
 #if defined(LIBFPV_KAMIKAZE)
     m_impactVel = m_vel;
 #endif
+    // the four discs' surroundings, gathered once as resolveContacts does
+    const float pr = m_preset.collision.propRadius;
+    Vec3 hubs[4];
+    Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    for (int i = 0; i < 4; i++) {
+        const Vec3 &lp = m_preset.physics.quadMotorPos[i];
+        hubs[i] = m_pos + rot * Vec3{lp.x, lp.y, lp.z};
+        lo = {std::min(lo.x, hubs[i].x - pr), std::min(lo.y, hubs[i].y - pr), std::min(lo.z, hubs[i].z - pr)};
+        hi = {std::max(hi.x, hubs[i].x + pr), std::max(hi.y, hubs[i].y + pr), std::max(hi.z, hubs[i].z + pr)};
+    }
+    m_world->gatherStatic(lo, hi, m_staticCandidates);
+    m_world->gatherObjects(lo, hi, m_simTime, m_objectCandidates);
     for (int i = 0; i < 4; i++) {
         if (m_propDamage[i] >= 1.0f) continue;
-        const Vec3 &lp = m_preset.physics.quadMotorPos[i];
-        Vec3 hub = m_pos + rot * Vec3{lp.x, lp.y, lp.z};
+        const Vec3 hub = hubs[i];
         m_contacts.clear();
-        m_world->sphereContacts(hub, m_preset.collision.propRadius, m_simTime, m_contacts);
+        m_world->sphereContacts(hub, pr, m_simTime, m_staticCandidates, m_objectCandidates, m_contacts);
         dropPortalHoleContacts(0);
         for (const Contact &c : m_contacts) {
             if (std::fabs(dot(c.point - hub, up)) > kPropDiscHalfThickness) continue;
@@ -1030,7 +1043,21 @@ Vec3 Flight::updateWind(float dt) {
 }
 
 void Flight::step(float dt, const float channels[kChannelCount], bool radioLost) {
+    using ProfClock = std::chrono::steady_clock;
+    ProfClock::time_point pt = m_profOn ? ProfClock::now() : ProfClock::time_point();
+    // the time since the last mark into `into` (LIBFPV_PROFILE only)
+    auto mark = [&](double &into) {
+        if (!m_profOn) return;
+        ProfClock::time_point t = ProfClock::now();
+        into += std::chrono::duration<double, std::micro>(t - pt).count();
+        pt = t;
+    };
     std::unique_lock<std::mutex> worldLock(m_world->mutex());
+    mark(m_prof.lockWaitUs);
+    if (m_profOn) {
+        m_prof.steps++;
+        m_prof.objects += m_world->objectCount();
+    }
 
     m_simTime += dt;
     {
@@ -1085,6 +1112,13 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         for (float &d : m_input.propDamage) d = 1.0f;
 #endif
 
+    // Betaflight and the flight model never read the collision world: the
+    // host may move and load its surfaces meanwhile. Held over the whole
+    // step, the lock kept a host that moves many solids a frame waiting
+    // behind most of every step, and the step behind each of its moves.
+    worldLock.unlock();
+    mark(m_prof.preUs);
+
     // internal X right, Y up, Z forward = east, up, north
     bfb_gps_update(m_pos.x, m_pos.z, m_pos.y, m_vel.x, m_vel.z, m_vel.y);
     bfb_baro_update(m_pos.y);
@@ -1106,6 +1140,9 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         }
     }
     const StateOutput &out = SimITL::Sim::getInstance().getStateUpdate();
+    mark(m_prof.bfUs);
+    worldLock.lock();
+    mark(m_prof.lockWaitUs);
 
     // --- integrate pose with collisions -----------------------------------
 #if defined(LIBFPV_KAMIKAZE)
@@ -1152,7 +1189,14 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
             if (!m_portals.empty()) passPortals(before);
             resolveContacts(h);
         }
+        if (m_profOn) {
+            m_prof.substeps += sub;
+            m_prof.nearObjects += m_objectCandidates.size();
+            m_prof.nearTris += m_staticCandidates.size();
+        }
+        mark(m_prof.contactsUs);
         propStrikes(dt);
+        mark(m_prof.propUs);
         if (hanging()) stepCargo(dt);
     }
 #if defined(LIBFPV_KAMIKAZE)
