@@ -81,6 +81,39 @@ int main() {
         im.setPreferred("", "");
         CHECK(im.preferredGuid().empty(), "back to automatic");
     }
+    {
+        // AUX2 on axis 6: as a switch it is either end; as a range (a
+        // 3-position switch) its middle gives Betaflight the middle.
+        InputManager im;
+        im.setDataDir(dir.string());
+        RawDevice r = radio;
+        devices = {r};
+        im.setBackend(std::make_unique<FakeBackend>(&devices));
+        im.setPreferred(r.guid, r.name);
+        DeviceMapping m;
+        m.guid = r.guid;
+        m.name = r.name;
+        m.complete = true;
+        for (int c = 0; c < 4; c++) m.channels[c].axis = c;
+        ChannelBinding &aux2 = m.channels[kAux2];
+        aux2.axis = 5;
+        aux2.min = -1, aux2.center = 0, aux2.max = 1;
+        im.setMapping(m);
+        devices[0].axes[5] = 0.05f;  // the middle position
+        im.update(2.0, 0.01f, out, lost);
+        CHECK(out[kAux2] == -1.0f || out[kAux2] == 1.0f, "switch: an end, got %.2f", out[kAux2]);
+        aux2.analog = true;
+        im.setMapping(m);
+        im.update(2.1, 0.01f, out, lost);
+        CHECK(out[kAux2] > -0.2f && out[kAux2] < 0.2f, "range: the middle, got %.2f", out[kAux2]);
+        devices[0].axes[5] = 1.0f;
+        im.update(2.2, 0.01f, out, lost);
+        CHECK(out[kAux2] > 0.95f, "range: the high end, got %.2f", out[kAux2]);
+        DeviceMapping back;
+        InputManager reread;
+        reread.setDataDir(dir.string());
+        CHECK(reread.getMapping(r.guid, back) && back.channels[kAux2].analog, "range kept in the mappings file");
+    }
     fs::remove_all(dir);
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
