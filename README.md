@@ -366,6 +366,10 @@ whole, which includes them. So are the assets: the OSD fonts
 simulation runs in `libfpv-server`, and the fonts and presets ship as
 files next to it.
 
+The logo and icon (`docs/img/libfpv-logo.*`, `docs/img/libfpv-icon.*`) are
+drawn with glyphs from the same Betaflight OSD font (`betaflight-default.mcm`),
+so they are GPL-3.0-or-later too.
+
 ## Code signing policy
 
 The Windows binaries on the [releases](https://github.com/hammerill/libfpv/releases)
