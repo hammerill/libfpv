@@ -223,11 +223,21 @@ typedef struct fpv_global_config {
     uint32_t flags;            /* fpv_init_flags */
     /* The game integration, shown in the overlay's About tab next to
      * libfpv's own build so a player's bug report names both. UTF-8, copied
-     * during fpv_global_init; NULL or "" hides a line, and all three hide
-     * the section. Fill in all three (docs/INTEGRATION.md "The About tab"). */
-    const char *host_name;   /* "SkyDart FPV mod" */
+     * during fpv_global_init; NULL or "" hides a line, and all four empty
+     * hide the section. Fill in all four (docs/INTEGRATION.md "The About
+     * tab"). */
+    /* The integration's short name, "<game>-fpv" in lower case
+     * ("skydart-fpv"): the folder its flights are saved in,
+     * <data_dir>/recordings/<host_name>/, and the game each recording names
+     * (fpv_recording_info.host_name). Keep it stable. */
+    const char *host_name;
     const char *host_build;  /* version and commit, e.g. "1.2.0 (3f2a9c1e, dirty)" */
     const char *host_url;    /* project page, shown as a link */
+    /* The mod's full title as players know it, "libfpv for SkyDart", shown
+     * as its name in the About tab (host_name there when this is empty).
+     * Added after host_url: an older host's smaller struct_size leaves it
+     * NULL. */
+    const char *host_title;
 } fpv_global_config;
 
 FPV_API void fpv_global_config_defaults(fpv_global_config *config);
@@ -1418,7 +1428,7 @@ typedef struct fpv_recording_info {
     char path[512];           /* UTF-8 */
     char quad[64];            /* the quad (preset) flown */
     char level[128];          /* fpv_record_set_level */
-    char host_name[64];       /* the game that recorded it (fpv_global_config.host_name) */
+    char host_name[64];       /* the game that recorded it (fpv_global_config.host_name, its short name) */
     char libfpv_version[16];  /* the libfpv that recorded it */
     char title[128];          /* the player's name for it (UTF-8), "" = none */
 } fpv_recording_info;

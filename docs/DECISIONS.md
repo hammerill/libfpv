@@ -2064,10 +2064,16 @@ configuration (`LIBFPV_BUILD_CONFIG=$<CONFIG>`). Build options that are kept
 private don't appear there.
 
 **The integration.** `fpv_global_config.host_name`, `host_build` and
-`host_url` are added after `flags`, so an older host's smaller
-`struct_size` leaves them NULL. They are copied during `fpv_global_init`.
-The section is hidden when all three are empty, as in the standalone
-example, which is the integration itself. libfpv doesn't parse `host_build`:
+`host_url` are added after `flags`, and `host_title` after them, so an
+older host's smaller `struct_size` leaves them NULL. They are copied
+during `fpv_global_init`. `host_name` is the integration's short name
+(`gtavc-fpv`): it names the recordings folder and is stored in each
+recording, so a long title there made folders like
+`libfpv-for-Grand-Theft-Auto-Vice-City`. The title players read
+(`libfpv for <game>`) is `host_title`, shown as the name in the tab, with
+the short name under it (alone when a host gives no title). The section
+is hidden when all four are empty, as in the standalone example, which is
+the integration itself. libfpv doesn't parse `host_build`:
 each game builds it from whatever its own build system knows.
 
 The tab ends with the credits and licenses: libfpv's GPL-3.0-or-later and

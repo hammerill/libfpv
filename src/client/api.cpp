@@ -686,7 +686,8 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     L.hostName = cfg.host_name ? cfg.host_name : "";
     L.hostBuild = cfg.host_build ? cfg.host_build : "";
     L.hostUrl = cfg.host_url ? cfg.host_url : "";
-    cfg.host_name = cfg.host_build = cfg.host_url = nullptr;
+    L.hostTitle = cfg.host_title ? cfg.host_title : "";
+    cfg.host_name = cfg.host_build = cfg.host_url = cfg.host_title = nullptr;
     L.config = cfg;
     fs::path root = pathFromUtf8(L.dataDir);
     std::error_code ec;

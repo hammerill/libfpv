@@ -59,9 +59,11 @@ Every game:
   starts, the drone drawn for the free camera with the mouse captured for
   it (`fpv_input_mouse_look`), the ghost (`frame.ghost`), and the game's
   own moving state and sound effects through `fpv_record_host_data`.
-- [The About tab](#the-about-tab-host_name-host_build-host_url):
-  `host_name` and `host_build` filled in, and **`host_url` empty until the
-  user gives the exact link** (never a guessed repository).
+- [The About tab](#the-about-tab-host_title-host_name-host_build-host_url):
+  `host_title` the full title (`libfpv for <game>`), `host_name` the
+  **short name** (`gtavc-fpv`: it names the recordings folder),
+  `host_build` filled in, and **`host_url` empty until the user gives the
+  exact link** (never a guessed repository).
 - [Version info in the binaries](#version-info-in-the-binaries) and
   [the `libfpv` label](#label-the-mod-libfpv-inside-the-game).
 - [Testing without a human](#testing-without-a-human), with the scripted
@@ -1225,7 +1227,8 @@ bool grab = fpv_control_poll(2, NULL);
 libfpv records every flight on its own and saves it once the drone has
 stayed disarmed for 15 s (armed again sooner, after a crash, it is the same
 flight), from 2 s before it armed to 1.5 s after the disarm, into
-`<data_dir>/recordings/<host_name>/`. Listing or opening the flights
+`<data_dir>/recordings/<host_name>/`, the integration's
+[short name](#the-about-tab-host_title-host_name-host_build-host_url). Listing or opening the flights
 (`fpv_recording_count`, `fpv_recording_open(NULL)`, F8 > Replay) saves a
 flight that is waiting at once, so the one just landed is always there. Past a size limit (200 MB by default)
 the oldest flights go; the ones the player keeps are apart from it, never
@@ -1471,7 +1474,7 @@ GPS and the barometer still measure height along the coordinate system's up.
 Spawn and `fpv_drone_reset` take the rotation you give: give a planet's
 drone its local up, or it starts tilted.
 
-## The About tab: `host_name`, `host_build`, `host_url`
+## The About tab: `host_title`, `host_name`, `host_build`, `host_url`
 
 > **`host_url` stays empty until the user gives you the exact link.**
 > Don't build it from the mod's name, the game's name, a GitHub user name
@@ -1491,18 +1494,32 @@ drone its local up, or it starts tilted.
 F8 > About shows libfpv's build (version, commit, dirty flag, dates,
 platform and compiler, the Betaflight and SimITL commits) and the
 integration's own, and a "Copy build info" button copies all of it for a
-bug report. libfpv fills in its own part. The game's part comes from three
-fields of `fpv_global_config`. **Fill in all three**: a report that names
+bug report. libfpv fills in its own part. The game's part comes from four
+fields of `fpv_global_config`. **Fill in all four**: a report that names
 libfpv's commit but not the mod's can't be reproduced.
 
 ```c
-cfg.host_name  = "libfpv for Grand Theft Auto IV";  /* the mod, as players know it */
+cfg.host_title = "libfpv for Grand Theft Auto IV";  /* the mod, as players know it */
+cfg.host_name  = "gtaiv-fpv";                       /* short name: the recordings folder */
 cfg.host_build = "1.4.0 (3f2a9c1e7b0d, dirty)";     /* version + full or short commit */
 cfg.host_url   = "https://libfpv.com/games/gtaiv";  /* ONLY the exact link the user gave; else leave empty */
 ```
 
-- `host_name` follows "Label the mod `libfpv` inside the game" below:
-  `libfpv for <the game's full name>`.
+- `host_title` is the mod's full title and follows "Label the mod
+  `libfpv` inside the game" below: `libfpv for <the game's full name>`.
+  The About tab shows it as the integration's name.
+- `host_name` is the integration's **short name**, `<game>-fpv` in lower
+  case, letters, digits and `-` only (`sm64ex-fpv`, `gtavc-fpv`,
+  `gtasa-fpv`, `rdr2-fpv`), never the long title: libfpv saves the flights
+  in `<data_dir>/recordings/<host_name>/` and stores it in each recording
+  (`fpv_recording_info.host_name`), and a title there gives folders like
+  `libfpv-for-Grand-Theft-Auto-Vice-City`. Keep it stable: changing it
+  later leaves the player's earlier flights in the old folder. Builds of
+  one integration whose flights play in each other (another platform or
+  port of the same game: same map, units and host data) share the name,
+  so their recordings are interchangeable; builds whose flights don't
+  (another game version with another map, other host data) get different
+  names.
 - `host_url` is where players get the mod and report bugs: only the exact
   link the user gave, checked to load. See the rule at the top of this
   section; until then it is empty.
@@ -1513,8 +1530,9 @@ cfg.host_url   = "https://libfpv.com/games/gtaiv";  /* ONLY the exact link the u
   version it targets. Generate it in the mod's build. Don't type it in by
   hand: hand-typed versions go stale.
 - The strings are UTF-8 and copied during `fpv_global_init`, so they can be
-  temporaries. A NULL or empty field hides its line, and with all three
-  empty the section is hidden.
+  temporaries. A NULL or empty field hides its line (without `host_title`
+  the About tab names the mod by `host_name`), and with all four empty the
+  section is hidden.
 - Older hosts (a smaller `struct_size`) keep working and show no section.
 
 ## Version info in the binaries
@@ -1586,7 +1604,7 @@ clean scan (code signing helps the most), but it costs one small file.
   `OriginalFilename` is the file's real name, and `LegalCopyright` names
   the mod's own license holder. In `Comments`, put a URL only if the user gave
   it and it loads (the same rule as
-  [`host_url`](#the-about-tab-host_name-host_build-host_url)); otherwise
+  [`host_url`](#the-about-tab-host_title-host_name-host_build-host_url)); otherwise
   leave it out.
 - CMake: add `RC` to `project(...)` and the `.rc` files to the targets'
   sources. The MinGW toolchain files find `windres`. Make each target depend
@@ -1623,7 +1641,7 @@ script mod). It covers every identifier the game or the player sees:
 
 Follow the game's own naming style (`libfpv_main`, `libfpvCam`,
 `Libfpv_VideoFeedPFX`, `LIBFPV_`), but keep the word `libfpv`. The name
-players read (`cfg.host_name`, the mod page's title) is `libfpv for` and
+players read (`cfg.host_title`, the mod page's title) is `libfpv for` and
 the game's full name ("libfpv for BeamNG.drive"), and your account,
 publisher or team namespace, repository URLs and credits stay yours. libfpv's own files
 (`libfpv.dll`, `libfpv-server.exe`, `libfpv-fonts/`, `libfpv-presets/`)

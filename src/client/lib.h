@@ -114,7 +114,8 @@ struct Lib {
     bool everInitialized = false;
     fpv_global_config config{};
     std::string dataDir, presetDir, eepromDir;
-    std::string hostName, hostBuild, hostUrl;  // fpv_global_config.host_*, About tab
+    // fpv_global_config.host_*: About tab; hostName (short) also names the recordings folder
+    std::string hostName, hostBuild, hostUrl, hostTitle;
     CoordConverter conv;
 
     // The client's collision world (the host's meshes, for its own rays);

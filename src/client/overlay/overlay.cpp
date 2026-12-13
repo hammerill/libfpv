@@ -2488,10 +2488,13 @@ void Overlay::tabAbout() {
     infoRow(copy, "Built for", buildFlavour());
     linkRow(copy, "Project", "https://github.com/hammerill/libfpv");
 
-    if (!L.hostName.empty() || !L.hostBuild.empty() || !L.hostUrl.empty()) {
+    if (!L.hostTitle.empty() || !L.hostName.empty() || !L.hostBuild.empty() || !L.hostUrl.empty()) {
         sectionTitle("Game integration");
         copy += "\nGame integration\n";
-        infoRow(copy, "Name", L.hostName);
+        // The title as players know it; the short name (the recordings
+        // folder's) under it, or alone from a host without a title.
+        infoRow(copy, "Name", L.hostTitle.empty() ? L.hostName : L.hostTitle);
+        if (!L.hostTitle.empty()) infoRow(copy, "Short name", L.hostName);
         infoRow(copy, "Build", L.hostBuild);
         linkRow(copy, "Project", L.hostUrl);
     }
