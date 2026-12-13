@@ -24,13 +24,26 @@ constexpr double kRearmWindow = 15.0;
 // Shorter flights (armed this long in all) are not saved: an arm switch
 // flicked on and off, a quad that would not take off.
 constexpr double kMinArmed = 2.0;
-// a flight's blackbox log at most (Betaflight's at its default rate: about
-// 40 KB a second; a quarter of an hour on desktop)
-#if defined(__EMSCRIPTEN__) || defined(__vita__)
-constexpr size_t kBlackboxCap = 12u << 20;
-#else
-constexpr size_t kBlackboxCap = 48u << 20;
-#endif
+// The flight's blackbox log goes on to disk (with its chunks that leave the
+// ring) past this, so a flight of any length is saved whole in little memory.
+constexpr size_t kBlackboxSpill = 1u << 20;
+// A flight's parts waiting on disk until it is saved (not recordings: the
+// list and the size limit ignore them; the next long flight overwrites a
+// pair left by a crash).
+constexpr const char *kSpillName = "flight-in-progress.fpvspill";
+constexpr const char *kBlackboxSpillName = "flight-in-progress.bbl.fpvspill";
+
+// Appends the file at `from` to `out`; false if it can't be read.
+static bool appendFile(std::ofstream &out, const std::string &from) {
+    std::ifstream in(pathFromUtf8(from), std::ios::binary);
+    if (!in) return false;
+    std::vector<char> buf(1u << 16);
+    while (in) {
+        in.read(buf.data(), (std::streamsize)buf.size());
+        if (in.gcount() > 0) out.write(buf.data(), in.gcount());
+    }
+    return true;
+}
 // A chunk's length, s, and the sound's record rate, Hz.
 constexpr double kChunkSeconds = 1.0, kAudioHz = 100.0;
 // zstd's level: fast enough for the host thread, a frame's time a second.
@@ -55,6 +68,7 @@ void Recorder::configure(const RecorderConfig &c) {
 }
 
 void Recorder::reset() {
+    dropSpill();
     m_main.clear();
     m_video.clear();
     m_mainT0 = m_videoT0 = -1;
@@ -157,6 +171,7 @@ void Recorder::frame(const RecorderFrame &f) {
         if (m_saveAt >= 0) {
             m_saveAt = -1;  // armed again before the save: one flight
         } else {
+            dropSpill();  // nothing of an earlier flight
             double oldest = m_chunks.empty() ? m_mainT0 : std::min(m_chunks.front()->t0, m_mainT0);
             m_flightStart = std::max(oldest, t - kPreRoll);
             m_flightMeta = f.context ? *f.context : RecordingMeta{};
@@ -179,15 +194,18 @@ void Recorder::frame(const RecorderFrame &f) {
     m_wasArmed = f.armed;
     m_last = t;
     // Betaflight logs from the arm to just after the disarm: all inside the
-    // flight. A very long one stops growing at the cap (the log cut).
-    if (f.blackbox && m_flightStart >= 0 && m_blackbox.size() + f.blackbox->size() <= kBlackboxCap)
+    // flight, however long (on to disk past kBlackboxSpill).
+    if (f.blackbox && m_flightStart >= 0) {
         m_blackbox += *f.blackbox;
+        if (m_blackbox.size() >= kBlackboxSpill) spillBlackbox();
+    }
 
     if (m_saveAt >= 0 && t >= m_saveAt) {
         if (m_armedFor >= kMinArmed || m_flightKept)
             saveRange(m_flightStart, flightEnd(), m_flightKept, m_flightPath);
         m_flightStart = m_saveAt = -1;
         m_blackbox.clear();
+        dropSpill();
     }
     sealChunks(false);
     trim();
@@ -210,9 +228,61 @@ void Recorder::sealChunks(bool force) {
 
 void Recorder::trim() {
     double keepFrom = m_last - std::max(30.0, m_cfg.memorySeconds);
-    while (!m_chunks.empty() && m_chunks.front()->t1 < keepFrom) m_chunks.pop_front();
+    while (!m_chunks.empty() && m_chunks.front()->t1 < keepFrom) {
+        // a flight going on keeps all of itself: what leaves the ring waits
+        // on disk until the flight is saved
+        if (m_flightStart >= 0 && m_chunks.front()->t1 >= m_flightStart) spill(m_chunks.front());
+        m_chunks.pop_front();
+    }
     double oldest = m_chunks.empty() ? m_last : m_chunks.front()->t0;
+    if (m_flightStart >= 0) oldest = std::min(oldest, m_flightStart);  // the flight's markers, all of them
     while (!m_markers.empty() && m_markers.front().simTime < oldest - 1) m_markers.pop_front();
+}
+
+void Recorder::spill(const rec::ChunkPtr &c) {
+    if (m_cfg.dir.empty()) return;
+    const bool first = m_spillPath.empty();
+    if (first) m_spillPath = pathToUtf8(pathFromUtf8(m_cfg.dir) / kSpillName);
+    m_spillT0 = m_spillT0 < 0 ? c->t0 : std::min(m_spillT0, c->t0);
+    std::string path = m_spillPath, dir = m_cfg.dir;
+    queueWrite([path, dir, c, first]() {
+        std::error_code ec;
+        fs::create_directories(pathFromUtf8(dir), ec);
+        std::ofstream out(pathFromUtf8(path), std::ios::binary | (first ? std::ios::trunc : std::ios::app));
+        std::string b;
+        rec::putChunk(b, *c);
+        out.write(b.data(), (std::streamsize)b.size());
+        if (!out) FPV_LOGW("recording: cannot write %s", path.c_str());
+    });
+}
+
+void Recorder::spillBlackbox() {
+    if (m_blackbox.empty() || m_cfg.dir.empty()) return;
+    const bool first = m_bblSpillPath.empty();
+    if (first) m_bblSpillPath = pathToUtf8(pathFromUtf8(m_cfg.dir) / kBlackboxSpillName);
+    std::string path = m_bblSpillPath, dir = m_cfg.dir, data;
+    data.swap(m_blackbox);
+    queueWrite([path, dir, data = std::move(data), first]() {
+        std::error_code ec;
+        fs::create_directories(pathFromUtf8(dir), ec);
+        std::ofstream out(pathFromUtf8(path), std::ios::binary | (first ? std::ios::trunc : std::ios::app));
+        out.write(data.data(), (std::streamsize)data.size());
+        if (!out) FPV_LOGW("recording: cannot write %s", path.c_str());
+    });
+}
+
+void Recorder::dropSpill() {
+    if (m_spillPath.empty() && m_bblSpillPath.empty()) return;
+    std::string a = m_spillPath, b = m_bblSpillPath;
+    m_spillPath.clear();
+    m_bblSpillPath.clear();
+    m_spillT0 = -1;
+    // after the saves queued before it, which read them
+    queueWrite([a, b]() {
+        std::error_code ec;
+        if (!a.empty()) fs::remove(pathFromUtf8(a), ec);
+        if (!b.empty()) fs::remove(pathFromUtf8(b), ec);
+    });
 }
 
 void Recorder::marker(uint32_t kind, float value) {
@@ -237,6 +307,7 @@ void Recorder::endFlight() {
     m_flightStart = m_saveAt = -1;
     m_wasArmed = false;
     m_blackbox.clear();
+    dropSpill();
 }
 
 double Recorder::flightEnd() const {
@@ -248,6 +319,7 @@ bool Recorder::settle() {
     if (m_armedFor >= kMinArmed || m_flightKept) saveRange(m_flightStart, flightEnd(), m_flightKept, m_flightPath);
     m_flightStart = m_saveAt = -1;
     m_blackbox.clear();
+    dropSpill();
     return true;
 }
 
@@ -259,6 +331,7 @@ std::string Recorder::save() {
             std::string p = saveRange(m_flightStart, flightEnd(), true, m_flightPath);
             m_flightStart = m_saveAt = -1;
             m_blackbox.clear();
+            dropSpill();
             return p;
         }
         // going on: saved so far, and again (the same file) when it ends
@@ -290,9 +363,12 @@ std::string Recorder::saveRange(double start, double end, bool kept, std::string
             chunks.push_back(c);
             first = std::min(first, c->t0);
         }
-    if (chunks.empty()) return "";
+    // a long flight's start, waiting on disk (spill)
+    const std::string before = m_spillPath, bblBefore = m_bblSpillPath;
+    if (!before.empty()) first = std::min(first, m_spillT0);
+    if (chunks.empty() && before.empty()) return "";
     RecordingMeta meta = m_flightMeta;
-    meta.start = std::max(start, first);  // the ring may hold less than the whole flight
+    meta.start = std::max(start, first);
     meta.end = end;
     meta.recordedAt += (int64_t)std::llround(meta.start - start);
     meta.videoFeed = m_flightVideo;
@@ -323,7 +399,7 @@ std::string Recorder::saveRange(double start, double end, bool kept, std::string
     }
     std::string header = metaToJson(meta), dir = m_cfg.dir, blackbox = m_blackbox;
     uint64_t limit = m_cfg.diskLimitBytes;
-    queueWrite([this, path, header, chunks, dir, limit, blackbox, end]() mutable {
+    queueWrite([this, path, header, chunks, dir, limit, blackbox, end, before, bblBefore]() mutable {
         // the last chunks hold what came after the end (the re-arm window):
         // cut at it, so the file ends where its header says
         std::vector<rec::ChunkPtr> cut;
@@ -332,13 +408,14 @@ std::string Recorder::saveRange(double start, double end, bool kept, std::string
         chunks.swap(cut);
         std::error_code ec;
         fs::create_directories(pathFromUtf8(dir), ec);
-        if (!rec::writeRecording(path, header, chunks)) {
+        if (!rec::writeRecording(path, header, chunks, before)) {
             FPV_LOGW("recording: cannot write %s", path.c_str());
             return;
         }
-        if (!blackbox.empty()) {
+        if (!blackbox.empty() || !bblBefore.empty()) {
             std::string bbl = blackboxPath(path);
             std::ofstream out(pathFromUtf8(bbl), std::ios::binary | std::ios::trunc);
+            if (!bblBefore.empty() && !appendFile(out, bblBefore)) FPV_LOGW("recording: cannot read %s", bblBefore.c_str());
             out.write(blackbox.data(), (std::streamsize)blackbox.size());
             if (!out) FPV_LOGW("recording: cannot write %s", bbl.c_str());
         }

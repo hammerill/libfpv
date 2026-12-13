@@ -237,11 +237,9 @@ set(LIBFPV_CLIENT_SOURCES
   src/client/input/vita_backend.cpp
   src/client/osd/osd.cpp
   src/client/audio/synth.cpp
-  src/client/replay/action_camera.cpp
   src/client/replay/format.cpp
   src/client/replay/recorder.cpp
   src/client/replay/recording.cpp
-  src/client/replay/stabilizer.cpp
   src/client/util/platform.cpp
   ${LIBFPV_GEN_DIR}/build_info.cpp
 )

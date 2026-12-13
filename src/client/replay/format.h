@@ -231,8 +231,14 @@ ChunkPtr trimChunk(const ChunkPtr &c, double end, int level);
 constexpr uint32_t kFormatVersion = 1;
 constexpr const char *kExtension = ".fpvrec";
 
-// Writes the file (through a temporary one, renamed over it).
-bool writeRecording(const std::string &path, const std::string &headerJson, const std::vector<ChunkPtr> &chunks);
+// A chunk as the file holds it ("CHNK" and the rest), appended to `out`.
+void putChunk(std::string &out, const Chunk &c);
+// Writes the file (through a temporary one, renamed over it): the header,
+// then the chunks already in the file at `chunksBefore` (putChunk's bytes,
+// copied as they are; "" = none), then `chunks`. A long flight's first
+// part waits on disk that way, never all in memory.
+bool writeRecording(const std::string &path, const std::string &headerJson, const std::vector<ChunkPtr> &chunks,
+                    const std::string &chunksBefore = std::string());
 // Reads the header and the chunks. False with `error` set when it is not a
 // recording, or from a newer format.
 bool readRecording(const std::string &path, std::string &headerJson, std::vector<ChunkPtr> &chunks,

@@ -2,7 +2,8 @@
 // goggles' DVR. The live frames' data goes into chunks of about a second,
 // packed with zstd, kept in a ring buffer of the last minutes; each flight
 // (arm to disarm, with a little before and after) is saved to a file when
-// it ends, and the oldest files go once the folder passes its size limit.
+// it ends, whatever its length (what of it leaves the ring waits on disk),
+// and the oldest files go once the folder passes its size limit.
 // Host thread only (the API mutex), except the file writer.
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #pragma once
@@ -22,7 +23,7 @@ namespace fpv {
 
 struct RecorderConfig {
     bool enabled = true;
-    double memorySeconds = 600;      // the ring buffer
+    double memorySeconds = 600;      // the ring buffer (a longer flight goes on to disk)
     uint64_t diskLimitBytes = 200ull << 20;
     std::string dir;                 // <data_dir>/recordings/<game>
 };
@@ -89,6 +90,12 @@ public:
 private:
     void sealChunks(bool force);
     void trim();
+    // A flight longer than the ring: its chunks leaving the ring, and its
+    // blackbox log past kBlackboxSpill, wait in files of their own in the
+    // folder until it is saved; dropSpill deletes them once it is.
+    void spill(const rec::ChunkPtr &c);
+    void spillBlackbox();
+    void dropSpill();
     // Writes [start, end] to `path` (a new name when empty). Returns the path.
     std::string saveRange(double start, double end, bool kept, std::string path);
     void queueWrite(std::function<void()> job);
@@ -119,7 +126,9 @@ private:
     std::string m_flightPath;
     RecordingMeta m_flightMeta;
     bool m_flightVideo = false;
-    std::string m_blackbox;  // the flight's blackbox log, saved as its .bbl
+    std::string m_blackbox;  // the flight's blackbox log (since the last spill), saved as its .bbl
+    std::string m_spillPath, m_bblSpillPath;  // the flight's parts on disk ("" = none yet)
+    double m_spillT0 = -1;                    // the first spilled chunk's start
 
     // the file writer
     std::mutex m_writeMutex;

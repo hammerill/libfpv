@@ -4581,60 +4581,34 @@ void testReplayRoundTrip() {
         CHECK(std::memcmp(&f, &g, sizeof f) == 0, "the same frame at %.3f s, every time", t);
     }
 
-    // The action camera: clean (no OSD, no feed), stabilized, its own lens.
+    // The free camera: clean (no OSD, no feed); sampled, the chase camera
+    // (a game sampling a replay flies its own).
     fpv_replay_options o;
     fpv_replay_options_defaults(&o);
-    CHECK(o.struct_size == sizeof o && o.action_camera && o.action_camera[0], "the player's action camera: %s",
-          o.action_camera ? o.action_camera : "(null)");
-    o.camera = FPV_CAMERA_ACTION;
-    for (uint32_t mode = FPV_STABILIZATION_OFF; mode <= FPV_STABILIZATION_HORIZON_LOCK; mode++) {
-        o.stabilization = mode;
-        f.struct_size = sizeof f;
-        CHECK(fpv_replay_sample(rec, 2.5, &o, &f) == FPV_OK, "action camera, stabilization %u", mode);
+    CHECK(o.struct_size == sizeof o && o.camera == FPV_CAMERA_FPV, "the player's replay camera: %u", o.camera);
+    o.camera = FPV_CAMERA_FREE;
+    f.struct_size = sizeof f;
+    CHECK(fpv_replay_sample(rec, 2.5, &o, &f) == FPV_OK, "the free camera");
+    {
         bool blank = true;
         for (uint8_t c : f.osd) blank = blank && c == ' ';
-        CHECK(f.camera_kind == FPV_CAMERA_ACTION && blank && (f.flags & FPV_DRONE_OSD_DISABLED) &&
+        CHECK(f.camera_kind == FPV_CAMERA_FREE && blank && (f.flags & FPV_DRONE_OSD_DISABLED) &&
                   f.video_feed.flags == 0,
-              "a clean picture (stabilization %u)", mode);
-        CHECK(std::memcmp(&f.camera, &f.action_camera, sizeof f.camera) == 0, "frame.camera is the action camera");
-        // the FOV is the picture's as seen: wider asked, a wider frustum
-        fpv_replay_options w = o;
-        w.action_fov_deg = 150;
-        static fpv_frame wf;
-        wf.struct_size = sizeof wf;
-        fpv_replay_sample(rec, 2.5, &w, &wf);
-        CHECK(wf.camera.fov_y_degrees > f.camera.fov_y_degrees + 10, "a wider action camera (%.1f, %.1f deg)",
-              wf.camera.fov_y_degrees, f.camera.fov_y_degrees);
-        CHECK(f.camera.fov_y_degrees > 30 && f.camera.fov_y_degrees < 120 && std::fabs(f.camera.aspect_hint - 16.0f / 9) < 0.01f,
-              "its picture: %.1f deg, %.2f", f.camera.fov_y_degrees, f.camera.aspect_hint);
+              "a clean picture");
+        CHECK(std::memcmp(&f.camera, &f.chase_camera, sizeof f.camera) == 0, "sampled: the chase camera");
     }
-    // the motion blur: the camera's turn over the shutter (180 deg at 60 fps:
-    // 1/120 s), as fast as the drone turns; none with a closed shutter
+    // A game built for libfpv 1.7.0 to 1.7.2: its larger options, and 1 (its
+    // action camera) seen as the goggles'.
     {
-        fpv_replay_options b;
-        fpv_replay_options_defaults(&b);
-        b.camera = FPV_CAMERA_ACTION;
-        b.stabilization = FPV_STABILIZATION_OFF;
-        b.action_hard_mount = 0;
-        b.action_shutter_deg = 180;
-        static fpv_frame bf;
-        int checked = 0, wrong = 0;
-        for (double t = 1.0; t < info.duration - 1.0; t += 0.25) {
-            bf.struct_size = sizeof bf;
-            fpv_replay_sample(rec, t, &b, &bf);
-            const float *w = bf.angular_velocity;
-            float rate = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
-            if (rate < 1.0f) continue;  // a turn, not hovering
-            float angle = 2 * std::acos(std::min(1.0f, std::fabs(bf.action_blur[3])));
-            float want = rate / 120.0f;
-            if (std::fabs(angle - want) > 0.3f * want) wrong++;
-            checked++;
-        }
-        CHECK(checked > 0 && wrong == 0, "the blur as fast as the turn (%d of %d off)", wrong, checked);
-        b.action_shutter_deg = 0;
-        bf.struct_size = sizeof bf;
-        fpv_replay_sample(rec, 2.5, &b, &bf);
-        CHECK(bf.action_blur[3] == 1 && bf.action_blur[0] == 0, "no blur with the shutter closed");
+        struct {
+            fpv_replay_options o;
+            uint8_t more[64];
+        } old{};
+        old.o.struct_size = sizeof old;
+        old.o.camera = 1;
+        f.struct_size = sizeof f;
+        CHECK(fpv_replay_sample(rec, 2.5, &old.o, &f) == FPV_OK, "older options");
+        CHECK(f.camera_kind == FPV_CAMERA_FPV, "camera 1 is the goggles' (%u)", f.camera_kind);
     }
     // its sound, for a game rendering a replay itself: the motors mid-flight,
     // the same from every open of the file
@@ -4684,8 +4658,7 @@ void testReplayPlayback() {
     Session s;
     flyAndRecord(s);
     s.run(0.5f);
-    // the live frame has the action camera too, always
-    CHECK(s.f.camera_kind == FPV_CAMERA_FPV && s.f.action_camera.fov_y_degrees > 0, "live: the action camera is there");
+    CHECK(s.f.camera_kind == FPV_CAMERA_FPV, "live: the FPV camera");
 
     // the live drone, still sliding after its landing: it goes on from here
     // when the replay stops, as if no time had passed
@@ -4724,17 +4697,12 @@ void testReplayPlayback() {
     s.run(0.4f);
     CHECK(std::fabs(s.f.replay_time - t0 - 0.1) < 0.005, "a quarter speed (%.4f s in 0.4 s)", s.f.replay_time - t0);
     fpv_replay_set_speed(1);
-    // the player's action camera follows at once
+    // the free camera, at once: from the chase camera, flown with the sticks
+    // (they still reach libfpv while the replay holds the simulation)
     fpv_replay_options o;
     fpv_replay_options_defaults(&o);
-    o.camera = FPV_CAMERA_ACTION;
-    CHECK(fpv_replay_set_options(&o) == FPV_OK, "set options");
-    s.run(0.05f);
-    CHECK(s.f.camera_kind == FPV_CAMERA_ACTION && (s.f.flags & FPV_DRONE_OSD_DISABLED), "the action camera in the replay");
-    // the free camera: from the chase camera, flown with the sticks (they
-    // still reach libfpv while the replay holds the simulation)
     o.camera = FPV_CAMERA_FREE;
-    fpv_replay_set_options(&o);
+    CHECK(fpv_replay_set_options(&o) == FPV_OK, "set options");
     fpv_replay_set_paused(1);
     s.run(0.01f);  // its first frame
     CHECK(s.f.camera_kind == FPV_CAMERA_FREE && (s.f.flags & FPV_DRONE_OSD_DISABLED), "the free camera");

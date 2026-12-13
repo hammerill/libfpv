@@ -1,7 +1,6 @@
 // libfpv - flight recording and replay (D52) without the library: the
 // format's records, chunks and files (old files read by newer code), the
-// recorder's flights and its folder's size limit, and the action camera's
-// stabilization (smoothing, the crop budget, the horizon).
+// recorder's flights (long ones too) and its folder's size limit.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
 #include <chrono>
@@ -17,7 +16,6 @@
 #include "replay/format.h"
 #include "replay/recorder.h"
 #include "replay/recording.h"
-#include "replay/stabilizer.h"
 
 using namespace fpv;
 namespace fs = std::filesystem;
@@ -186,6 +184,9 @@ struct FakeFlight {
     AudioParams audio;
     std::vector<ImpactEvent> impacts;
     bool cheats = false;
+    // Betaflight's log: this many bytes a frame while armed, all of them kept in `bbSent`
+    size_t bbPerFrame = 0;
+    std::string bb, bbSent;
     FakeFlight() { std::memset(osd, ' ', sizeof osd); }
     void run(double seconds, bool armed) {
         for (double end = t + seconds; t < end - 1e-9;) {
@@ -209,6 +210,12 @@ struct FakeFlight {
             f.audio = &audio;
             f.context = &ctx;
             f.cheats = cheats;
+            bb.clear();
+            if (armed && bbPerFrame) {
+                for (size_t i = 0; i < bbPerFrame; i++) bb += (char)('a' + (bbSent.size() + i) % 26);
+                bbSent += bb;
+            }
+            f.blackbox = &bb;
             rec.frame(f);
         }
     }
@@ -307,6 +314,61 @@ static void testRecorderFlights() {
     fs::remove_all(dir);
 }
 
+// A flight far longer than the ring buffer is saved whole: what leaves the
+// ring waits on disk (its chunks and its blackbox log), also through a
+// "Save flight" in the middle, and nothing of it is left behind.
+static void testLongFlight() {
+    std::printf("long flight\n");
+    fs::path dir = tempDir("long");
+    FakeFlight ff;
+    RecorderConfig c;
+    c.dir = dir.string();
+    c.memorySeconds = 30;  // the least the ring keeps
+    ff.rec.configure(c);
+    ff.bbPerFrame = 300;   // about 19 KB a second: several spills of the log
+    ff.run(3, false);
+    ff.run(100, true);
+    std::string kept = ff.rec.save();  // the player's "Save flight", 100 s in
+    ff.rec.flush();
+    {
+        Recording r;
+        std::string error;
+        CHECK(r.load(kept, error), "saved while flying: %s", error.c_str());
+        CHECK(std::fabs(r.duration() - 102) < 0.2, "the whole flight so far, not the ring's 30 s (%.2f s)", r.duration());
+        CHECK(!r.samples().empty() && r.samples().front().simTime < 1.1 + 1e-6,
+              "from 2 s before the arm (%.3f)", r.samples().empty() ? -1.0 : r.samples().front().simTime);
+    }
+    ff.run(100, true);
+    ff.run(16, false);
+    ff.rec.flush();
+    std::vector<fs::path> f = files(dir);
+    size_t recs = 0, spills = 0;
+    for (const fs::path &p : f) {
+        recs += p.extension() == rec::kExtension;
+        spills += p.extension() == ".fpvspill";
+    }
+    CHECK(recs == 1 && spills == 0, "one recording, nothing left on the side (%zu, %zu)", recs, spills);
+    Recording r;
+    std::string error;
+    CHECK(r.load(kept, error), "it loads: %s", error.c_str());
+    // 2 s before the arm, 200 s armed, 1.5 s after
+    CHECK(std::fabs(r.duration() - 203.5) < 0.2, "the whole flight (%.2f s)", r.duration());
+    bool ordered = true;
+    for (size_t i = 1; i < r.samples().size(); i++) ordered = ordered && r.samples()[i].simTime > r.samples()[i - 1].simTime;
+    CHECK(ordered && r.samples().size() > 200 * 490, "every sample, in order (%zu)", r.samples().size());
+    int arms = 0;
+    for (const rec::MarkerRec &m : r.meta().markers) arms += m.kind == FPV_MARKER_ARM;
+    CHECK(arms == 1, "its arm marker, from long before the ring (%d)", arms);
+    std::string bbl;
+    {
+        std::ifstream in(blackboxPath(kept), std::ios::binary);
+        bbl.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    CHECK(bbl.size() == ff.bbSent.size() && bbl == ff.bbSent, "the whole blackbox log (%zu of %zu bytes)", bbl.size(),
+          ff.bbSent.size());
+    fs::remove_all(dir);
+}
+
 static void testCleanup() {
     std::printf("size limit\n");
     fs::path dir = tempDir("cleanup");
@@ -326,138 +388,12 @@ static void testCleanup() {
     fs::remove_all(dir);
 }
 
-// --- the stabilizer --------------------------------------------------------------------
-
-static float angleBetween(Quat a, Quat b) {
-    return 2.0f * std::acos(std::min(1.0f, std::fabs(qdot(a, b))));
-}
-
-// A camera flying forward, turning slowly, shaken by propwash.
-static void track(std::vector<double> &t, std::vector<Quat> &q, std::vector<uint32_t> &seg, float shakeDeg,
-                  float yawRate, float rollDeg = 0) {
-    std::mt19937 rng(7);
-    std::normal_distribution<float> n(0, 1);
-    for (int i = 0; i < 5000; i++) {  // 10 s at 500 Hz
-        double ti = i * 0.002;
-        float s = shakeDeg * kPi / 180;
-        Quat shake = axisAngle({1, 0, 0}, s * (std::sin((float)ti * 60) + 0.3f * n(rng))) *
-                     axisAngle({0, 1, 0}, s * std::sin((float)ti * 47 + 1));
-        Quat turn = axisAngle({0, 1, 0}, yawRate * (float)ti) * axisAngle({0, 0, 1}, rollDeg * kPi / 180);
-        t.push_back(ti);
-        q.push_back(normalize(turn * shake));
-        seg.push_back(0);
-    }
-}
-
-static void testStabilizer() {
-    std::printf("stabilizer\n");
-    StabLens wide = stabLens(96, 16.0f / 9.0f, StabMode::Smooth, 0.82f, 0.74f);
-    CHECK(stabFovY(wide) < 96 && stabFovY(wide) > 70, "the crop narrows the picture (%.1f deg)", stabFovY(wide));
-    StabLens lock = stabLens(96, 16.0f / 9.0f, StabMode::HorizonLock, 0.82f, 0.74f);
-    CHECK(stabFovY(lock) < stabFovY(wide), "horizon lock crops more (%.1f deg)", stabFovY(lock));
-    // horizon lock's picture fits the sensor turned any way round
-    for (int a = 0; a < 360; a += 15)
-        CHECK(fitsSensor(axisAngle({0, 0, 1}, a * kPi / 180), lock), "a %d deg roll fits horizon lock's crop", a);
-
-    std::vector<double> t;
-    std::vector<Quat> q, out;
-    std::vector<uint32_t> seg;
-    track(t, q, seg, 2.0f, 0.4f);
-    stabilizeTrack(t, q, seg, {0, 1, 0}, StabMode::Off, wide, out);
-    CHECK(out.size() == q.size() && angleBetween(out[100], q[100]) < 1e-6f, "off: the camera as it is");
-
-    stabilizeTrack(t, q, seg, {0, 1, 0}, StabMode::Smooth, wide, out);
-    // the shake's frame-to-frame motion is mostly gone, the turn stays
-    double jitterIn = 0, jitterOut = 0;
-    bool fits = true;
-    for (size_t i = 1; i < q.size(); i++) {
-        jitterIn += angleBetween(q[i], q[i - 1]);
-        jitterOut += angleBetween(out[i], out[i - 1]);
-        fits = fits && fitsSensor(conj(q[i]) * out[i], wide);
-    }
-    CHECK(jitterOut < jitterIn * 0.35, "smooth: the shake is gone (%.2f of %.2f rad of motion)", jitterOut, jitterIn);
-    CHECK(fits, "smooth: the picture never leaves the sensor");
-    Vec3 fIn = rotate(q[4000], {0, 0, 1}), fOut = rotate(out[4000], {0, 0, 1});
-    CHECK(dot(fIn, fOut) > std::cos(5 * kPi / 180), "smooth: it follows the turn");
-
-    // A snap faster and wider than the crop: the stabilizer holds on to the
-    // edge of the sensor and catches up, never a gimbal.
-    std::vector<double> t2;
-    std::vector<Quat> q2, out2;
-    std::vector<uint32_t> seg2;
-    for (int i = 0; i < 2000; i++) {
-        t2.push_back(i * 0.002);
-        float yaw = i < 1000 ? 0.0f : 1.2f;  // a 70 deg flick at 2 s
-        q2.push_back(axisAngle({0, 1, 0}, yaw));
-        seg2.push_back(0);
-    }
-    stabilizeTrack(t2, q2, seg2, {0, 1, 0}, StabMode::Smooth, wide, out2);
-    bool allFit = true;
-    for (size_t i = 0; i < q2.size(); i++) allFit = allFit && fitsSensor(conj(q2[i]) * out2[i], wide);
-    CHECK(allFit, "the snap stays within the crop");
-    CHECK(angleBetween(out2[1001], q2[1001]) > 0.05f, "right after the snap the picture lags behind (%.3f rad)",
-          angleBetween(out2[1001], q2[1001]));
-    CHECK(angleBetween(out2[1999], q2[1999]) < 0.01f, "and catches up (%.4f rad)", angleBetween(out2[1999], q2[1999]));
-
-    // horizon lock: a camera rolled 30 deg shows a level horizon
-    std::vector<double> t3;
-    std::vector<Quat> q3, out3;
-    std::vector<uint32_t> seg3;
-    track(t3, q3, seg3, 1.0f, 0.0f, 30.0f);
-    stabilizeTrack(t3, q3, seg3, {0, 1, 0}, StabMode::HorizonLock, lock, out3);
-    Vec3 right = rotate(out3[2500], {1, 0, 0});
-    CHECK(std::fabs(right.y) < 0.03f, "horizon lock: level (right.y %.3f)", right.y);
-    // horizon balancing levels up to 45 deg: 30 deg goes level too, 70 leaves 25
-    StabLens bal = stabLens(96, 16.0f / 9.0f, StabMode::HorizonBalance, 0.82f, 0.74f);
-    stabilizeTrack(t3, q3, seg3, {0, 1, 0}, StabMode::HorizonBalance, bal, out3);
-    right = rotate(out3[2500], {1, 0, 0});
-    CHECK(std::fabs(right.y) < 0.03f, "horizon balancing: 30 deg levelled (right.y %.3f)", right.y);
-    std::vector<double> t4;
-    std::vector<Quat> q4, out4;
-    std::vector<uint32_t> seg4;
-    track(t4, q4, seg4, 0.0f, 0.0f, 70.0f);
-    stabilizeTrack(t4, q4, seg4, {0, 1, 0}, StabMode::HorizonBalance, bal, out4);
-    float rest = std::asin(std::fabs(rotate(out4[2500], {1, 0, 0}).y)) * 180 / kPi;
-    CHECK(std::fabs(rest - 25) < 2, "horizon balancing: 70 deg leaves 25 (%.1f deg)", rest);
-
-    // the live view: smooth too, a little late
-    LiveStabilizer live;
-    double liveJitter = 0;
-    Quat prev{};
-    for (size_t i = 0; i < q.size(); i++) {
-        Quat s = live.update(t[i], q[i], 0, {0, 1, 0}, StabMode::Smooth, wide);
-        if (i) liveJitter += angleBetween(s, prev);
-        prev = s;
-        CHECK(fitsSensor(conj(q[i]) * s, wide), "live: on the sensor at %zu", i);
-        if (!fitsSensor(conj(q[i]) * s, wide)) break;
-    }
-    CHECK(liveJitter < jitterIn * 0.5, "live: the shake is mostly gone (%.2f of %.2f)", liveJitter, jitterIn);
-}
-
-static void testJello() {
-    std::printf("jello\n");
-    const float still[4] = {0, 0, 0, 0}, none[4] = {0, 0, 0, 0};
-    const float spin[4] = {25000, 25500, 24800, 25200}, bent[4] = {0, 0, 1, 0};
-    CHECK(angleBetween(jelloRotation(1.0, still, none, 60), Quat{}) < 1e-6f, "motors off: no jello");
-    float maxOk = 0, maxBent = 0;
-    for (int i = 0; i < 200; i++) {
-        double t = i * (1.0 / 60);
-        maxOk = std::max(maxOk, angleBetween(jelloRotation(t, spin, none, 60), Quat{}));
-        maxBent = std::max(maxBent, angleBetween(jelloRotation(t, spin, bent, 60), Quat{}));
-    }
-    CHECK(maxOk > 0.001f && maxOk < 0.02f, "a small wobble at speed (%.4f rad)", maxOk);
-    CHECK(maxBent > maxOk * 1.5f, "worse with a damaged prop (%.4f rad)", maxBent);
-    CHECK(angleBetween(jelloRotation(0.5, spin, none, 60), jelloRotation(0.5, spin, none, 60)) < 1e-7f,
-          "the same at the same time");
-}
-
 int main() {
-    testJello();
     testRecords();
     testChunksAndFiles();
     testRecorderFlights();
+    testLongFlight();
     testCleanup();
-    testStabilizer();
     std::printf("%s (%d failures)\n", g_failures ? "FAILED" : "all passed", g_failures);
     return g_failures ? 1 : 0;
 }

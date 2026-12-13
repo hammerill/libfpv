@@ -267,34 +267,4 @@ bool Recording::videoAt(double simTime, rec::VideoRec &out) {
     return false;
 }
 
-// --- the action camera -------------------------------------------------------------
-
-const Recording::Stabilized &Recording::stabilized(const std::string &key, Quat mount, StabMode mode,
-                                                   const StabLens &lens) {
-    if (m_stab.key == key && m_stab.q.size() == m_samples.size()) return m_stab;
-    std::vector<double> t(m_samples.size());
-    std::vector<Quat> q(m_samples.size());
-    std::vector<uint32_t> seg(m_samples.size());
-    for (size_t i = 0; i < m_samples.size(); i++) {
-        t[i] = m_samples[i].simTime;
-        q[i] = normalize(m_samples[i].rot * mount);
-        seg[i] = m_samples[i].teleports;
-    }
-    Vec3 up = m_frames.empty() ? Vec3{0, 1, 0} : m_frames.front().gravityUp;
-    stabilizeTrack(t, q, seg, up, mode, lens, m_stab.q);
-    m_stab.key = key;
-    return m_stab;
-}
-
-Quat Recording::stabilizedAt(const Stabilized &s, double simTime) const {
-    if (s.q.empty()) return Quat{};
-    size_t i = sampleIndex(simTime);
-    if (i + 1 >= s.q.size() || simTime <= m_samples[i].simTime) return s.q[i];
-    const PoseSample &a = m_samples[i], &b = m_samples[i + 1];
-    double span = b.simTime - a.simTime;
-    float f = span > 0 ? (float)std::clamp((simTime - a.simTime) / span, 0.0, 1.0) : 0.0f;
-    if (a.teleports != b.teleports) return f < 0.5f ? s.q[i] : s.q[i + 1];
-    return slerp(s.q[i], s.q[i + 1], f);
-}
-
 }  // namespace fpv

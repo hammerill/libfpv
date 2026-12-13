@@ -25,7 +25,7 @@
 //   7. fpv_global_terminate on exit
 //
 // Keys: F8 overlay (its Replay tab plays the flights libfpv records), V
-// camera (FPV/chase/LOS/action camera), R respawn, F11 or Alt+Enter
+// camera (FPV/chase/LOS), R respawn, F11 or Alt+Enter
 // fullscreen, Esc quit.
 // Verification flags: --autopilot (scripted flight), --screenshot out.ppm
 // --frames N (save the N-th frame and exit), --overlay (open it), --camera,
@@ -76,8 +76,6 @@
 #include "fpv_render_gl3.h"
 #define FPV_VIDEO_GL3_IMPLEMENTATION
 #include "fpv_video_gl3.h"
-#define FPV_ACTION_GL3_IMPLEMENTATION
-#include "fpv_action_gl3.h"
 #include "libfpv.h"
 
 // --- tiny math ---------------------------------------------------------------------
@@ -673,7 +671,7 @@ int main(int argc, char **argv) {
 #endif
         else if (a == "--camera") {
             std::string c = nextArg();
-            camMode = c == "chase" ? 1 : c == "los" ? 2 : c == "action" ? 3 : 0;
+            camMode = c == "chase" ? 1 : c == "los" ? 2 : 0;
         }
     }
 
@@ -867,9 +865,6 @@ int main(int argc, char **argv) {
     // without it (a shader failed: the log says why), the FPV view falls back
     // to the plain lens post-process and the OSD, with no video feed effects
     bool videoOk = fpv_video_gl3_init(&video) != 0;
-    // the action camera's lens and motion blur (fpv_action_gl3.h)
-    fpv_action_gl3 actionView{};
-    bool actionOk = fpv_action_gl3_init(&actionView) != 0;
     bool mouseLook = false;  // the mouse is the free camera's (relative mode)
     if (!videoOk) std::fprintf(stderr, "video feed renderer failed, drawing the FPV view without it\n");
     GLuint fbo = 0, fboTex = 0, fboDepth = 0;
@@ -930,7 +925,7 @@ int main(int argc, char **argv) {
 #if !defined(__EMSCRIPTEN__)
                     if (e.key.key == SDLK_ESCAPE) running = false;  // a web page has nothing to quit
 #endif
-                    if (e.key.key == SDLK_V) camMode = (camMode + 1) % 4;
+                    if (e.key.key == SDLK_V) camMode = (camMode + 1) % 3;
                     if (e.key.key == SDLK_R) {
 #if defined(LIBFPV_KAMIKAZE)
                         respawn();  // also during the ending view: it cancels the timer
@@ -1093,11 +1088,7 @@ int main(int argc, char **argv) {
         SDL_GetWindowSizeInPixels(win, &fbw, &fbh);
         int ww, wh;
         SDL_GetWindowSize(win, &ww, &wh);
-        // The action camera's lens magnifies the middle of the scene by its
-        // zoom: rendered that much larger, the middle stays sharp (up to 2x).
-        bool lensView = camMode == 3 || (camMode == 0 && frame.camera_kind == FPV_CAMERA_ACTION);
-        float sceneScale = lensView ? std::min(2.0f, std::max(1.0f, frame.action_camera.distortion_zoom)) : 1.0f;
-        int sw = (int)std::lround(fbw * sceneScale), sh = (int)std::lround(fbh * sceneScale);
+        const int sw = fbw, sh = fbh;  // the scene's size
         if (sw != fboW || sh != fboH) {
             if (fbo) {
                 glDeleteFramebuffers(1, &fbo);
@@ -1122,12 +1113,7 @@ int main(int argc, char **argv) {
         }
 
         // scene into the offscreen target
-        // the action camera (V): a camera mounted on the drone, stabilized
-        // (F8 > Replay picks it), without the goggles' OSD or video link
-        const fpv_camera *camPtr = camMode == 0   ? &frame.camera
-                                   : camMode == 1 ? &frame.chase_camera
-                                   : camMode == 2 ? &frame.los_camera
-                                                  : &frame.action_camera;
+        const fpv_camera *camPtr = camMode == 0 ? &frame.camera : camMode == 1 ? &frame.chase_camera : &frame.los_camera;
         bool cutscene = false;
 #if defined(LIBFPV_KAMIKAZE)
         fpv_camera orbit;
@@ -1251,8 +1237,8 @@ int main(int argc, char **argv) {
         if (fpv && (frame.flags & FPV_DRONE_DETONATED)) lost = 1;  // the camera went with the drone
 #endif
         glUniform1f(glGetUniformLocation(postProg, "lost"), lost);
-        // the lens: the FPV camera's, or the action camera's own
-        bool lens = (fpv || camMode == 3) && !cutscene;
+        // the lens: the FPV camera's (a replay's free camera has none)
+        bool lens = fpv;
         glUniform2f(glGetUniformLocation(postProg, "k"), lens ? cam.distortion_k1 : 0, lens ? cam.distortion_k2 : 0);
         glUniform1f(glGetUniformLocation(postProg, "zoom"), lens ? cam.distortion_zoom : 1.0f);
         glUniform1f(glGetUniformLocation(postProg, "aspect"), aspect);
@@ -1260,11 +1246,7 @@ int main(int argc, char **argv) {
         // With the video feed's noise on, a lost feed (the VTX went with the
         // drone) is the feed's own: the receiver's snow, from libfpv's link.
         bool feedNoise = (frame.video_feed.flags & FPV_VIDEO_FEED_NOISE) != 0;
-        // the action camera: live (V), or a replay seen through it
-        bool actionView_ = !cutscene && (camMode == 3 || (camMode == 0 && frame.camera_kind == FPV_CAMERA_ACTION));
-        if (actionView_ && actionOk && lost == 0) {
-            fpv_action_gl3_draw(&actionView, &cam, frame.action_blur, fboTex, fbw, fbh);
-        } else if (fpv && videoOk && (lost == 0 || feedNoise)) {
+        if (fpv && videoOk && (lost == 0 || feedNoise)) {
             // the goggles: lens, the video feed and the OSD (fpv_video_gl3.h)
             fpv_video_gl3_draw(&video, &ui, &frame, fboTex, sw, sh, fbw, fbh, 1);
         } else {
@@ -1311,7 +1293,6 @@ int main(int argc, char **argv) {
     fpv_drone_delete(drone);
     fpv_global_terminate();
     fpv_video_gl3_shutdown(&video);
-    fpv_action_gl3_shutdown(&actionView);
     fpv_gl3_shutdown(&ui);
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(win);

@@ -80,10 +80,8 @@ _None for now. You can become the first one!_
   VTXs (Caddx Ratel 2 with a TBS Unify Pro32 HV, BetaFPV C03, HDZero
   Nano 90...).
 - **Replays.** Every flight is recorded and saved when the drone disarms.
-  F8 > Replay plays it back as the goggles showed it, or through an action
-  camera on the drone (full-size, thumb-size or the air unit's own) with
-  smooth, horizon-balancing or horizon-lock stabilization, motion blur and
-  hard-mount jello. A free camera (W A S D and the mouse, Shift faster, Alt slower) flies around the
+  F8 > Replay plays it back as the goggles showed it, whatever its length. A
+  free camera (W A S D and the mouse, Shift faster, Alt slower) flies around the
   replay, and "Fly with it" races the recorded flight as a ghost. Slow
   motion, seeking, naming flights and markers for arming, crashes and
   impacts are included. Each flight also gets Betaflight's own blackbox

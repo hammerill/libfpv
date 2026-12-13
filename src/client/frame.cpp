@@ -686,7 +686,6 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     f.camera.distortion_k2 = k2;
     f.camera.distortion_zoom = zoom;
     f.camera_kind = FPV_CAMERA_FPV;
-    liveActionCamera(f, pos, rot);
 
     // Chase: behind along the heading, smoothed, pulled in front of walls.
     // "Level" is across gravity (fpv_world_set_gravity), -Y by default.

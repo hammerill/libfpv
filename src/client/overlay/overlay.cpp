@@ -1955,7 +1955,7 @@ void Overlay::tabReplay() {
     if (st.recordFlights) {
         ui::sliderFloat("In memory (min)", &st.recordMemoryMinutes, 1, 30, "%.0f");
         changed |= ImGui::IsItemDeactivatedAfterEdit();
-        ImGui::TextDisabled("The flight now: what \"Save flight\" keeps if the flight is longer.");
+        ImGui::TextDisabled("Kept in memory as you fly; a longer flight goes on to disk and is saved whole.");
         ui::sliderInt("On disk (MB)", &st.recordDiskMb, 20, 4000);
         changed |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::TextDisabled("Past this, the oldest flights go. Kept flights are apart: never deleted, not counted.");
@@ -2161,20 +2161,16 @@ void Overlay::replayCameraSection() {
     Settings &st = L.settings;
     sectionTitle("Replay camera");
     bool save = false;
-    const char *cams[] = {"Goggles (DVR)", "Action camera", "Free camera"};
-    int cam = std::clamp(st.replayCamera, 0, 2);  // fpv_camera_kind's order
-    if (ui::combo("Camera", &cam, cams, 3)) {
-        st.replayCamera = cam;
+    const char *cams[] = {"Goggles (DVR)", "Free camera"};
+    int cam = st.replayCamera == FPV_CAMERA_FREE ? 1 : 0;
+    if (ui::combo("Camera", &cam, cams, 2)) {
+        st.replayCamera = cam == 1 ? FPV_CAMERA_FREE : FPV_CAMERA_FPV;
         L.replay.freeValid = false;  // starts at the chase camera, looking at the drone
         save = true;
     }
-    static const char *const kCamNotes[] = {
-        "What the goggles showed, with the OSD and the video link.",
-        "The picture a camera on the drone records: clean and stabilized, no OSD.",
-        "Fly around the replay, paused too: close this window first.",
-    };
-    ImGui::TextDisabled("%s", kCamNotes[cam]);
-    if (cam == FPV_CAMERA_FREE) {
+    ImGui::TextDisabled("%s", cam == 1 ? "Fly around the replay, paused too: close this window first."
+                                       : "What the goggles showed, with the OSD and the video link.");
+    if (cam == 1) {
         bulletText("W A S D: forwards, back and sideways; Space up, Ctrl down");
         bulletText("Shift: faster; Alt: slower");
         bulletText("Mouse: look around");
@@ -2186,79 +2182,7 @@ void Overlay::replayCameraSection() {
         save |= ImGui::IsItemDeactivatedAfterEdit();
         if (ImGui::Button("Back to the drone")) L.replay.freeValid = false;
     }
-    // the action camera: preset, mount, stabilization (the live frame's
-    // action_camera follows these too)
-    if (L.actionCameras.empty()) loadActionCameras();
-    const ActionCameraPreset &cur = currentActionCamera();
-    int n = (int)L.actionCameras.size(), at = 0;
-    for (int i = 0; i < n; i++)
-        if (L.actionCameras[i].fileName == cur.fileName) at = i;
-    int picked = ui::comboPick("Action camera", n, at);
-    if (ui::beginCombo("Action camera", cur.name.c_str())) {
-        for (int i = 0; i < n; i++) {
-            ImGui::PushID(i);
-            if (ImGui::Selectable(L.actionCameras[i].name.c_str(), i == at)) picked = i;
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    if (picked >= 0 && picked < n) {
-        st.actionCamera = L.actionCameras[picked].fileName;
-        save = true;
-    }
-    const ActionCameraPreset &ac = currentActionCamera();
-    if (!ac.description.empty()) ImGui::TextDisabled("%s", ac.description.c_str());
-    float fov = st.actionFov >= 40 ? st.actionFov : ac.fov;
-    if (ui::sliderFloat("Field of view (deg)", &fov, 60, 160, "%.0f")) st.actionFov = fov;
-    save |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::TextDisabled("Across the picture as you see it, as action cameras quote it.");
-    if (st.actionFov >= 40 && ImGui::Button("Camera's own FOV")) {
-        st.actionFov = -1;
-        save = true;
-    }
-    ui::sliderFloat("Shutter (deg)", &st.actionShutter, 0, 360, st.actionShutter > 0 ? "%.0f" : "no blur");
-    save |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::TextDisabled("Motion blur: 180 is half the frame time, film's look. Games draw it with the lens.");
-    if (ui::checkbox("Hard mount", &st.actionHardMount)) save = true;
-    ImGui::TextDisabled("Strapped on without dampers: the motors' vibration shows as \"jello\", worse with a "
-                        "damaged prop. Stabilization can't take it out.");
-    const char *modes[] = {"Off", "Smooth", "Horizon balancing", "Horizon lock"};
-    int mode = std::clamp(st.stabilization, 0, 3);
-    if (ui::combo("Stabilization", &mode, modes, 4)) {
-        st.stabilization = mode;
-        save = true;
-    }
-    static const char *const kModeNotes[] = {
-        "The camera's own shake, as mounted.",
-        "Smooths the shake and keeps the turns, within the crop.",
-        "Smooth, and levels the horizon up to 45 deg of roll. Crops more.",
-        "Smooth, and keeps the horizon level through flips and rolls. Crops the most.",
-    };
-    ImGui::TextDisabled("%s", kModeNotes[mode]);
-    if (!ac.onboard) {
-        std::vector<const char *> mounts;
-        mounts.push_back("The camera's own");
-        for (int i = 1; i < kMountPositionCount; i++) mounts.push_back(mountPosition(i).name);
-        if (st.actionMount < 0) mounts.push_back("The game's");
-        int mount = st.actionMount < 0 ? (int)mounts.size() - 1 : std::min(st.actionMount, kMountPositionCount - 1);
-        if (ui::combo("Mount", &mount, mounts.data(), (int)mounts.size())) {
-            if (mount < kMountPositionCount) st.actionMount = mount;
-            save = true;
-        }
-        float tilt = st.actionUptilt >= 0 ? st.actionUptilt : ac.mountUptiltDeg;
-        if (ui::sliderFloat("Camera tilt (deg)", &tilt, -30, 80, "%.0f")) st.actionUptilt = tilt;
-        save |= ImGui::IsItemDeactivatedAfterEdit();
-        if (ImGui::Button("Camera's own tilt")) {
-            st.actionUptilt = -1;
-            save = true;
-        }
-    } else {
-        ImGui::TextDisabled("Records from the FPV camera itself, at its tilt.");
-    }
-    if (save) {
-        saveSettings();
-        L.liveStab.reset();
-    }
+    if (save) saveSettings();
 }
 
 void Overlay::tabControls() {

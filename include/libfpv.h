@@ -58,7 +58,7 @@
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
 #define LIBFPV_VERSION_MINOR 7
-#define LIBFPV_VERSION_PATCH 2
+#define LIBFPV_VERSION_PATCH 3
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -774,38 +774,25 @@ typedef struct fpv_frame {
     /* Since libfpv 1.7.0: check struct_size (see "Flight recording and
      * replay" below). replay_time: seconds into the recording while
      * FPV_DRONE_REPLAY is set, else 0. camera_kind: what frame.camera is
-     * (fpv_camera_kind): the FPV camera, or in a replay the action camera
-     * the player chose. action_camera: the action camera (its model, mount
-     * and stabilization, F8 > Replay), live too: a clean, stabilized view
-     * that a game can offer as one more camera (FPV_VIEW_FPV for the
-     * sound: onboard). In a replay with the action camera chosen it is
-     * frame.camera. ghost: a recorded flight flying next to the live drone
-     * (fpv_replay_ghost): draw a second drone there while ghost.active.
-     * action_blur: the action camera's motion blur, the rotation its picture
-     * went through while the shutter was open (the real camera's, so a
-     * stabilized picture keeps the shake's blur): a quaternion x, y, z, w in
-     * the camera's own axes (x right, y up, z forward). A view ray d at the
-     * shutter's close was R(action_blur)·d at its open: blur each pixel
-     * along that path. 0, 0, 0, 1 = none. docs/renderers/fpv_action_*.h
-     * draw it with the lens. */
+     * (fpv_camera_kind): the FPV camera, or in a replay the free camera if
+     * the player chose it. ghost: a recorded flight flying next to the live
+     * drone (fpv_replay_ghost): draw a second drone there while
+     * ghost.active. reserved: unused, always zero (it keeps `ghost` where
+     * games built for libfpv 1.7.0 to 1.7.2 read it). */
     double replay_time;
     uint32_t camera_kind;
-    fpv_camera action_camera;
+    fpv_camera reserved;
     fpv_ghost ghost;
-    float action_blur[4];
 } fpv_frame;
 
 typedef enum fpv_camera_kind {
     FPV_CAMERA_FPV = 0,    /* the FPV camera: the goggles' picture, video feed and OSD */
-    /* An action camera (or the air unit's own recording): no video feed
-     * (frame.video_feed.flags 0), no OSD (frame.osd blank and
-     * FPV_DRONE_OSD_DISABLED, so the game hides its UI too), its own lens
-     * in distortion_k1/k2/zoom and aspect_hint (16:9 or 4:3). */
-    FPV_CAMERA_ACTION = 1,
+    /* 1 is unused (libfpv 1.7.0 to 1.7.2 had an action camera there): read
+     * as FPV_CAMERA_FPV. */
     /* A replay's free camera: the player flies it around the replay with
      * the sticks (left: move, right: look), the drone in front of it. Draw
-     * the drone model, as in the chase view; no video feed, no OSD, no
-     * lens. fpv_replay_sample gives the chase camera for it. */
+     * the drone model, as in the chase view; no video feed, no OSD
+     * (frame.osd blank and FPV_DRONE_OSD_DISABLED), no lens. fpv_replay_sample gives the chase camera for it. */
     FPV_CAMERA_FREE = 2
 } fpv_camera_kind;
 
@@ -1381,8 +1368,8 @@ FPV_API fpv_result fpv_kamikaze_set_bomb_switch_setup(int in_radio_setup);
  * frame.position, the view from frame.camera (or the chase and LOS
  * cameras), the OSD and the video feed. frame.camera is the camera the
  * player chose for the replay: the goggles' (the feed and the OSD as they
- * were seen, like a DVR) or an action camera (frame.camera_kind), clean and
- * stabilized. fpv_audio_read plays the recorded sound. The world is the
+ * were seen, like a DVR) or the free camera (frame.camera_kind), a clean
+ * view flown around the drone. fpv_audio_read plays the recorded sound. The world is the
  * game's own: live, unless the game also replays it from its own data
  * (fpv_record_host_data). See docs/INTEGRATION.md#replays.
  * ======================================================================== */
@@ -1478,44 +1465,16 @@ FPV_API fpv_result fpv_recording_delete(const char *path);
  * fpv_free) is the new one. */
 FPV_API fpv_result fpv_recording_rename(const char *path, const char *title, char **out_path);
 
-/* The action camera's stabilization, as action cameras do it in the camera
- * (a crop of a wider picture, turned against the shake): the picture
- * narrows by the crop it needs, and a turn faster than the crop can follow
- * still shows, caught up afterwards. */
-typedef enum fpv_stabilization {
-    FPV_STABILIZATION_OFF = 0,
-    FPV_STABILIZATION_SMOOTH = 1,          /* the rotation smoothed (shake, propwash) */
-    FPV_STABILIZATION_HORIZON_BALANCE = 2, /* and the roll levelled, up to 45 degrees */
-    FPV_STABILIZATION_HORIZON_LOCK = 3     /* the horizon held level all the way round; more crop */
-} fpv_stabilization;
-
 typedef struct fpv_replay_options {
     uint32_t struct_size;
     uint32_t camera;              /* fpv_camera_kind: frame.camera in the replay */
-    /* The action camera: a preset's name or file name in
-     * <data_dir>/presets/action_camera. libfpv's copy, valid until the next call. */
-    const char *action_camera;
-    uint32_t stabilization;       /* fpv_stabilization */
-    /* Where it is mounted, for the picture only (it can change after the
-     * flight): degrees tilted up, and drone-local host coords and units. */
-    float mount_uptilt_deg;
-    float mount_offset[3];
-    /* Degrees across the action camera's picture as it is seen (its lens
-     * and stabilization's crop included), as action cameras quote it: 118
-     * for a full-size one in its wide mode. 0 = the preset's. */
-    float action_fov_deg;
-    /* The action camera hard-mounted: the motors' vibration shows as
-     * "jello", which its stabilization can't take out. 0 = soft-mounted. */
-    uint32_t action_hard_mount;
-    /* Its shutter, in degrees of the frame time: 180 (half the frame) is
-     * film's look, 0 no motion blur (frame.action_blur). */
-    float action_shutter_deg;
 } fpv_replay_options;
 
 /* The player's choices (F8 > Replay), struct_size included. */
 FPV_API void fpv_replay_options_defaults(fpv_replay_options *options);
-/* Sets and saves the player's choices: the replay playing and the live
- * frame.action_camera follow them at once. */
+/* Sets and saves the player's choices: the replay playing follows them at
+ * once. A larger struct from a game built for libfpv 1.7.0 to 1.7.2 is
+ * accepted; only `camera` is read. */
 FPV_API fpv_result fpv_replay_set_options(const fpv_replay_options *options);
 
 /* The recording's frame at `time` seconds (0..duration), seen through

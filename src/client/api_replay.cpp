@@ -31,7 +31,7 @@ namespace fs = std::filesystem;
 AudioSynth &audioSynth();  // api_present.cpp
 Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3 droneVel, const Hearing &recorded);
 
-// --- settings, folders, the action camera -------------------------------------------
+// --- settings and folders ------------------------------------------------------------
 
 // <data_dir>/recordings/<the game>: each game's own flights, in a folder
 // players may share between games.
@@ -75,59 +75,9 @@ void applyControls(const std::vector<ControlDesc> &game) {
     L.input.setControls(all);
 }
 
-void loadActionCameras() {
-    Lib &L = lib();
-    std::vector<std::string> errors;
-    L.actionCameras = loadActionCameras(L.presetDir, errors);
-    for (const std::string &e : errors) FPV_LOGW("action camera preset ignored: %s", e.c_str());
-}
-
-// a full-size action camera, wide: what most pilots mount
-static const char kDefaultActionCamera[] = "full-size-wide";
-
-static int findActionCamera(const std::string &key) {
-    const Lib &L = lib();
-    for (size_t i = 0; i < L.actionCameras.size(); i++)
-        if (L.actionCameras[i].fileName == key || L.actionCameras[i].name == key) return (int)i;
-    return -1;
-}
-
-const ActionCameraPreset &currentActionCamera() {
-    Lib &L = lib();
-    if (L.actionCameras.empty()) L.actionCameras.push_back(builtinActionCamera());
-    int i = findActionCamera(L.settings.actionCamera);
-    if (i < 0) i = findActionCamera(kDefaultActionCamera);  // the player's not chosen (or gone)
-    return L.actionCameras[i >= 0 ? i : 0];
-}
-
-ReplayView replayView(const fpv_replay_options *o) {
-    Lib &L = lib();
-    const Settings &s = L.settings;
-    ReplayView v;
-    if (!o) {
-        v.camera = s.replayCamera;
-        v.cam = currentActionCamera();
-        v.mode = (StabMode)std::clamp(s.stabilization, 0, 3);
-        v.mountOffset = s.actionMount < 0 ? Vec3{s.actionOffset[0], s.actionOffset[1], s.actionOffset[2]}
-                        : s.actionMount == 0 ? v.cam.mountOffset
-                                             : mountPosition(s.actionMount).offset;
-        v.uptiltRad = (s.actionUptilt >= 0 ? s.actionUptilt : v.cam.mountUptiltDeg) * kPi / 180.0f;
-        v.fovDeg = s.actionFov >= 40 ? s.actionFov : v.cam.fov;
-        v.hardMount = s.actionHardMount;
-        v.shutterDeg = s.actionShutter;
-        return v;
-    }
-    v.camera = o->camera == FPV_CAMERA_ACTION || o->camera == FPV_CAMERA_FREE ? (int)o->camera : FPV_CAMERA_FPV;
-    int i = o->action_camera ? findActionCamera(o->action_camera) : -1;
-    v.cam = i >= 0 ? L.actionCameras[i] : currentActionCamera();
-    v.mode = (StabMode)std::clamp((int)o->stabilization, 0, 3);
-    const CoordConverter &cv = L.conv;
-    v.mountOffset = cv.dirToInternal({o->mount_offset[0], o->mount_offset[1], o->mount_offset[2]}) / cv.unitsPerMeter();
-    v.uptiltRad = std::clamp(o->mount_uptilt_deg, -30.0f, 80.0f) * kPi / 180.0f;
-    v.fovDeg = o->action_fov_deg >= 40 ? std::min(o->action_fov_deg, 160.0f) : v.cam.fov;
-    v.hardMount = o->action_hard_mount != 0;
-    v.shutterDeg = std::isfinite(o->action_shutter_deg) ? std::clamp(o->action_shutter_deg, 0.0f, 360.0f) : 180.0f;
-    return v;
+int replayCamera(const fpv_replay_options *o) {
+    if (!o) return lib().settings.replayCamera;
+    return o->camera == FPV_CAMERA_FREE ? FPV_CAMERA_FREE : FPV_CAMERA_FPV;
 }
 
 // A camera tilted up by `tilt` on the drone: its orientation in the drone's frame.
@@ -136,125 +86,9 @@ static Quat mountRotation(float tilt) {
 }
 
 namespace {
-// The action camera's picture: the sensor (the FPV camera's for the air
-// unit's recording), the crop its stabilization keeps, its lens.
-struct ActionLens {
-    float fovY = 90, aspect = 16.0f / 9.0f, k1 = 0, k2 = 0, zoom = 1;
-    StabLens stab;
-};
-ActionLens actionLens(const ReplayView &v, float fpvK1, float fpvK2) {
-    ActionLens l;
-    l.aspect = v.cam.aspect;
-    l.k1 = v.cam.onboard ? fpvK1 : v.cam.k1;
-    l.k2 = v.cam.onboard ? fpvK2 : v.cam.k2;
-    // a barrel lens filling the frame, as the FPV camera's fisheye (frame.cpp)
-    l.zoom = 1 + l.k1 + l.k2;
-    // The FOV is the picture's as seen: the lens pass shows less than the
-    // rendered frustum at the side edges (edge(a), docs/INTEGRATION.md), so
-    // render wider by that much; the sensor is wider still by the crop.
-    const float a = l.aspect;
-    const float r2 = a * a / (1 + a * a);  // squared radius of the side edges' centres
-    const float edge = (1 + l.k1 * r2 + l.k2 * r2 * r2) / l.zoom;
-    const float outTanX = std::tan(std::clamp(v.fovDeg, 40.0f, 160.0f) * kPi / 360.0f) / edge;
-    l.stab = stabLensForOutput(outTanX / a, a, v.mode, v.cam.crop, v.cam.balanceCrop);
-    l.fovY = stabFovY(l.stab);
-    return l;
-}
-
-void fillActionCamera(fpv_camera &c, Vec3 camPos, Quat q, const ActionLens &l) {
-    makeCamera(c, camPos, rotate(q, {0, 0, 1}), rotate(q, {0, 1, 0}), l.fovY, l.aspect, 0.02f);
-    c.distortion_k1 = l.k1;
-    c.distortion_k2 = l.k2;
-    c.distortion_zoom = l.zoom;
-}
-
-// What a mount and mode are stabilized for (Recording::stabilized's cache).
-std::string stabKey(const ReplayView &v, Vec3 offset, float tilt, const ActionLens &l) {
-    char buf[200];
-    snprintf(buf, sizeof buf, "%s|%d|%.4f|%.4f %.4f %.4f %.4f %.4f", v.cam.fileName.c_str(), (int)v.mode, tilt,
-             offset.x, offset.y, offset.z, l.stab.outY, l.stab.sensorY);
-    return buf;
-}
-
-// The blur's rotation (fpv_frame.action_blur): where a view ray of the
-// output picture was at the shutter's open, in the output camera's axes.
-// The real camera turned from `open` to `close`; the stabilized output `out`.
-void putBlur(float o[4], Quat out, Quat open, Quat close) {
-    Quat d = normalize(conj(out) * close * conj(open) * out);
-    if (d.w < 0) d = Quat{-d.x, -d.y, -d.z, -d.w};
-    o[0] = d.x, o[1] = d.y, o[2] = d.z, o[3] = d.w;
-}
-
-// The live camera's recent rotations, for the shutter (a tenth of a second)
-std::deque<PoseSample> g_recent;
-bool recentRotation(double t, Quat &out) {
-    if (g_recent.empty() || t < g_recent.front().simTime) return false;
-    for (size_t i = g_recent.size(); i-- > 0;) {
-        if (g_recent[i].simTime > t) continue;
-        if (i + 1 >= g_recent.size()) {
-            out = g_recent[i].rot;
-            return true;
-        }
-        const PoseSample &a = g_recent[i], &b = g_recent[i + 1];
-        float k = (float)((t - a.simTime) / std::max(b.simTime - a.simTime, 1e-6));
-        out = normalize(slerp(a.rot, b.rot, std::clamp(k, 0.0f, 1.0f)));
-        return true;
-    }
-    return false;
-}
-
-Quat g_liveAction;  // the live action camera's last orientation (while paused: no samples)
-bool g_liveActionValid = false;
-
 void put3(float out[3], Vec3 v) { out[0] = v.x, out[1] = v.y, out[2] = v.z; }
 void put4(float out[4], Quat q) { out[0] = q.x, out[1] = q.y, out[2] = q.z, out[3] = q.w; }
 }  // namespace
-
-void liveActionCamera(fpv_frame &f, Vec3 pos, Quat rot) {
-    Lib &L = lib();
-    ReplayView v = replayView(nullptr);
-    const DronePreset &p = currentPreset();
-    float fpvTilt = (L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg) * kPi / 180.0f;
-    Vec3 offset = v.cam.onboard ? p.camera.offset : v.mountOffset;
-    float tilt = v.cam.onboard ? fpvTilt : v.uptiltRad;
-    Quat mount = mountRotation(tilt);
-    ActionLens lens = actionLens(v, f.camera.distortion_k1, f.camera.distortion_k2);
-    Quat q = normalize(rot * mount);
-    if (v.mode != StabMode::Off) {
-        for (const PoseSample &s : L.sampleScratch) {
-            g_liveAction = L.liveStab.update(s.simTime, normalize(s.rot * mount), s.teleports, L.gravityUp(), v.mode,
-                                             lens.stab);
-            g_liveActionValid = true;
-        }
-        // its latest sample is a step or two ahead of the frame's pose: fine
-        // for a view that lags the shake on purpose
-        if (g_liveActionValid) q = g_liveAction;
-    } else {
-        L.liveStab.reset();
-        g_liveActionValid = false;
-    }
-    if (v.hardMount) {
-        // the motors as the latest sample has them (frame.motors come later)
-        static PoseSample s_last;
-        if (!L.sampleScratch.empty()) s_last = L.sampleScratch.back();
-        q = normalize(q * jelloRotation(s_last.simTime, s_last.rpm, s_last.propDamage, v.cam.fps));
-    }
-    fillActionCamera(f.action_camera, pos + rotate(rot, offset), q, lens);
-    // the motion blur: the real camera over the shutter, up to the latest sample
-    for (const PoseSample &s : L.sampleScratch) {
-        if (!g_recent.empty() && s.teleports != g_recent.back().teleports) g_recent.clear();  // no blur across a jump
-        g_recent.push_back(s);
-    }
-    while (g_recent.size() > 2 && g_recent.back().simTime - g_recent.front().simTime > 0.15) g_recent.pop_front();
-    f.action_blur[3] = 1;
-    Quat open, close;
-    double exposure = v.shutterDeg / 360.0 / std::max(v.cam.fps, 10.0f);
-    if (exposure > 0 && !g_recent.empty()) {
-        double t = g_recent.back().simTime;
-        if (recentRotation(t, close) && recentRotation(t - exposure, open))
-            putBlur(f.action_blur, q, open * mount, close * mount);
-    }
-}
 
 // --- the recorder ---------------------------------------------------------------
 
@@ -433,10 +267,10 @@ static void freeCamera(fpv_camera &c, Vec3 dronePos, Vec3 chasePos, Vec3 up) {
 
 // --- sampling a recording ----------------------------------------------------------
 
-// The recording's frame at t seconds, through view `v`. `live`: the replay
+// The recording's frame at t seconds, seen through `camera` (fpv_camera_kind). `live`: the replay
 // fpv_drone_tick plays (the chase camera follows smoothly, impacts since
 // the last frame, the sound); otherwise nothing changes.
-static void sampleReplay(Recording &rec, double t, const ReplayView &v, bool live, float frameDt, fpv_frame &f) {
+static void sampleReplay(Recording &rec, double t, int camera, bool live, float frameDt, fpv_frame &f) {
     Lib &L = lib();
     const CoordConverter &cv = L.conv;
     memset(&f, 0, sizeof(f));
@@ -458,7 +292,7 @@ static void sampleReplay(Recording &rec, double t, const ReplayView &v, bool liv
     uint32_t flags = (fr.flags & ~(uint32_t)(FPV_DRONE_PAUSED | FPV_DRONE_HEARD_FROM_PILOT)) | FPV_DRONE_REPLAY;
     if (live && L.replay.paused) flags |= FPV_DRONE_PAUSED;
     // the free camera hears the drone from where it is, never onboard
-    const bool freeEar = live && v.camera == FPV_CAMERA_FREE;
+    const bool freeEar = live && camera == FPV_CAMERA_FREE;
     if (hearsFromPilot() || freeEar) flags |= FPV_DRONE_HEARD_FROM_PILOT;
     f.arming_disable_flags = fr.armingDisableFlags;
     snprintf(f.arming_disable_text, sizeof(f.arming_disable_text), "%s", fr.armingText.c_str());
@@ -481,28 +315,10 @@ static void sampleReplay(Recording &rec, double t, const ReplayView &v, bool liv
     fpvCam.distortion_k1 = fr.k1;
     fpvCam.distortion_k2 = fr.k2;
     fpvCam.distortion_zoom = fr.zoom > 0 ? fr.zoom : 1.0f;
-    // the action camera, stabilized over the whole flight
-    Vec3 offset = v.cam.onboard ? fr.cameraOffset : v.mountOffset;
-    float tilt = v.cam.onboard ? fr.uptiltRad : v.uptiltRad;
-    ActionLens lens = actionLens(v, fr.k1, fr.k2);
-    Quat mount = mountRotation(tilt);
-    Quat aq = normalize(rot * mount);
-    if (v.mode != StabMode::Off) {
-        const Recording::Stabilized &track = rec.stabilized(stabKey(v, offset, tilt, lens), mount, v.mode, lens.stab);
-        aq = rec.stabilizedAt(track, st);
-    }
-    if (v.hardMount) aq = normalize(aq * jelloRotation(st, pose.rpm, pose.propDamage, v.cam.fps));
-    f.action_blur[3] = 1;
-    double exposure = v.shutterDeg / 360.0 / std::max(v.cam.fps, 10.0f);
-    if (exposure > 0) {
-        ReplayPose before = rec.poseAt(std::max(rec.simTime(0), st - exposure));
-        if (before.valid) putBlur(f.action_blur, aq, before.rot * mount, rot * mount);
-    }
-    fillActionCamera(f.action_camera, pos + rotate(rot, offset), aq, lens);
-    // the action camera and the free one show a clean picture: no OSD, no feed
-    const bool action = v.camera != FPV_CAMERA_FPV;
-    f.camera = v.camera == FPV_CAMERA_ACTION ? f.action_camera : fpvCam;
-    f.camera_kind = (uint32_t)v.camera;
+    // the free camera shows a clean picture: no OSD, no feed
+    const bool clean = camera == FPV_CAMERA_FREE;
+    f.camera = fpvCam;
+    f.camera_kind = (uint32_t)camera;
 
     // chase: as live (frame.cpp), from the replayed pose
     const Vec3 up = normalize(fr.gravityUp, {0, 1, 0});
@@ -524,7 +340,7 @@ static void sampleReplay(Recording &rec, double t, const ReplayView &v, bool liv
         chase = L.chasePos;
     }
     makeCamera(f.chase_camera, chase, pos - chase, up, 75.0f, 16.0f / 9.0f, 0.05f);
-    if (v.camera == FPV_CAMERA_FREE) {
+    if (camera == FPV_CAMERA_FREE) {
         if (live) freeCamera(f.camera, pos, chase, up);
         else f.camera = f.chase_camera;  // a game sampling has its own free camera
     }
@@ -577,9 +393,9 @@ static void sampleReplay(Recording &rec, double t, const ReplayView &v, bool liv
     }
 
     // --- the OSD and the video feed: the goggles' only ---
-    if (action) {
+    if (clean) {
         std::memset(f.osd, ' ', sizeof(f.osd));
-        flags |= FPV_DRONE_OSD_DISABLED;  // no UI over an action or free camera's picture
+        flags |= FPV_DRONE_OSD_DISABLED;  // no UI over the free camera's picture
     } else if (const rec::OsdRec *osd = rec.osdAt(st)) {
         std::memcpy(f.osd, osd->grid, sizeof(f.osd));
         f.osd_revision = osd->revision;
@@ -587,7 +403,7 @@ static void sampleReplay(Recording &rec, double t, const ReplayView &v, bool liv
         std::memset(f.osd, ' ', sizeof(f.osd));
     }
     rec::VideoRec vr;
-    if (!action && (L.config.flags & FPV_INIT_VIDEO_FEED) && rec.videoAt(st, vr)) f.video_feed = vr.feed;
+    if (!clean && (L.config.flags & FPV_INIT_VIDEO_FEED) && rec.videoAt(st, vr)) f.video_feed = vr.feed;
     f.flags = flags;
 
     size_t nch = std::min<size_t>(fr.channels.size(), FPV_CHANNEL_COUNT);
@@ -638,7 +454,7 @@ void replayTick(float frameDt, fpv_frame &f) {
         R.time = dur;
         R.paused = true;  // held on its last frame
     }
-    sampleReplay(*R.rec, R.time, replayView(nullptr), true, frameDt * R.speed, f);
+    sampleReplay(*R.rec, R.time, replayCamera(nullptr), true, frameDt * R.speed, f);
 }
 
 void ghostTick(float frameDt, fpv_frame &f) {
@@ -708,10 +524,7 @@ void stopReplay() {
     R.paused = false;
     R.rec.reset();
     R.time = 0;
-    if (!wasGhost) {
-        L.chaseValid = false;
-        L.liveStab.reset();
-    }
+    if (!wasGhost) L.chaseValid = false;
 }
 
 // --- the list -------------------------------------------------------------------
@@ -993,38 +806,17 @@ FPV_API void fpv_replay_options_defaults(fpv_replay_options *o) {
     REPLAY_LOCK();
     memset(o, 0, sizeof *o);
     o->struct_size = sizeof *o;
-    ReplayView v = replayView(nullptr);
-    o->camera = (uint32_t)v.camera;
-    L.replayOptionsCamera = v.cam.fileName;
-    o->action_camera = L.replayOptionsCamera.c_str();
-    o->stabilization = (uint32_t)v.mode;
-    o->mount_uptilt_deg = v.uptiltRad * 180.0f / kPi;
-    o->action_fov_deg = v.fovDeg;
-    o->action_hard_mount = v.hardMount ? 1 : 0;
-    o->action_shutter_deg = v.shutterDeg;
-    put3(o->mount_offset, L.conv.dirToHost(v.mountOffset) * L.conv.unitsPerMeter());
+    o->camera = (uint32_t)replayCamera(nullptr);
 }
 
 FPV_API fpv_result fpv_replay_set_options(const fpv_replay_options *o) {
     REPLAY_INIT();
     if (!o || o->struct_size < sizeof(fpv_replay_options))
         return setError(FPV_ERROR_INVALID_ARGUMENT, "options with struct_size set (fpv_replay_options_defaults)");
-    ReplayView v = replayView(o);
+    int camera = replayCamera(o);
     Settings &s = L.settings;
-    if (v.camera != s.replayCamera) L.replay.freeValid = false;  // the free camera starts at the chase's
-    s.replayCamera = v.camera;
-    s.actionCamera = v.cam.fileName;
-    s.stabilization = (int)v.mode;
-    s.actionUptilt = v.uptiltRad * 180.0f / kPi;
-    s.actionFov = std::fabs(v.fovDeg - v.cam.fov) < 0.05f ? -1.0f : v.fovDeg;
-    s.actionHardMount = v.hardMount;
-    s.actionShutter = v.shutterDeg;
-    // one of the overlay's positions if it is one, else the game's own
-    s.actionMount = -1;
-    if (length(v.mountOffset - v.cam.mountOffset) < 1e-3f) s.actionMount = 0;
-    for (int i = 1; i < kMountPositionCount && s.actionMount < 0; i++)
-        if (length(v.mountOffset - mountPosition(i).offset) < 1e-3f) s.actionMount = i;
-    s.actionOffset[0] = v.mountOffset.x, s.actionOffset[1] = v.mountOffset.y, s.actionOffset[2] = v.mountOffset.z;
+    if (camera != s.replayCamera) L.replay.freeValid = false;  // the free camera starts at the chase's
+    s.replayCamera = camera;
     saveSettings();
     return FPV_OK;
 }
@@ -1037,7 +829,7 @@ FPV_API fpv_result fpv_replay_sample(fpv_recording *r, double time, const fpv_re
     if (o && o->struct_size < sizeof(fpv_replay_options))
         return setError(FPV_ERROR_INVALID_ARGUMENT, "options with struct_size set (fpv_replay_options_defaults)");
     fpv_frame f;
-    sampleReplay(*r->rec, std::isfinite(time) ? time : 0.0, replayView(o), false, 0, f);
+    sampleReplay(*r->rec, std::isfinite(time) ? time : 0.0, replayCamera(o), false, 0, f);
     memcpy(frame, &f, std::min<size_t>(frame->struct_size, sizeof(f)));
     frame->struct_size = std::min<uint32_t>(frame->struct_size, sizeof(f));
     return FPV_OK;

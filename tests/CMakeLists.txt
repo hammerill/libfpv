@@ -57,10 +57,10 @@ target_link_libraries(fpv_log_tests PRIVATE Threads::Threads)
 add_test(NAME fpv_log_tests COMMAND fpv_log_tests)
 
 # Flight recording and replay, without the library: the format (old files
-# read by newer code), the recorder's flights and size limit, stabilization.
+# read by newer code), the recorder's flights and size limit.
 add_executable(fpv_replay_tests test_replay.cpp
   ${PROJECT_SOURCE_DIR}/src/client/replay/format.cpp ${PROJECT_SOURCE_DIR}/src/client/replay/recorder.cpp
-  ${PROJECT_SOURCE_DIR}/src/client/replay/recording.cpp ${PROJECT_SOURCE_DIR}/src/client/replay/stabilizer.cpp
+  ${PROJECT_SOURCE_DIR}/src/client/replay/recording.cpp
   ${PROJECT_SOURCE_DIR}/src/shared/util/fs.cpp ${PROJECT_SOURCE_DIR}/src/shared/util/log.cpp
   $<TARGET_OBJECTS:fpv_zstd>)
 target_include_directories(fpv_replay_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/client ${PROJECT_SOURCE_DIR}/src/shared

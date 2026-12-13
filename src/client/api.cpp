@@ -118,18 +118,9 @@ void loadSettings() {
         s.recordMemoryMinutes = std::clamp(j.value("recordMemoryMinutes", s.recordMemoryMinutes), 1.0f, 30.0f);
         s.recordDiskMb = std::clamp(j.value("recordDiskMb", s.recordDiskMb), 20, 20000);
         s.replayCamera = std::clamp(j.value("replayCamera", s.replayCamera), 0, 2);
+        if (s.replayCamera != FPV_CAMERA_FREE) s.replayCamera = FPV_CAMERA_FPV;  // 1 was the action camera
         s.freeCameraSpeed = std::clamp(j.value("freeCameraSpeed", s.freeCameraSpeed), 1.0f, 60.0f);
         s.freeMouse = std::clamp(j.value("freeMouse", s.freeMouse), 0.1f, 5.0f);
-        s.actionCamera = j.value("actionCamera", s.actionCamera);
-        s.stabilization = std::clamp(j.value("stabilization", s.stabilization), 0, 3);
-        s.actionMount = std::clamp(j.value("actionMount", s.actionMount), -1, kMountPositionCount - 1);
-        auto off = j.find("actionOffset");
-        if (off != j.end() && off->is_array() && off->size() == 3 && (*off)[0].is_number())
-            for (int i = 0; i < 3; i++) s.actionOffset[i] = std::clamp((*off)[i].get<float>(), -1.0f, 1.0f);
-        s.actionUptilt = std::min(j.value("actionUptilt", s.actionUptilt), 80.0f);
-        s.actionFov = std::min(j.value("actionFov", s.actionFov), 160.0f);
-        s.actionHardMount = j.value("actionHardMount", s.actionHardMount);
-        s.actionShutter = std::clamp(j.value("actionShutter", s.actionShutter), 0.0f, 360.0f);
 #if defined(LIBFPV_KAMIKAZE)
         s.kamikazeArmingDelay = std::clamp(j.value("kamikazeArmingDelay", s.kamikazeArmingDelay), 0.0f, 600.0f);
         s.kamikazeMinImpactSpeed = std::clamp(j.value("kamikazeMinImpactSpeed", s.kamikazeMinImpactSpeed), 0.1f, 30.0f);
@@ -208,14 +199,6 @@ void saveSettings() {
     j["replayCamera"] = s.replayCamera;
     j["freeCameraSpeed"] = s.freeCameraSpeed;
     j["freeMouse"] = s.freeMouse;
-    j["actionCamera"] = s.actionCamera;
-    j["stabilization"] = s.stabilization;
-    j["actionMount"] = s.actionMount;
-    j["actionOffset"] = {s.actionOffset[0], s.actionOffset[1], s.actionOffset[2]};
-    j["actionUptilt"] = s.actionUptilt;
-    j["actionFov"] = s.actionFov;
-    j["actionHardMount"] = s.actionHardMount;
-    j["actionShutter"] = s.actionShutter;
 #if defined(LIBFPV_KAMIKAZE)
     j["kamikazeArmingDelay"] = s.kamikazeArmingDelay;
     j["kamikazeMinImpactSpeed"] = s.kamikazeMinImpactSpeed;
@@ -477,7 +460,6 @@ fpv_result resetEverything() {
     std::string err;
     if (!materializePresets(err, true)) FPV_LOGW("presets: %s", err.c_str());
     reloadPresets("freestyler-5");  // the first-launch drone
-    loadActionCameras();
     applyRecorderSettings();
     saveSettings();
     recreateEeprom(true);
@@ -723,7 +705,6 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     for (auto &e : errors) FPV_LOGW("preset ignored: %s", e.c_str());
     if (L.presets.empty()) L.presets.push_back(builtinDefaultPreset());
     loadSettings();
-    loadActionCameras();
     for (auto &kv : L.settings.controlKeys) L.input.setControlKey(kv.first, kv.second);
     L.input.setKeyboardHover(L.settings.keyboardHover);
     L.input.setKeyboardThrottleExpo(L.settings.keyboardThrottleExpo);

@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "replay/format.h"
-#include "replay/stabilizer.h"
+#include "fpv_math.h"
 
 namespace fpv {
 
@@ -93,15 +93,6 @@ public:
             if (e.first > from && e.first <= to) fn(e.second);
     }
 
-    // The action camera's stabilized orientations for a mount and mode,
-    // over every pose sample (computed once per setting).
-    struct Stabilized {
-        std::string key;
-        std::vector<Quat> q;
-    };
-    const Stabilized &stabilized(const std::string &key, Quat mount, StabMode mode, const StabLens &lens);
-    Quat stabilizedAt(const Stabilized &s, double simTime) const;
-
     // the decoded streams, by time
     const std::vector<PoseSample> &samples() const { return m_samples; }
     const std::vector<rec::FrameRec> &frames() const { return m_frames; }
@@ -119,7 +110,6 @@ private:
     std::vector<rec::ChunkPtr> m_videoChunks;
     int m_videoChunk = -1;  // the one decoded into m_video
     std::vector<rec::VideoRec> m_video;
-    Stabilized m_stab;
 };
 
 }  // namespace fpv

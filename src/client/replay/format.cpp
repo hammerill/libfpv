@@ -269,21 +269,54 @@ bool unpackChunk(const Chunk &c, std::string &raw) {
 static const char kMagic[8] = {'L', 'I', 'B', 'F', 'P', 'V', 'R', '\0'};
 static const char kChunkMagic[4] = {'C', 'H', 'N', 'K'};
 
-bool writeRecording(const std::string &path, const std::string &headerJson, const std::vector<ChunkPtr> &chunks) {
+void putChunk(std::string &out, const Chunk &c) {
     Out o;
-    o.raw(kMagic, 8);
-    o.u32(kFormatVersion);
-    o.str(headerJson);
-    for (const ChunkPtr &c : chunks) {
-        o.raw(kChunkMagic, 4);
-        o.u8((uint8_t)c->kind);
-        o.u8(0), o.u8(0), o.u8(0);
-        o.f64(c->t0), o.f64(c->t1);
-        o.u32(c->rawSize);
-        o.u32((uint32_t)c->packed.size());
-        o.raw(c->packed.data(), c->packed.size());
+    o.raw(kChunkMagic, 4);
+    o.u8((uint8_t)c.kind);
+    o.u8(0), o.u8(0), o.u8(0);
+    o.f64(c.t0), o.f64(c.t1);
+    o.u32(c.rawSize);
+    o.u32((uint32_t)c.packed.size());
+    out += o.b;
+    out += c.packed;
+}
+
+bool writeRecording(const std::string &path, const std::string &headerJson, const std::vector<ChunkPtr> &chunks,
+                    const std::string &chunksBefore) {
+    fs::path to = pathFromUtf8(path), tmp = to;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        Out o;
+        o.raw(kMagic, 8);
+        o.u32(kFormatVersion);
+        o.str(headerJson);
+        f.write(o.b.data(), (std::streamsize)o.b.size());
+        if (!chunksBefore.empty()) {
+            std::ifstream in(pathFromUtf8(chunksBefore), std::ios::binary);
+            if (!in) return false;
+            std::vector<char> buf(1u << 16);
+            while (in) {
+                in.read(buf.data(), (std::streamsize)buf.size());
+                if (in.gcount() > 0) f.write(buf.data(), in.gcount());
+            }
+        }
+        std::string c;
+        for (const ChunkPtr &p : chunks) {
+            c.clear();
+            putChunk(c, *p);
+            f.write(c.data(), (std::streamsize)c.size());
+        }
+        if (!f) return false;
     }
-    return writeFileAtomic(pathFromUtf8(path), o.b);
+    std::error_code ec;
+    fs::rename(tmp, to, ec);
+    if (ec) {
+        fs::remove(to, ec);
+        fs::rename(tmp, to, ec);
+    }
+    return !ec;
 }
 
 bool readRecording(const std::string &path, std::string &headerJson, std::vector<ChunkPtr> &chunks,
