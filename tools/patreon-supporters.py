@@ -11,7 +11,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-MIN_CENTS = 500  # the 5 EUR/month tier and above, not the 1.50 one
+MIN_CENTS = 300  # the 3 EUR/month tier and above, not the 1.50 one
 API = "https://www.patreon.com/api/oauth2/v2"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 README = os.path.join(ROOT, "README.md")
