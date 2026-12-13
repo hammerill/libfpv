@@ -82,10 +82,18 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
           cp LICENSE build/web/web/libfpv.LICENSE.txt
-          # rrsync on the VPS maps / to the site's folder
-          rsync -rtvz --delete-after --delay-updates \
-            -e "ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes" \
-            build/web/web/ deploy@hammerill.com:/
+          # rrsync on the VPS maps / to the site's folder.
+          # Runners have no IPv6, so force IPv4 (otherwise a failed IPv4
+          # connect is reported as the IPv6 "Network is unreachable").
+          # A sync is safe to rerun, so retry any failure.
+          for i in 1 2 3 4 5; do
+            rsync -rtvz --delete-after --delay-updates \
+              -e "ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o AddressFamily=inet -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4" \
+              build/web/web/ deploy@hammerill.com:/ && exit 0
+            echo "rsync failed (attempt $i/5), retrying in $((i * 15))s" >&2
+            sleep $((i * 15))
+          done
+          exit 1
 
       - name: Tag
         if: needs.version.outputs.new == 'true'
