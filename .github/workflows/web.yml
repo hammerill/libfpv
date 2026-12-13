@@ -85,13 +85,16 @@ jobs:
           # rrsync on the VPS maps / to the site's folder.
           # Runners have no IPv6, so force IPv4 (otherwise a failed IPv4
           # connect is reported as the IPv6 "Network is unreachable").
-          # A sync is safe to rerun, so retry any failure.
-          for i in 1 2 3 4 5; do
+          # A sync is safe to rerun, so retry any failure, backing off
+          # 30s, 1m, 2m, 4m, 8m, 10m (~25 min): drops can outlast minutes.
+          for i in 1 2 3 4 5 6 7; do
             rsync -rtvz --delete-after --delay-updates \
               -e "ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o AddressFamily=inet -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4" \
               build/web/web/ deploy@hammerill.com:/ && exit 0
-            echo "rsync failed (attempt $i/5), retrying in $((i * 15))s" >&2
-            sleep $((i * 15))
+            [ "$i" -eq 7 ] && break
+            delay=$((30 << (i - 1))); [ "$delay" -gt 600 ] && delay=600
+            echo "rsync failed (attempt $i/7), retrying in ${delay}s" >&2
+            sleep "$delay"
           done
           exit 1
 
