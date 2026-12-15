@@ -281,7 +281,7 @@ deletes its text as well.
 
 A real quad's `diff all` comes over the same way: save it as
 `eeprom/<quad>.diff.txt` (`<quad>` is the preset's file name, e.g.
-`freestyler-5`). libfpv imports it as Import & CLI does (hardware lines
+`freestyler-5`). libfpv imports it as the CLI tab does (hardware lines
 left out, ARM moved to AUX1) the next time the quad is loaded.
 
 ## Limits

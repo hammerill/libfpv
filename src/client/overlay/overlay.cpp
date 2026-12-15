@@ -2395,12 +2395,12 @@ void Overlay::configuratorConnection() {
 #if defined(__EMSCRIPTEN__)
         ImGui::TextWrapped(
             "Betaflight Configurator cannot connect to a game running in a web browser: browsers do not let a page "
-            "accept connections. Every setting is still Betaflight's own: use the other tabs, the Betaflight CLI or "
-            "a `diff all` in Import & CLI, or the desktop version of this game for the Configurator.");
+            "accept connections. Every setting is still Betaflight's own: use the other tabs, the CLI tab (the "
+            "Betaflight CLI, or paste a `diff all`), or the desktop version of this game for the Configurator.");
 #elif defined(__vita__)
         ImGui::TextWrapped(
             "Betaflight Configurator cannot connect to this game. Every setting is still Betaflight's own: use the "
-            "other tabs, the Betaflight CLI or a `diff all` in Import & CLI.");
+            "other tabs or the CLI tab (the Betaflight CLI, or paste a `diff all`).");
 #else
         ImGui::TextWrapped("The Configurator connection is disabled by the game.");
 #endif
@@ -3327,7 +3327,7 @@ void Overlay::buildUi() {
                                      {"Rates", &Overlay::tabRates},
                                      {"Tuning", &Overlay::tabTuning},
                                      {"OSD", &Overlay::tabOsd},
-                                     {"Import & CLI", &Overlay::tabImport},
+                                     {"CLI", &Overlay::tabImport},
                                      {"Camera & sound", &Overlay::tabCamera},
                                      {"Replay", &Overlay::tabReplay},
                                      {"Controls", &Overlay::tabControls},

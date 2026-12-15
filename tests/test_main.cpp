@@ -886,7 +886,7 @@ void testDefaultDiff() {
 
 // Each quad's configuration is kept as text next to its EEPROM, for a build
 // with another EEPROM layout (docs/VITA.md). One such build's text is
-// imported here once, as it is; a real quad's diff as Import & CLI does.
+// imported here once, as it is; a real quad's diff as the CLI tab does.
 void testDiffTransfer() {
 #if defined(__EMSCRIPTEN__)
     // a browser keeps no diffs: its storage is never copied to another build

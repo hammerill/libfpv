@@ -161,7 +161,7 @@ Nothing changes: forward the same events as on the desktop.
   for the game when its canvas fills the page), F5, F12, Ctrl+W, Ctrl+T and
   Ctrl+N. Esc leaves fullscreen and mouse capture, so do not make it quit.
 - **Pasting** a `diff all` into the overlay: Ctrl+V in a text field, or the
-  Paste button in F8 > Import & CLI. The browser asks the player once
+  Paste button in the F8 > CLI tab. The browser asks the player once
   whether the page may read the clipboard. Copy buttons write to the
   system clipboard.
 
@@ -216,7 +216,7 @@ from a `file://` URL.
   connections. `fpv_configurator_get_info` reports it disabled, and the
   overlay's Configurator tab tells the player where to turn instead: every
   setting the overlay shows is Betaflight's own, the Betaflight CLI is in
-  F8 > Import & CLI, and a real quad's `diff all` can be pasted there.
+  F8 > CLI, and a real quad's `diff all` can be pasted there.
 - **Saved settings belong to one browser.** Clearing the site's data (or a
   private window) starts from defaults.
 - **Players pick the radio up by moving it**, as described above.
