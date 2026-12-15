@@ -270,7 +270,9 @@ public:
     std::vector<RawDevice> devicesSnapshot();
     // Mapping access for the setup wizard (any thread).
     bool getMapping(const std::string &guid, DeviceMapping &out);
-    void setMapping(const DeviceMapping &m);  // persists to data dir
+    // Persists to the data dir; with save false (an edit still in progress,
+    // such as a slider being dragged) it is used but kept in memory only.
+    void setMapping(const DeviceMapping &m, bool save = true);
     void forgetMapping(const std::string &guid);
     void forgetAllMappings();
     // The device to fly with (persisted); an empty guid picks automatically:

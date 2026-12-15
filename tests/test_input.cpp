@@ -113,6 +113,15 @@ int main() {
         InputManager reread;
         reread.setDataDir(dir.string());
         CHECK(reread.getMapping(r.guid, back) && back.channels[kAux2].analog, "range kept in the mappings file");
+        // an edit in progress (a slider being dragged) flies, unsaved
+        aux2.max = 0.5f;
+        im.setMapping(m, false);
+        devices[0].axes[5] = 0.5f;
+        im.update(2.3, 0.01f, out, lost);
+        CHECK(out[kAux2] > 0.95f, "unsaved edit used: the new high end, got %.2f", out[kAux2]);
+        InputManager reread2;
+        reread2.setDataDir(dir.string());
+        CHECK(reread2.getMapping(r.guid, back) && back.channels[kAux2].max == 1.0f, "unsaved edit not in the file");
     }
     fs::remove_all(dir);
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

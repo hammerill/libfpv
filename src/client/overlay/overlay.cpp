@@ -847,7 +847,9 @@ void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
                                                "AUX2", "AUX3",  "AUX4",     "AUX5", "AUX6"};
     const int axes = (int)d.axes.size(), buttons = (int)d.buttons.size();
     const double now = ImGui::GetTime();
-    bool changed = false;
+    // changed: saved to the mappings file at once. editing: a slider being
+    // dragged, kept in memory only until it is let go (then saved).
+    bool changed = false, editing = false;
     ImGui::TextDisabled("Your radio sends its sticks, switches and knobs as numbered axes and buttons; its mixer "
                         "decides which. Detect, then move the control, to find it.");
     for (int c = 0; c < kChannelCount; c++) {
@@ -904,11 +906,18 @@ void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
             const char **kinds = b.axis >= 0 ? axisKinds : buttonKinds;
             bool &flag = b.axis >= 0 ? b.analog : b.toggle;
             int k = flag ? 1 : 0;
+            auto setKind = [&](int i) {
+                flag = i == 1;
+                // A switch's ends are its rest and "on" positions, not the
+                // axis' ends: a range starts from the whole axis, as Detect's.
+                if (b.axis >= 0 && b.analog) b.min = -1, b.center = 0, b.max = 1;
+                changed = true;
+            };
             int kp = ui::comboPick("Type", 2, k);
-            if (kp >= 0 && kp != k) flag = kp == 1, changed = true;
+            if (kp >= 0 && kp != k) setKind(kp);
             if (ui::beginCombo("Type", kinds[k])) {
                 for (int i = 0; i < 2; i++)
-                    if (ui::selectable(kinds[i], i == k) && i != k) flag = i == 1, changed = true;
+                    if (ui::selectable(kinds[i], i == k) && i != k) setKind(i);
                 ImGui::EndCombo();
             }
             if (b.axis >= 0 && b.analog)
@@ -919,9 +928,13 @@ void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
             const float raw = b.axis < axes ? d.axes[b.axis] : 0.0f;
             ImGui::TextDisabled("Now reads %.2f (from -1 to 1).", raw);
             changed |= ui::checkbox("Inverted", &b.inverted);
-            changed |= ui::sliderFloat("Low end", &b.min, -1.0f, 1.0f, "%.2f");
-            if (c < kAux1 || b.analog) changed |= ui::sliderFloat("Centre", &b.center, -1.0f, 1.0f, "%.2f");
-            changed |= ui::sliderFloat("High end", &b.max, -1.0f, 1.0f, "%.2f");
+            auto slider = [&](const char *name, float *v) {
+                editing |= ui::sliderFloat(name, v, -1.0f, 1.0f, "%.2f");
+                changed |= ImGui::IsItemDeactivatedAfterEdit();
+            };
+            slider("Low end", &b.min);
+            if (c < kAux1 || b.analog) slider("Centre", &b.center);
+            slider("High end", &b.max);
             if (b.max - b.min < 0.05f) {  // keep the range usable
                 b.max = std::min(1.0f, b.min + 0.05f);
                 b.min = b.max - 0.05f;
@@ -933,7 +946,7 @@ void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
         }
         ImGui::PopID();
     }
-    if (changed) in.setMapping(m);
+    if (changed || editing) in.setMapping(m, changed);
 }
 
 }  // namespace

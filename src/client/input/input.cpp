@@ -184,7 +184,7 @@ bool InputManager::getMapping(const std::string &guid, DeviceMapping &out) {
     return false;
 }
 
-void InputManager::setMapping(const DeviceMapping &mapping) {
+void InputManager::setMapping(const DeviceMapping &mapping, bool save) {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = std::find_if(m_mappings.begin(), m_mappings.end(), [&](auto &m) { return m.guid == mapping.guid; });
     if (it != m_mappings.end()) {
@@ -193,7 +193,7 @@ void InputManager::setMapping(const DeviceMapping &mapping) {
         m_mappings.push_back(mapping);
     }
     m_toggleGuid.clear();  // toggles start off with the new mapping
-    saveMappings();
+    if (save) saveMappings();
 }
 
 void InputManager::forgetMapping(const std::string &guid) {
