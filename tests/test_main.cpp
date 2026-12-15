@@ -2900,8 +2900,9 @@ static int rayDeckCast(void *, const float o[3], const float d[3], float maxD, f
 }
 
 // A game's frame. Windows' sleeps end on its 15.6 ms timer tick, which made
-// the 12-24 ms frames below 15.6 and 31.2 ms ones (25 ms on average), so there
-// the high-resolution timer of the simulation's thread (PreciseSleeper).
+// the 12-24 ms frames below 15.6 and 31.2 ms ones (25 ms on average), so on
+// Windows it sleeps on a high-resolution waitable timer, as the simulation's
+// thread does (PreciseSleeper).
 static void sleepFrame(double seconds) {
 #if defined(_WIN32)
 #  ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION

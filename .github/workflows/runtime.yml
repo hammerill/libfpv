@@ -177,10 +177,6 @@ jobs:
     timeout-minutes: 120
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      # Fails on Windows in every build, in-process too (the drone creeps
-      # 0.19-0.27 m on moving platforms in threaded timing, 0.05 m on Linux):
-      # a Windows timing issue of its own, not the runtime's.
-      LIBFPV_TEST_SKIP: perch_moving_threaded
     defaults:
       run:
         shell: pwsh
