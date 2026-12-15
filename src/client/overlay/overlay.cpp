@@ -304,6 +304,9 @@ bool Overlay::fontTexture(fpv_texture &out) {
 void Overlay::setOpen(bool open) {
     if (open == m_open) return;
     m_open = open;
+    // the Configurator hint counts from the first close of the session (or
+    // the next one, if the overlay opens again before it shows)
+    m_closedFor = open || m_configuratorHinted ? -1.0f : 0.0f;
     if (open) {
         m_bf.invalidate();
         dropBacklog();
@@ -2274,8 +2277,8 @@ void Overlay::configuratorConnection() {
     ImGui::Text("Connected: %s", info.client_count > 0 ? "yes" : "no");
     sectionTitle("Connect Betaflight Configurator");
     ImGui::TextWrapped("1. Open Betaflight Configurator (app.betaflight.com).");
-    ImGui::TextWrapped("2. In Options, enable \"manual connection mode\".");
-    ImGui::TextWrapped("3. Choose \"Manual Selection\", enter %s as the port and press Connect.", info.url);
+    ImGui::TextWrapped("2. In Options, enable \"Expert mode\", then \"manual connection mode\".");
+    ImGui::TextWrapped("3. Choose \"Manual Selection\", enter %s as the Port and press Connect.", info.url);
     ImGui::TextWrapped("Everything you change there is the same configuration as this overlay. Keep the motor "
                        "protocol on DShot (or PWM) and ARM on AUX1.");
     if (ImGui::Button("Reboot Betaflight")) {
@@ -2305,8 +2308,8 @@ void Overlay::tabConfiguratorLan(const fpv_configurator_info &info, const Config
     ImGui::Indent();
     ImGui::TextWrapped("websocat -E -b ws-l:127.0.0.1:%d %s", info.port, info.url);
     ImGui::Unindent();
-    ImGui::TextWrapped("2. Open app.betaflight.com. In Options, enable \"manual connection mode\", choose \"Manual "
-                       "Selection\" and enter ws://localhost:%d as the port.", info.port);
+    ImGui::TextWrapped("2. Open app.betaflight.com. In Options, enable \"Expert mode\", then \"manual connection "
+                       "mode\", choose \"Manual Selection\" and enter ws://localhost:%d as the port.", info.port);
     ImGui::TextWrapped("3. Press Connect.");
     ImGui::TextWrapped("Everything you change there is the same configuration as this overlay. Keep the motor "
                        "protocol on PWM and ARM on AUX1.");
@@ -2574,7 +2577,8 @@ enum HintId {
     kHintPilotView,
     kHintNoRespawn,
     kHintBombSwitches,
-    kHintAbandoned
+    kHintAbandoned,
+    kHintConfigurator
 };
 struct HintDef {
     const char *name;  // Settings::hintsSeen
@@ -2598,8 +2602,11 @@ static const HintDef kHints[] = {
     {"bomb_switches", 9, 2.0f},
     // only from the game (fpv_overlay_show_notice), each time it abandons a drone
     {"abandoned", FPV_OVERLAY_NOTICE_ABANDONED, 1e30f},
+    // 1 s after the overlay's first close in a session, where the
+    // Configurator can connect; its box only lingers, nothing to fix
+    {"configurator", FPV_OVERLAY_NOTICE_CONFIGURATOR, 1.0f},
 };
-static_assert(std::size(kHints) == 9, "Overlay::kHintCount");
+static_assert(std::size(kHints) == 10, "Overlay::kHintCount");
 constexpr int kArmRefusalsHint = 5;
 constexpr float kHintLinger = 10.0f;
 constexpr float kNoticeLinger = 5.0f;  // fpv_overlay_show_notice
@@ -2639,6 +2646,7 @@ void Overlay::updateHints(float dt) {
     Lib &L = lib();
     bool bombMissing = L.initialized && L.input.status().bombSwitchesMissing;
     m_bombSwitchesMissingFor = bombMissing ? m_bombSwitchesMissingFor + dt : 0.0f;
+    if (m_closedFor >= 0) m_closedFor += dt;
     const Lib::HintTimers &h = L.hints;
     bool live = L.initialized && L.droneExists;
     for (int i = 0; i < kHintCount; i++) {
@@ -2651,9 +2659,16 @@ void Overlay::updateHints(float dt) {
         case kHintSignalLost: t = h.signalLost; break;
         case kHintPilotView: t = h.pilotViewUsed ? 0 : h.backInFpv; break;
         case kHintBombSwitches: t = m_bombSwitchesMissingFor; break;
+        case kHintConfigurator: t = m_closedFor; break;
         }
         bool on = live && t > kHints[i].after;
+        if (i == kHintConfigurator)  // with or without a drone
+            on = L.initialized && !(L.config.flags & FPV_INIT_NO_CONFIGURATOR) && t > kHints[i].after;
         if (on && i == kHintPilotView) L.hints.backInFpv = -1;  // once per round of views
+        if (on && i == kHintConfigurator) {  // once a session
+            m_closedFor = -1;
+            m_configuratorHinted = true;
+        }
         if (on && !m_hint[i] && !hintSeen(kHints[i].name)) {
             m_hint[i] = true;
             if (i == kHintArming) m_armingWhy = h.armingWhy;
@@ -2744,6 +2759,11 @@ void Overlay::hintText(int hint) {
                            "again to launch a new one where you stand. To take the goggles off and keep flying it "
                            "later, use F instead.");
         break;
+    case kHintConfigurator:
+        ImGui::TextWrapped("Did you know that you could tune your virtual drone in the real Betaflight Configurator? "
+                           "Go to %s > Configurator for more details.",
+                           key);
+        break;
     case kHintPilotView:
         ImGui::TextWrapped("Take the goggles off: F (or your platform's pilot view button) brings you back to your "
                            "character while the drone stays where it is, just like taking real FPV goggles off. "
@@ -2811,6 +2831,9 @@ void Overlay::hintSection(int hint) {
         if (drone && !cheatsLocked() && ImGui::SmallButton("Respawn")) respawnDrone();
         if (drone && !cheatsLocked()) ImGui::SameLine();
         if (ImGui::SmallButton("Controls")) m_requestTab = &Overlay::tabControls;
+        break;
+    case kHintConfigurator:
+        if (ImGui::SmallButton("Configurator")) m_requestTab = &Overlay::tabConfigurator;
         break;
     case kHintSignalLost:
         if (cheatsLocked()) break;

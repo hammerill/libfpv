@@ -910,7 +910,8 @@ int main(int argc, char **argv) {
                 if (noticeKeys && down && !e.key.repeat && (e.key.key == SDLK_F7 || e.key.key == SDLK_F6)) {
                     static const int kHints[] = {FPV_OVERLAY_NOTICE_SIGNAL_LOST, FPV_OVERLAY_NOTICE_ARMING,
                                                  FPV_OVERLAY_NOTICE_UPSIDE_DOWN, FPV_OVERLAY_NOTICE_CRASHED,
-                                                 FPV_OVERLAY_NOTICE_BATTERY_EMPTY, FPV_OVERLAY_NOTICE_PILOT_VIEW};
+                                                 FPV_OVERLAY_NOTICE_BATTERY_EMPTY, FPV_OVERLAY_NOTICE_PILOT_VIEW,
+                                                 FPV_OVERLAY_NOTICE_CONFIGURATOR};
                     static int nextHint = 0;
                     if (e.key.key == SDLK_F7) {
                         fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_RUNTIME_MISSING);

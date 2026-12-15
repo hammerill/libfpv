@@ -1819,7 +1819,12 @@ enum fpv_overlay_notice {
      * respawn key held): the drone lost its radio link, dropped, and stays
      * where it fell; the launch key launches a new one where the pilot
      * stands. The game shows it with fpv_overlay_show_notice. */
-    FPV_OVERLAY_NOTICE_ABANDONED = 10
+    FPV_OVERLAY_NOTICE_ABANDONED = 10,
+    /* "Did you know": the drone can be tuned in the real Betaflight
+     * Configurator (F8 > Configurator). 1 s after the overlay is closed for
+     * the first time in a session; never where the Configurator can't
+     * connect (web builds, FPV_INIT_NO_CONFIGURATOR). */
+    FPV_OVERLAY_NOTICE_CONFIGURATOR = 11
 #if defined(LIBFPV_KAMIKAZE)
     ,
     /* "Bomb switches": the game's radio setup includes them

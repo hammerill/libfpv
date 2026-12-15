@@ -167,8 +167,12 @@ private:
 
     // per kHints entry: its situation happened, not yet acknowledged; and
     // how long its box stays up with the overlay closed, s
-    static constexpr int kHintCount = 9;
+    static constexpr int kHintCount = 10;
     float m_bombSwitchesMissingFor = 0;  // s, the bomb switches hint
+    // s closed since the overlay's first close this session, the
+    // Configurator hint (-1: not counting; it shows once a session at most)
+    float m_closedFor = -1;
+    bool m_configuratorHinted = false;
     bool m_hint[kHintCount] = {};
     float m_hintToast[kHintCount] = {};
     std::string m_armingWhy;  // the won't arm hint: Betaflight's flags then
