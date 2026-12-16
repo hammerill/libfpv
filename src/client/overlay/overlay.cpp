@@ -545,6 +545,7 @@ void Overlay::tabFly() {
         }
     }
     windSection();
+    gravitySection();
     pilotSection();
     sectionTitle("Input");
     InputStatus st = L.input.status();
@@ -675,6 +676,31 @@ void Overlay::windSection() {
     else if (shelter > 0.2f)
         ImGui::TextDisabled("In the lee of obstacles: %.0f%% of the wind held off, gustier.",
                             std::min(shelter, 1.0f) * 100);
+}
+
+// A factor on the game's gravity, for a quad that feels floaty (or heavy).
+void Overlay::gravitySection() {
+    Lib &L = lib();
+    sectionTitle("Gravity");
+    bool locked = cheatsLocked();
+    float scale = effGravityScale();
+    ImGui::BeginDisabled(locked);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+    ui::sliderFloat("Gravity", locked ? &scale : &L.settings.gravityScale, kGravityScaleMin, kGravityScaleMax,
+                    "%.2fx");
+    bool changed = ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SameLine();
+    if (ImGui::SmallButton("1x")) {
+        L.settings.gravityScale = 1.0f;
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    if (locked) lockedNote();
+    if (changed && !locked) saveSettings();
+    float g = length(L.effGravity());
+    ImGui::TextDisabled("%.2f m/s^2 at the drone. Above 1x the quad drops faster and feels less floaty; it needs "
+                        "more throttle to hover.",
+                        g);
 }
 
 // The setup wizard in progress (the full one in the Radio tab, the bomb

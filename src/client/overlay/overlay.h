@@ -62,6 +62,7 @@ private:
     void buildUi();
     void tabFly();
     void windSection();
+    void gravitySection();
     void cheatsSection();
     void bombSwitchesPrompt(const InputStatus &st);
     void pilotSection();

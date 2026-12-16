@@ -2463,6 +2463,21 @@ the public API's `struct_size` rule), a way to find and load plugins on
 every platform (the web and the Vita link statically, so there a plugin is
 a build option), and hooks for the frame, the overlay and the server.
 
+### D54. The player's gravity factor
+
+**Decision.** F8 > Fly > Gravity scales the gravity the server gets
+(`Settings::gravityScale`, 0.5x to 2x, 1x by default, saved in
+`settings.json`). It multiplies the game's own gravity
+(`fpv_world_set_gravity`), so a planet's or the Moon's gravity scales too.
+Its direction (`gravityUp()`) does not change. Cheats off locks it to 1x,
+like the wind strength.
+
+**Why.** Some players still find a quad floaty after D25, or prefer a
+heavier feel in a given game. A factor tunes that without touching the
+quad's physics or the game's gravity, and leaves the default realistic.
+
+**Reversing it.** Drop the setting; the server gets `Lib::gravity` again.
+
 ## Platforms
 
 ### Adding a platform: the player's data folder

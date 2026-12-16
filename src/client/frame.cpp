@@ -594,7 +594,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         refreshRaycastProxies(cur);
         refreshVideoProbe(cur);
     }
-    L.server->setGravity(L.gravity);
+    L.server->setGravity(L.effGravity());
     refreshWind(cur, frameDt);
     refreshHearing(cur, pos, hearsFromPilot(), frameDt);
 

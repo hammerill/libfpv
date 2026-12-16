@@ -835,7 +835,8 @@ While it is off, libfpv keeps the flight real, whatever the player chose
 before:
 
 - props, motors and the VTX take damage, the battery drains, the RC link is
-  simulated, and the wind blows at the weather's strength (1x);
+  simulated, the wind blows at the weather's strength (1x) and gravity is
+  the game's (1x);
 - the video feed's noise and resolution effects are on, where the game draws
   the feed;
 - no replay while the drone is armed (`fpv_replay_play` returns
@@ -1473,6 +1474,11 @@ line-of-sight cameras keep their up against it.
 GPS and the barometer still measure height along the coordinate system's up.
 Spawn and `fpv_drone_reset` take the rotation you give: give a planet's
 drone its local up, or it starts tilted.
+
+The player can scale it (F8 > Fly > Gravity, 0.5x to 2x, saved in
+`settings.json`), for a quad that feels too floaty. Keep giving the game's
+real gravity: libfpv applies the factor on top. With cheats off
+([Cheats](#cheats)) the factor is locked to 1x.
 
 ## The About tab: `host_title`, `host_name`, `host_build`, `host_url`
 

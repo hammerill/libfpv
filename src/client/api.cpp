@@ -92,6 +92,7 @@ void loadSettings() {
         s.keyboardYawExpo = std::clamp(j.value("keyboardYawExpo", s.keyboardYawExpo), 0.5f, 20.0f);
         s.windEnabled = j.value("windEnabled", s.windEnabled);
         s.windStrength = std::clamp(j.value("windStrength", s.windStrength), 0.0f, 2.0f);
+        s.gravityScale = std::clamp(j.value("gravityScale", s.gravityScale), kGravityScaleMin, kGravityScaleMax);
         s.batteryDrain = j.value("batteryDrain", s.batteryDrain);
         s.damage = j.value("damage", s.damage);
         s.bootLogoOnSpawn = j.value("bootLogoOnSpawn", s.bootLogoOnSpawn);
@@ -179,6 +180,7 @@ void saveSettings() {
               {"keyboardYawExpo", s.keyboardYawExpo},
               {"windEnabled", s.windEnabled},
               {"windStrength", s.windStrength},
+              {"gravityScale", s.gravityScale},
               {"batteryDrain", s.batteryDrain},
               {"damage", s.damage},
               {"bootLogoOnSpawn", s.bootLogoOnSpawn},
@@ -420,6 +422,8 @@ bool effDamage() { return cheatsLocked() || lib().settings.damage; }
 bool effRcLink() { return cheatsLocked() || lib().settings.rcLink; }
 bool effWindEnabled() { return cheatsLocked() || lib().settings.windEnabled; }
 float effWindStrength() { return cheatsLocked() ? 1.0f : lib().settings.windStrength; }
+float effGravityScale() { return cheatsLocked() ? 1.0f : lib().settings.gravityScale; }
+Vec3 Lib::effGravity() const { return gravity * effGravityScale(); }
 bool effVideoNoise() { return cheatsLocked() || lib().settings.videoNoise; }
 bool effVideoResolution() { return cheatsLocked() || lib().settings.videoResolution; }
 
@@ -1287,7 +1291,7 @@ FPV_API fpv_result fpv_world_set_gravity(const float gravity[3]) {
         if (!finite(g)) return setError(FPV_ERROR_INVALID_ARGUMENT, "gravity is not finite");
     }
     L.gravity = g;
-    L.server->setGravity(g);
+    L.server->setGravity(L.effGravity());
     return FPV_OK;
 }
 

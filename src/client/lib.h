@@ -37,6 +37,9 @@ class AudioSynth;
 // FPV and chase views, from the pilot in the LOS and pilot views.
 enum class HearFrom { Auto = 0, Drone = 1, Pilot = 2 };
 
+// Settings::gravityScale's range (the overlay slider's, loadSettings clamps to it)
+constexpr float kGravityScaleMin = 0.5f, kGravityScaleMax = 2.0f;
+
 struct Settings {
     std::string preset;          // file name of the selected preset
     int overlayToggleKey = FPV_KEY_F8;
@@ -60,6 +63,7 @@ struct Settings {
     float keyboardYawExpo = kDefaultKeyboardYawExpo;            // 1/s, see InputManager
     bool windEnabled = true;  // the game's wind, sources and blasts move the air
     float windStrength = 1.0f;  // scales the weather's wind, 0..2
+    float gravityScale = 1.0f;  // scales the game's gravity, 0.5..2 (a floaty quad drops faster above 1)
     bool batteryDrain = true;   // off: FPV_SIM_NO_BATTERY_DRAIN
     bool damage = true;         // off: FPV_SIM_NO_DAMAGE
     bool bootLogoOnSpawn = false;  // Betaflight's boot logo on every spawn (Configurator tab)
@@ -241,6 +245,9 @@ struct Lib {
 
     // fpv_world_set_gravity, internal frame, m/s^2; gravityUp() is against it
     Vec3 gravity{0, -9.81f, 0};
+    // what the server gets: the game's gravity times the player's
+    // gravityScale (effGravityScale); gravityUp() doesn't change with it
+    Vec3 effGravity() const;
     Vec3 gravityUp() const {
         float g = length(gravity);
         return g > 1e-6f ? gravity / -g : Vec3{0, 1, 0};
@@ -445,6 +452,7 @@ bool effDamage();
 bool effRcLink();
 bool effWindEnabled();
 float effWindStrength();
+float effGravityScale();
 bool effVideoNoise();
 bool effVideoResolution();
 // Cheats changed (or the game's support): re-apply what they lock.
