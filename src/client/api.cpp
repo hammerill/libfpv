@@ -422,7 +422,11 @@ bool effDamage() { return cheatsLocked() || lib().settings.damage; }
 bool effRcLink() { return cheatsLocked() || lib().settings.rcLink; }
 bool effWindEnabled() { return cheatsLocked() || lib().settings.windEnabled; }
 float effWindStrength() { return cheatsLocked() ? 1.0f : lib().settings.windStrength; }
-float effGravityScale() { return cheatsLocked() ? 1.0f : lib().settings.gravityScale; }
+// cheats off: heavier only (1x or more), never floatier than the game
+float effGravityScale() {
+    float s = lib().settings.gravityScale;
+    return cheatsLocked() ? std::max(s, 1.0f) : s;
+}
 Vec3 Lib::effGravity() const { return gravity * effGravityScale(); }
 bool effVideoNoise() { return cheatsLocked() || lib().settings.videoNoise; }
 bool effVideoResolution() { return cheatsLocked() || lib().settings.videoResolution; }

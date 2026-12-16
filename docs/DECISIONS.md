@@ -1862,7 +1862,7 @@ pixels tall at 1080p, but each step of a ladder is now a blend instead of
 a snap. In both renderers
 (`fpv_video_gl3.h`, `fpv_video_gl2.h`) the signal shader is built as three
 programs, one per mode (lens only, analog, digital; the camera's sensor is
-a fourth), not one that branches
+a fourth, the link's noise a fifth), not one that branches
 on the mode: as one, ANGLE's Direct3D 11 backend (Chrome and Edge on
 Windows) hands FXC a shader too big for it, and the browser's GPU process
 dies of a stack overflow while compiling it (found on an Intel UHD laptop,
@@ -1874,6 +1874,38 @@ so a fallback can't render either: in Emscripten builds even state queries
 such as `glGetVertexAttribiv` throw on it (sm64ex-fpv's page crashed with
 "Cannot read properties of null (reading 'length')"), which is why the
 shader itself has to stay small enough.
+
+Twice the raster (2026-12). Even with the sensor and the sharp scaler the
+picture still read as blocky: a 720 × 240 field, bobbed, is a block of
+about 2.7 × 4.5 screen pixels at 1080p, and every edge in the picture
+showed those blocks, the more so with each commit that sharpened the
+feed. Now an analog field with the resolution effect is drawn at twice
+its samples and lines each way (1440 × 480 NTSC, 1440 × 576 PAL;
+`FPV_VIDEO_GL3_UP` and its siblings, 2), and the camera's sensor at twice
+its pixels (1920 × 960, 1920 × 1152). A field line's two rows read the
+sensor's two frame lines it integrates, one each, so the picture gets the
+frame's vertical detail while the field keeps its timing and its bob. The
+link's bandwidth (`luma_cycles`, `chroma_cycles`) is a filter in picture
+units and stays as it is: the doubling removes the blocks, not the
+softness. What the signal itself carries stays at the signal's own
+samples and lines: the OSD chip's pixels (a font pixel 4 × 2 of the
+raster's, its 2 × 1 at 720 × 240 scaled exactly 2×), the grain, the
+clicks, the snow, the colour speckle, the tears and the ESC stripes are
+all computed at the sample's centre and the field line, the same over
+each 2 × 2 block, so the noise looks as it did and is no finer.
+Computing them in the field's shader would have run the noise's 30-odd
+hashes at every pixel of the larger raster, four times the work for the
+same values, so a pass of its own (signal `MODE 4`) draws them once a
+field at the signal's samples and total lines (1440 × 263 NTSC: grain,
+colour speckle and snow on the left half, the FM click over each sample on
+the right), and the field reads two texels a pixel. A click depends on the
+picture's brightness under it, so the pass stores the click's random draw
+and the field compares it with the brightness; where two clicks overlap,
+the one more likely to fire is kept (they used to add up). The field's
+shader got smaller too, which matters for ANGLE and ps_3_0's 1024 slots.
+With the resolution effect off the field reads the same texture at the
+sample under the pixel, so the noise is at the signal's 720 samples there
+too.
 
 Both effects are on by default (settings `videoNoise`,
 `videoResolution`; first off, turned on by default in 2026-11 so new
@@ -2469,8 +2501,10 @@ a build option), and hooks for the frame, the overlay and the server.
 (`Settings::gravityScale`, 0.5x to 2x, 1x by default, saved in
 `settings.json`). It multiplies the game's own gravity
 (`fpv_world_set_gravity`), so a planet's or the Moon's gravity scales too.
-Its direction (`gravityUp()`) does not change. Cheats off locks it to 1x,
-like the wind strength.
+Its direction (`gravityUp()`) does not change. Cheats off keeps it at 1x
+or above: a heavier quad is harder to fly, never easier, so it stays
+fair; below 1x (a floatier quad) is a cheat. A saved factor under 1x
+counts as 1x while cheats are off.
 
 **Why.** Some players still find a quad floaty after D25, or prefer a
 heavier feel in a given game. A factor tunes that without touching the

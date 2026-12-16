@@ -174,7 +174,9 @@ game doesn't pass the flag) `flags` is 0 and the FPV view is drawn as above.
   picture is drawn at the feed's resolution and at the camera's aspect, with
   black bars like in goggles: a 4:3 camera on a 16:9 screen gets bars at the
   sides. Analog is 720 samples by 240 (NTSC) or 288 (PAL) lines per field,
-  interlaced and shown by bobbing. Luma is limited to `luma_cycles` (the
+  interlaced and shown by bobbing; the renderers draw the picture at twice
+  that each way so it isn't blocky, and the OSD and the noise at the
+  signal's own samples and lines. Luma is limited to `luma_cycles` (the
   camera's TVL through the link's ~5 MHz, about 400 TVL whatever the
   camera claims). Colour is limited to `chroma_cycles`, and fine detail near
   the colour subcarrier decodes as rainbows. The camera's edge enhancement
@@ -209,21 +211,40 @@ Render the scene with `fov_y_degrees` as the vertical FOV at the screen's
 aspect, as usual. When the picture is 4:3, its middle is used. With the
 resolution effect on, the lens works on the camera's own aspect
 (`aspect_hint`), so the FOV is exact. A host with another renderer ports it
-in four steps (the first only for analog with the resolution effect):
+in five steps (the first only for analog with the resolution effect, the
+second only for analog with the noise):
 
 1. **The camera's sensor** (analog with the resolution effect). First draw
    the scene through the lens (the formula above, with the picture's
-   aspect) into a texture of the camera's own pixels: `raster_width` × 4/3
-   by the frame's lines (960 × 480 NTSC, 960 × 576 PAL), linear filtering.
+   aspect) into a texture of the camera's own pixels, doubled each way:
+   `raster_width` × 4/3 × 2 by the frame's lines × 2 (1920 × 960 NTSC,
+   1920 × 1152 PAL), linear filtering.
    Each of its pixels is the average of 4 × 4 lens samples spread over its
    area, the light the sensor's pixel gathers, so an edge crossing it gives
    a value in between. The scene is at the screen's resolution, several of
    its pixels to one of the sensor's, and one sample a pixel would snap
    edges to whole lines (hard stair steps that crawl). Redraw it with the
    signal.
-2. **The signal.** Draw a full-screen pass into a texture of `raster_width`
-   × an analog field's lines (240 NTSC, 288 PAL) with the resolution effect
-   on, or into a texture of the picture's size with it off. Redraw it only
+2. **The link's noise** (analog with the noise). Draw the noise's random
+   parts once per field into a texture of its own: two texels a sample
+   across (`raster_width` × 2) by the field's total lines (263 NTSC, 313
+   PAL), nearest. For each texel, take the line's shift from `lines` and
+   the sample's place along the line (wrapped as in the next step), then
+   hash: on the left half, the grain, the colour speckle and the snow; on
+   the right half, the FM click covering the sample (its random draw, hue,
+   saturation and polarity; a draw of 1 when none covers it). The signal
+   then reads two texels per sample instead of hashing at every pixel of
+   its larger picture, and decides a click by its draw and the picture's
+   brightness there. `fpv_video_gl3.h`'s `FPV_VIDEO_MODE 4` has the hashes
+   and the encoding.
+3. **The signal.** Draw a full-screen pass into a texture of `raster_width`
+   × an analog field's lines (240 NTSC, 288 PAL), both doubled (1440 × 480,
+   1440 × 576), with the resolution effect on, or into a texture of the
+   picture's size with it off. With it on, each 2 × 2 block of pixels is
+   one of the signal's samples on one field line: the picture is drawn at
+   every pixel, but the OSD and everything the noise adds below are worked
+   out at the block's sample (its centre, shifted) and field line, the
+   same over the block. Redraw it only
    when `field` changes: the feed runs at 59.94 or 50 fields a second (the
    digital mode's frame rate), and the texture holds still in between, like
    goggles. For each pixel:
@@ -236,15 +257,17 @@ in four steps (the first only for analog with the resolution effect):
      line's start.
    - Sample the camera's picture: with the resolution effect on analog, the
      sensor texture as it is (edges clamped, no lens again), at the field's
-     two frame lines, `2 × line + field_parity` and the next, read between
-     them so the filter takes half of each (the camera's field integration);
-     otherwise the scene through the lens.
+     two frame lines, `2 × line + field_parity` and the next: the line's
+     upper row of pixels reads the first, the lower one the second (the
+     camera's field integration, at twice the field's lines); otherwise the
+     scene through the lens.
    - With the resolution effect, low-pass the luma across the line to
      `luma_cycles` (about -6 dB there) and the colour (YIQ) to
      `chroma_cycles`, then sharpen the luma a little (`sharpening`: faint
      halos) and mix in a fifth of the colour filter's wider blur (the soft
      bleed around bright edges).
-   - Add the line's grain and sparkles (denser on bright samples), apply its
+   - Add the line's grain and sparkles (denser on bright samples) from
+     the noise texture at the pixel's sample and line, apply its
      colour gain and hue, the decoder's upset (`chroma_boost`, `chroma_tint`
      times luma, `hue_sweep` turns across the line; check `struct_size`
      covers them), and the `interference` stripes.
@@ -274,7 +297,7 @@ in four steps (the first only for analog with the resolution effect):
    cross-colour: its luma demodulated against the
    subcarrier near a glyph (strokes a pixel wide turn a solid hue that
    flips every field).
-3. **The goggles.** Draw that texture with bilinear filtering into the
+4. **The goggles.** Draw that texture with bilinear filtering into the
    picture's rectangle: `display_aspect` (or `picture_aspect` when it is 0)
    fitted to the screen, black around it. The camera's picture keeps
    `picture_aspect` for the lens and stretches to fill that rectangle
@@ -282,9 +305,9 @@ in four steps (the first only for analog with the resolution effect):
    samples kept to about a screen pixel ("sharp bilinear") so the OSD's
    pixels stay crisp. For an analog field, move it
    down half a line when `field_parity` is 1 (bob).
-4. **The OSD on top**, digital or with the effects off, in the player's
+5. **The OSD on top**, digital or with the effects off, in the player's
    `osd_style`. `fpv_osd_draw_data` already gives an analog camera's OSD
-   the aspect its signal is shown at (`display_aspect`), as in step 2.
+   the aspect its signal is shown at (`display_aspect`), as in step 3.
 
 `fpv_video_gl3.h`'s GLSL is the reference for every step. HLSL needs only
 renames: `texelFetch` → `Load`, `fract` → `frac`, `mix` → `lerp`. Its hash
@@ -836,7 +859,7 @@ before:
 
 - props, motors and the VTX take damage, the battery drains, the RC link is
   simulated, the wind blows at the weather's strength (1x) and gravity is
-  the game's (1x);
+  at least the game's (the player may still raise it above 1x, never lower);
 - the video feed's noise and resolution effects are on, where the game draws
   the feed;
 - no replay while the drone is armed (`fpv_replay_play` returns
@@ -1478,7 +1501,7 @@ drone its local up, or it starts tilted.
 The player can scale it (F8 > Fly > Gravity, 0.5x to 2x, saved in
 `settings.json`), for a quad that feels too floaty. Keep giving the game's
 real gravity: libfpv applies the factor on top. With cheats off
-([Cheats](#cheats)) the factor is locked to 1x.
+([Cheats](#cheats)) the factor can only be 1x or above.
 
 ## The About tab: `host_title`, `host_name`, `host_build`, `host_url`
 

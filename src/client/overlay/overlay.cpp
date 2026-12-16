@@ -682,21 +682,21 @@ void Overlay::windSection() {
 void Overlay::gravitySection() {
     Lib &L = lib();
     sectionTitle("Gravity");
+    // cheats off: only 1x and above (heavier is harder, never easier)
     bool locked = cheatsLocked();
     float scale = effGravityScale();
-    ImGui::BeginDisabled(locked);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-    ui::sliderFloat("Gravity", locked ? &scale : &L.settings.gravityScale, kGravityScaleMin, kGravityScaleMax,
-                    "%.2fx");
+    bool moved = ui::sliderFloat("Gravity", &scale, locked ? 1.0f : kGravityScaleMin, kGravityScaleMax, "%.2fx",
+                                 ImGuiSliderFlags_AlwaysClamp);
+    if (moved) L.settings.gravityScale = scale;
     bool changed = ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SameLine();
     if (ImGui::SmallButton("1x")) {
         L.settings.gravityScale = 1.0f;
         changed = true;
     }
-    ImGui::EndDisabled();
-    if (locked) lockedNote();
-    if (changed && !locked) saveSettings();
+    if (locked) ImGui::TextDisabled("Cheats are off (Fly tab): 1x or more.");
+    if (changed) saveSettings();
     float g = length(L.effGravity());
     ImGui::TextDisabled("%.2f m/s^2 at the drone. Above 1x the quad drops faster and feels less floaty; it needs "
                         "more throttle to hover.",

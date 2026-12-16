@@ -55,13 +55,13 @@ typedef void (*fpv_video_d3d9_osd_fn)(void *user, IDirect3DDevice9 *dev, const f
 
 typedef struct fpv_video_d3d9 {
     /* compiled shaders: signal for modes 0 (lens only), 1 (analog), 2 (digital), present, the quad's
-       vs, and the camera's sensor (signal MODE 3) */
-    void *code[6];
-    unsigned int code_size[6];
+       vs, the camera's sensor (signal MODE 3) and the link's noise (signal MODE 4) */
+    void *code[7];
+    unsigned int code_size[7];
     int compiled;                     /* 1 ok, -1 failed, 0 not yet */
     /* device resources */
     int tried, ok;
-    IDirect3DPixelShader9 *ps[5];     /* the signal's modes 0 to 2, present, the sensor */
+    IDirect3DPixelShader9 *ps[6];     /* the signal's modes 0 to 2, present, the sensor, the noise */
     IDirect3DVertexShader9 *vs;
     IDirect3DVertexDeclaration9 *decl;
     IDirect3DStateBlock9 *state;
@@ -69,6 +69,8 @@ typedef struct fpv_video_d3d9 {
     int cur, raster_w, raster_h;
     IDirect3DTexture9 *sensor;        /* the camera's sensor, analog with the resolution effect */
     int sensor_w, sensor_h;
+    IDirect3DTexture9 *noise;         /* the link's noise at the signal's samples, analog with noise */
+    int noise_w, noise_h;
     IDirect3DTexture9 *osd;           /* the OSD chip's picture, analog */
     int osd_lines;
     unsigned char osd_grid[FPV_OSD_ROWS * FPV_OSD_COLS];
@@ -95,6 +97,14 @@ void fpv_video_d3d9_shutdown(fpv_video_d3d9 *v);
 #endif
 
 #ifdef FPV_VIDEO_D3D9_IMPLEMENTATION
+/* Analog with the resolution effect: the signal is drawn at this many pixels a sample
+   and a field line each way (1440 x 480 for NTSC's 720 x 240 field), and the camera's
+   sensor at as many times its pixels, so the picture isn't blocky. The OSD chip and the
+   noise stay at the signal's own samples and lines, each a block of that many pixels
+   each way: the signal's own pixels, scaled up. */
+#ifndef FPV_VIDEO_D3D9_UP
+#define FPV_VIDEO_D3D9_UP 2
+#endif
 #include <windows.h>
 
 #include <d3dcompiler.h>
@@ -115,7 +125,9 @@ void fpv_video_d3d9_shutdown(fpv_video_d3d9 *v);
 
 /* The signal: one pixel of the feed's raster per fragment. Compiled once per
  * mode (MODE 0 lens only, 1 analog, 2 digital; 3 is the camera's sensor,
- * drawn before an analog field with the resolution effect), so each fits ps_3_0's slots.
+ * drawn before an analog field with the resolution effect; 4 the link's noise, drawn
+ * before an analog field with the noise, at the signal's own samples), so each fits
+ * ps_3_0's slots.
  * The GLSL's conventions are kept (picture coordinates 0..1 with y up); y is
  * flipped only where a texture is read at picture coordinates (S()). */
 static const char *fpv_video_d3d9__signal_ps = R"hlsl(
@@ -151,6 +163,8 @@ float osdLines : register(c23);     // rows of the OSD chip's picture
 float4 upset : register(c24);       // chroma boost, tint I, Q, hue sweep (turns)
 float direct : register(c25);       // scene is the camera sensor's picture: no lens, edges clamped
 float osdAspect : register(c26);    // the aspect the signal (and the OSD in it) is shown at
+float samples : register(c27);      // the signal's samples a line (the link's noise is drawn at them)
+sampler2D noiseTex : register(s5);  // the link's noise (MODE 4)
 
 static const float PI = 3.14159265;
 // Dave Hoskins' hash without sine: the same on every GPU
@@ -226,9 +240,15 @@ float3 toRgb(float3 y) {
 #if MODE == 1
 float3 analog(float2 uv) {
   float2 px = floor(uv * raster);
-  // the field line this pixel shows (from the top) and, when the picture
-  // rolls, the transmitted line it carries
-  float lineF = res > 0.5 ? raster.y - 1.0 - px.y : (1.0 - uv.y) * activeLines;
+  // With the resolution effect the raster has up x up pixels a signal sample and field
+  // line: the camera's picture is drawn at its pixels, the signal's own parts (the OSD
+  // chip, the noise, the tears) at the signal's samples and lines, a block of pixels each.
+  float up = res > 0.5 ? floor(raster.y / activeLines + 0.5) : 1.0;
+  float fromTop = raster.y - 1.0 - px.y;
+  // the field line this pixel shows (from the top), its row in that line, and, when the
+  // picture rolls, the transmitted line it carries
+  float lineF = res > 0.5 ? floor(fromTop / up) : (1.0 - uv.y) * activeLines;
+  float sub = res > 0.5 ? fromTop - lineF * up : 0.0;
   float rolled = glmod(lineF + roll * totalLines, totalLines);
   float ln = floor(rolled);
   float4 t0 = float4(0.0, 0.0, 1.0, 1.0), t1 = float4(0.5, 0.5, 0.5, 0.5);
@@ -241,12 +261,16 @@ float3 analog(float2 uv) {
   bool blank = rolled >= activeLines;  // the vertical blanking: a black bar
   // where the line sits in the camera's picture: interlaced, a field carries every other line
   // (with the resolution effect, the camera's field integration: a field line is the sum of
-  // two of the sensor's frame lines, 2 line + parity and the next, read between them)
-  float yTop = res > 0.5 ? (2.0 * ln + parity + 1.0) / (2.0 * activeLines) : rolled / activeLines;
+  // two of the sensor's frame lines, 2 line + parity and the next; the line's rows read
+  // across them, so the picture keeps the frame's detail and the field's timing)
+  float yTop = res > 0.5 ? (2.0 * ln + parity + 2.0 * (sub + 0.5) / up) / (2.0 * activeLines) : rolled / activeLines;
+  // x: the picture's own pixel; xn: the signal's sample, for the OSD chip and the noise
   float x = (res > 0.5 ? (px.x + 0.5) / raster.x : uv.x) + shift;
+  float xn = (res > 0.5 ? (floor(px.x / up) + 0.5) * up / raster.x : uv.x) + shift;
   // a line torn past its end shows the black porch, then the next line's start
-  bool porch = false;
-  if (x > 1.0) { x -= 1.035; porch = x < 0.0; } else if (x < 0.0) { x += 1.035; porch = x > 1.0; }
+  float wrap = xn > 1.0 ? -1.035 : (xn < 0.0 ? 1.035 : 0.0);
+  x += wrap; xn += wrap;
+  bool porch = wrap != 0.0 && (xn < 0.0 || xn > 1.0);
   float2 p = float2(x, 1.0 - yTop);
   float3 yiq;
   float ph = 2.0 * PI * (x * subcarrier + 0.5 * ln + 0.5 * parity);
@@ -283,8 +307,8 @@ float3 analog(float2 uv) {
   float osdA = 0.0;
   [branch] if (osdIn > 0.5 && !blank) {
     float s1 = 1.0 / 720.0;
-    float4 oc = osdChip(x, ln), ol = osdChip(x - s1, ln), orr = osdChip(x + s1, ln);
-    float4 ol2 = osdChip(x - 2.0 * s1, ln), or2 = osdChip(x + 2.0 * s1, ln);
+    float4 oc = osdChip(xn, ln), ol = osdChip(xn - s1, ln), orr = osdChip(xn + s1, ln);
+    float4 ol2 = osdChip(xn - 2.0 * s1, ln), or2 = osdChip(xn + 2.0 * s1, ln);
     float a = 0.7 * oc.a + 0.15 * (ol.a + orr.a);
     float oy = 1.1 * (0.7 * oc.r + 0.15 * (ol.r + orr.r));  // the chip's white sits over the picture's peak
     float y0 = yiq.x;
@@ -298,7 +322,7 @@ float3 analog(float2 uv) {
     // mA). Wide strokes stay white.
     float2 cx = float2(0.0, 0.0); float cw = 1.0;
     [branch] if (oc.a + ol.a + orr.a + ol2.a + or2.a > 0.0) { cw = 0.0; [loop] for (int k = -4; k <= 4; k++) {
-      float fk = float(k), xs = x + fk * s1;
+      float fk = float(k), xs = xn + fk * s1;
       float4 o = osdChip(xs, ln);
       float w = exp(-0.08 * fk * fk), phk = 2.0 * PI * (xs * subcarrier + 0.5 * parity);
       cx += w * (o.r + (1.0 - o.a) * y0) * float2(cos(phk), sin(phk)); cw += w;
@@ -310,17 +334,15 @@ float3 analog(float2 uv) {
   if (porch) yiq = float3(0.0, 0.0, 0.0);
   [branch] if (noise > 0.5) {
     float grain = t0.r * 0.5, density = t0.g * t0.g * t0.g, chroma = t0.b, pic = t0.a;
-    float hue = (t1.a - 0.5) * 2.0 * PI + 2.0 * PI * upset.w * x;
-    float3 sd = float3(0.0, ln, seed);
-    // grain: the link's bandwidth stretches it along the line
-    float gc = x * lumaCycles * 2.0; float gi = floor(gc), gf = gc - gi;
-    float g = lerp(gn(sd + float3(gi, 0.0, 0.0)), gn(sd + float3(gi + 1.0, 0.0, 0.0)), gf);
-    float cc = x * 360.0; float ci = floor(cc), cf = cc - ci;
-    float2 gcol = lerp(float2(gn(sd + float3(ci, 51.0, 0.0)), gn(sd + float3(ci, 77.0, 0.0))),
-                       float2(gn(sd + float3(ci + 1.0, 51.0, 0.0)), gn(sd + float3(ci + 1.0, 77.0, 0.0))), cf);
-    // no picture: the receiver shows its own noise, coarse grey streaks
-    float sc2 = x * 260.0; float si = floor(sc2), sf = sc2 - si;
-    float snow = 0.42 + 0.30 * lerp(gn(sd + float3(si, 9.0, 1.0)), gn(sd + float3(si + 1.0, 9.0, 1.0)), sf) + 0.12 * g;
+    float hue = (t1.a - 0.5) * 2.0 * PI + 2.0 * PI * upset.w * xn;
+    // the link's noise at this sample of the line, drawn at the signal's own resolution
+    // before the field (MODE 4): grain, colour speckle, snow, and the FM click
+    // over the sample. The picture may have more pixels; the noise stays at the samples.
+    float si = res > 0.5 ? floor(px.x / up) : min(floor(uv.x * samples), samples - 1.0);
+    float4 nA = tex2Dlod(noiseTex, float4((si + 0.5) / (2.0 * samples), (ln + 0.5) / totalLines, 0.0, 0.0));
+    float4 nB = tex2Dlod(noiseTex, float4((si + samples + 0.5) / (2.0 * samples), (ln + 0.5) / totalLines, 0.0, 0.0));
+    float g = (nA.r - 0.5) * 4.9, snow = nA.a * 3.0 - 1.0;
+    float2 gcol = (nA.gb - 0.5) * 4.9;
     if (blank) { yiq = float3(0.01, 0.0, 0.0); chroma = 0.0; }
     yiq.x = lerp(snow, yiq.x, pic);
     yiq.yz *= pic;
@@ -336,7 +358,7 @@ float3 analog(float2 uv) {
     // over the OSD's white strokes the noise turns the colour much harder (thin bright
     // strokes put their energy where the colour lives): glyphs come out tinted in patches
     [branch] if (osdA > 0.0) {
-      float wc = x * 90.0; float wi = floor(wc), wf = wc - wi; float3 wd = float3(0.0, floor(ln * 0.25), seed);
+      float wc = xn * 90.0; float wi = floor(wc), wf = wc - wi; float3 wd = float3(0.0, floor(ln * 0.25), seed);
       float2 wash = lerp(float2(gn(wd + float3(wi, 23.0, 0.0)), gn(wd + float3(wi, 41.0, 0.0))),
                          float2(gn(wd + float3(wi + 1.0, 23.0, 0.0)), gn(wd + float3(wi + 1.0, 41.0, 0.0))), wf);
       yiq.yz += osdA * saturate(yiq.x) * (grain * 3.0 * wash + grain * 2.0 * gcol) * chroma;
@@ -345,27 +367,18 @@ float3 analog(float2 uv) {
     // colour on bright, white on dark. The whites click first (the carrier swings
     // furthest there), the darks hardly. Goggles show them in dense bands; the odd
     // lone click of a fair line doesn't show, so a sparse line keeps few of them.
-    [branch] if (density > 0.0) {
+    [branch] if (density > 0.0 && nB.r < 0.999) {
       float lum = saturate(yiq.x);
       float dens = density * (0.15 + 1.7 * lum * lum) * smoothstep(0.004, 0.04, density);
-      float kc = x * 360.0; float k0 = floor(kc);
-      [loop] for (int j = 0; j < 2; j++) {
-        float cell = k0 - float(j);
-        float3 q = sd + float3(cell, 0.0, 33.0);
-        [branch] if (h13(q) < dens) {
-          float dist = kc - cell - h13(q + 1.3) * 0.5;
-          float len = 0.35 + 0.6 * h13(q + 2.9);
-          float v = dist < 0.0 || dist > len ? 0.0 : 1.0;
-          float pol = h13(q + 4.7) < 0.85 ? (lum < 0.4 ? 1.0 : -1.0) : (h13(q + 6.1) < 0.5 ? 1.0 : -1.0);
-          float hueK = 2.0 * PI * h13(q + 7.7);
-          float sat = h13(q + 8.3);
-          yiq.x += pol * v * (1.0 - 0.6 * sat) * 0.9;
-          yiq.yz += float2(cos(hueK), sin(hueK)) * v * sat * 0.6 * max(chroma, 0.2);
-        }
+      if (nB.r < dens) {
+        float pol = nB.a < 0.25 ? (lum < 0.4 ? 1.0 : -1.0) : (nB.a > 0.75 ? 1.0 : -1.0);
+        float hueK = 2.0 * PI * nB.g, sat = nB.b;
+        yiq.x += pol * (1.0 - 0.6 * sat) * 0.9;
+        yiq.yz += float2(cos(hueK), sin(hueK)) * sat * 0.6 * max(chroma, 0.2);
       }
     }
     // motor and ESC noise on the power wiring, and the line's own offset
-    yiq.x += interf.x * sin(2.0 * PI * (x * interf.y + ln * interf.z + interf.w));
+    yiq.x += interf.x * sin(2.0 * PI * (xn * interf.y + ln * interf.z + interf.w));
     yiq.x += t1.b - 0.5;
   }
   return saturate(toRgb(yiq));
@@ -433,9 +446,53 @@ float3 sensor(float2 uv) {
 }
 #endif
 
+#if MODE == 4
+// The link's noise at the signal's own resolution, drawn before an analog field with the
+// noise on, so its hashes run once a sample rather than once a pixel of the larger picture.
+// raster: two samples' worth of texels across by the field's total lines (a row a
+// transmitted line, from the top). Left half: grain, colour speckle (x / 4.9 + 0.5) and snow
+// ((s + 1) / 3); right half: the FM click over the sample: its draw (1: none), hue,
+// saturation and polarity (0 by brightness, 0.5 dark, 1 bright). The field decides a click
+// from its draw and the picture's brightness there.
+float4 noisePix(float2 uv) {
+  float2 px = floor(uv * raster);
+  // ln: the row from the top (vpos.y), as the field reads it (and the lines texture is laid out)
+  float i = px.x < samples ? px.x : px.x - samples, ln = raster.y - 1.0 - px.y;
+  float4 t1 = tex2Dlod(lines, float4(0.75, (ln + 0.5) / lineRows, 0.0, 0.0));
+  float shift = (floor(t1.r * 255.0 + 0.5) * 256.0 + floor(t1.g * 255.0 + 0.5)) / 65535.0 * 0.5 - 0.25;
+  float xn = (i + 0.5) / samples + shift;
+  xn += xn > 1.0 ? -1.035 : (xn < 0.0 ? 1.035 : 0.0);
+  float3 sd = float3(0.0, ln, seed);
+  if (px.x < samples) {
+    // grain: the link's bandwidth stretches it along the line
+    float gc = xn * lumaCycles * 2.0; float gi = floor(gc), gf = gc - gi;
+    float g = lerp(gn(sd + float3(gi, 0.0, 0.0)), gn(sd + float3(gi + 1.0, 0.0, 0.0)), gf);
+    float cc = xn * 360.0; float ci = floor(cc), cf = cc - ci;
+    float2 gcol = lerp(float2(gn(sd + float3(ci, 51.0, 0.0)), gn(sd + float3(ci, 77.0, 0.0))),
+                       float2(gn(sd + float3(ci + 1.0, 51.0, 0.0)), gn(sd + float3(ci + 1.0, 77.0, 0.0))), cf);
+    // no picture: the receiver shows its own noise, coarse grey streaks
+    float sc2 = xn * 260.0; float si = floor(sc2), sf = sc2 - si;
+    float snow = 0.42 + 0.30 * lerp(gn(sd + float3(si, 9.0, 1.0)), gn(sd + float3(si + 1.0, 9.0, 1.0)), sf) + 0.12 * g;
+    return float4(g / 4.9 + 0.5, gcol / 4.9 + 0.5, (snow + 1.0) / 3.0);
+  }
+  float kc = xn * 360.0, k0 = floor(kc); float4 c = float4(1.0, 0.0, 0.0, 0.0);
+  [unroll] for (int j = 0; j < 2; j++) {
+    float cell = k0 - float(j);
+    float3 cq = sd + float3(cell, 0.0, 33.0);
+    float dist = kc - cell - h13(cq + 1.3) * 0.5, len = 0.35 + 0.6 * h13(cq + 2.9), r = h13(cq);
+    if (dist >= 0.0 && dist <= len && r < c.r)
+      c = float4(r, h13(cq + 7.7), h13(cq + 8.3), h13(cq + 4.7) < 0.85 ? 0.0 : (h13(cq + 6.1) < 0.5 ? 1.0 : 0.5));
+  }
+  return c;
+}
+#endif
+
 float4 main(float2 vpos : VPOS) : COLOR {
   // GL's uv: pixel centres, y up
   float2 uv = float2((vpos.x + 0.5) / raster.x, 1.0 - (vpos.y + 0.5) / raster.y);
+#if MODE == 4
+  return noisePix(uv);
+#else
 #if MODE == 1
   float3 c = analog(uv);
 #elif MODE == 2
@@ -447,6 +504,7 @@ float4 main(float2 vpos : VPOS) : COLOR {
   if (osdIn > 0.5) { float4 od = osdTap(uv); c = c * (1.0 - od.a) + od.rgb; }
 #endif
   return float4(c, 1.0);
+#endif
 }
 )hlsl";
 
@@ -518,7 +576,8 @@ int fpv_video_d3d9_compile(fpv_video_d3d9 *v) {
              fpv_video_d3d9__compile1(fn, fpv_video_d3d9__signal_ps, "2", "ps_3_0", &v->code[2], &v->code_size[2]) &&
              fpv_video_d3d9__compile1(fn, fpv_video_d3d9__present_ps, "0", "ps_3_0", &v->code[3], &v->code_size[3]) &&
              fpv_video_d3d9__compile1(fn, fpv_video_d3d9__vs, "0", "vs_3_0", &v->code[4], &v->code_size[4]) &&
-             fpv_video_d3d9__compile1(fn, fpv_video_d3d9__signal_ps, "3", "ps_3_0", &v->code[5], &v->code_size[5]);
+             fpv_video_d3d9__compile1(fn, fpv_video_d3d9__signal_ps, "3", "ps_3_0", &v->code[5], &v->code_size[5]) &&
+             fpv_video_d3d9__compile1(fn, fpv_video_d3d9__signal_ps, "4", "ps_3_0", &v->code[6], &v->code_size[6]);
     v->compiled = ok ? 1 : -1;
     return ok;
 }
@@ -539,8 +598,8 @@ static int fpv_video_d3d9__create(fpv_video_d3d9 *v, IDirect3DDevice9 *dev) {
                            (unsigned long)caps.PixelShaderVersion, (unsigned long)caps.MaxPixelShader30InstructionSlots);
         return 0;
     }
-    for (int i = 0; i < 5; i++)
-        if (FAILED(dev->CreatePixelShader((const DWORD *)v->code[i < 4 ? i : 5], &v->ps[i]))) {
+    for (int i = 0; i < 6; i++)  /* code[4] is the vertex shader */
+        if (FAILED(dev->CreatePixelShader((const DWORD *)v->code[i < 4 ? i : i + 1], &v->ps[i]))) {
             FPV_VIDEO_D3D9_LOG("fpv_video_d3d9: pixel shader %d failed", i);
             return 0;
         }
@@ -671,6 +730,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     int osd_in = draw_osd && mode == 1 && (fl & FPV_VIDEO_FEED_OSD_IN_SIGNAL);
     float active = vf->system == FPV_VIDEO_PAL ? 288.0f : 240.0f;
     float total = vf->system == FPV_VIDEO_PAL ? 313.0f : 263.0f;
+    int samples = vf->raster_width >= 1 && vf->raster_width <= 2048 ? (int)vf->raster_width : 720;
 
     /* the picture on the screen: the camera's aspect with black bars, or all of it */
     float rx = 0, ry = 0, rw = (float)fb_w, rh = (float)fb_h;
@@ -687,7 +747,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     }
     /* the signal's raster: an analog field, a digital frame, or the screen's pixels */
     int w = (int)rw, h = (int)rh;
-    if (res && mode == 1) w = (int)vf->raster_width, h = (int)active;
+    if (res && mode == 1) w = (int)vf->raster_width * FPV_VIDEO_D3D9_UP, h = (int)active * FPV_VIDEO_D3D9_UP;
     else if (res && mode == 2) w = (int)vf->raster_width, h = (int)vf->raster_height;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
@@ -702,14 +762,23 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
         v->raster_w = w, v->raster_h = h;
         v->have = 0;
     }
-    /* the camera's sensor: its frame lines (480 or 576), a third wider than the field */
-    int sensor = res && mode == 1, sw = w * 4 / 3, sh = 2 * (int)active;
+    /* the camera's sensor: its frame lines (480 or 576) a third wider than the field, times FPV_VIDEO_D3D9_UP */
+    int sensor = res && mode == 1, sw = w * 4 / 3, sh = 2 * (int)active * FPV_VIDEO_D3D9_UP;
     if (sensor && (sw != v->sensor_w || sh != v->sensor_h || !v->sensor)) {
         if (!fpv_video_d3d9__target(dev, v->sensor, sw, sh)) {
             v->sensor_w = v->sensor_h = 0;
             return 0;
         }
         v->sensor_w = sw, v->sensor_h = sh;
+    }
+    /* the link's noise at the signal's own samples (two texels each) and lines */
+    int noisy = noise && mode == 1, nw = 2 * samples, nh = (int)total;
+    if (noisy && (nw != v->noise_w || nh != v->noise_h || !v->noise)) {
+        if (!fpv_video_d3d9__target(dev, v->noise, nw, nh)) {
+            v->noise_w = v->noise_h = 0;
+            return 0;
+        }
+        v->noise_w = nw, v->noise_h = nh;
     }
     if (osd_in && !fpv_video_d3d9__osd_chip(v, dev, f, fpv_video_d3d9__osd_rows(f, (int)active))) osd_in = 0;
 
@@ -736,11 +805,12 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     int ok = 1;
     if (fresh && !hold) {
         if (noise && mode == 1) fpv_video_d3d9__upload_lines(v, vf);
-        float c[27][4];
+        float c[28][4];
         memset(c, 0, sizeof c);
         c[4][0] = pic_aspect;
         c[26][0] = shown;
         c[5][0] = (float)scene_w / (float)scene_h;
+        c[27][0] = (float)samples;
         c[6][0] = f->camera.distortion_k1, c[6][1] = f->camera.distortion_k2;
         c[7][0] = f->camera.distortion_zoom > 0 ? f->camera.distortion_zoom : 1.0f;
         if (ui) { /* the picture's place on the screen, where the game drew its UI */
@@ -750,13 +820,27 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
         /* the camera's sensor: the scene through the lens (and the kept UI) into the camera's
            own pixels, each the light over its area, as a camera downscales its sensor; the
            field is then read from it with the lens and the UI already in */
-        if (sensor) {
+        /* the link's noise, once a field: the field reads it a sample at a time, however many
+           pixels its picture has */
+        if (noisy) {
+            ok = fpv_video_d3d9__set_target(dev, v->noise);
+            if (ok) {
+                fpv_video_d3d9__sampler(dev, 2, v->lines, 0);
+                c[0][0] = (float)nw, c[0][1] = (float)nh;
+                c[8][0] = vf->luma_cycles > 1 ? vf->luma_cycles : 250.0f;
+                c[14][0] = vf->seed;
+                c[21][0] = (float)FPV_VIDEO_D3D9_LINE_ROWS;
+                dev->SetPixelShaderConstantF(0, &c[0][0], 28);
+                fpv_video_d3d9__quad(v, dev, v->ps[5], nw, nh);
+            }
+        }
+        if (sensor && ok) {
             ok = fpv_video_d3d9__set_target(dev, v->sensor);
             if (ok) {
                 fpv_video_d3d9__sampler(dev, 0, scene, 1);
                 fpv_video_d3d9__sampler(dev, 4, ui, 1);
                 c[0][0] = (float)sw, c[0][1] = (float)sh;
-                dev->SetPixelShaderConstantF(0, &c[0][0], 27);
+                dev->SetPixelShaderConstantF(0, &c[0][0], 28);
                 fpv_video_d3d9__quad(v, dev, v->ps[4], sw, sh);
                 /* reading it: the lens and the UI are done */
                 c[25][0] = 1.0f;
@@ -771,6 +855,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
             fpv_video_d3d9__sampler(dev, 2, v->lines, 0);
             fpv_video_d3d9__sampler(dev, 3, v->tex[1 - next], 1); /* the last frame (never the target itself) */
             fpv_video_d3d9__sampler(dev, 4, ui, 1);
+            fpv_video_d3d9__sampler(dev, 5, noisy ? v->noise : NULL, 0);
             c[0][0] = (float)w, c[0][1] = (float)h;
             c[1][0] = (float)noise;
             c[2][0] = (float)res;
@@ -794,7 +879,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
             if (has_upset && noise)
                 c[24][0] = vf->chroma_boost, c[24][1] = vf->chroma_tint[0], c[24][2] = vf->chroma_tint[1],
                 c[24][3] = vf->hue_sweep;
-            dev->SetPixelShaderConstantF(0, &c[0][0], 27);
+            dev->SetPixelShaderConstantF(0, &c[0][0], 28);
             fpv_video_d3d9__quad(v, dev, v->ps[mode], w, h);
             v->cur = next;
             v->have = 1;
@@ -807,7 +892,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     if (ok) {
         dev->SetRenderTarget(0, rt);
         fpv_video_d3d9__sampler(dev, 0, v->tex[v->cur], 1);
-        for (DWORD s = 1; s < 5; s++) dev->SetTexture(s, NULL);
+        for (DWORD s = 1; s < 6; s++) dev->SetTexture(s, NULL);
         float c[3][4] = {{rx, ry, rw, rh},
                          {res && mode == 1 ? active : 0.0f, (float)(vf->field_parity & 1), (float)fb_h, 0},
                          {(float)w, (float)h, 0, 0}};
@@ -833,25 +918,27 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
 }
 
 void fpv_video_d3d9_release(fpv_video_d3d9 *v) {
-    for (int i = 0; i < 5; i++) fpv_video_d3d9__drop(v->ps[i]);
+    for (int i = 0; i < 6; i++) fpv_video_d3d9__drop(v->ps[i]);
     fpv_video_d3d9__drop(v->vs);
     fpv_video_d3d9__drop(v->decl);
     fpv_video_d3d9__drop(v->state);
     fpv_video_d3d9__drop(v->tex[0]);
     fpv_video_d3d9__drop(v->tex[1]);
     fpv_video_d3d9__drop(v->sensor);
+    fpv_video_d3d9__drop(v->noise);
     fpv_video_d3d9__drop(v->osd);
     fpv_video_d3d9__drop(v->lines);
     v->tried = v->ok = 0;
     v->cur = v->raster_w = v->raster_h = v->osd_lines = 0;
     v->sensor_w = v->sensor_h = 0;
+    v->noise_w = v->noise_h = 0;
     v->field = v->flags = 0;
     v->have = 0;
 }
 
 void fpv_video_d3d9_shutdown(fpv_video_d3d9 *v) {
     fpv_video_d3d9_release(v);
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         free(v->code[i]);
         v->code[i] = NULL;
         v->code_size[i] = 0;
