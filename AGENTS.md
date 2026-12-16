@@ -75,8 +75,24 @@ builds fine on Linux: `near`, `far`, `min`, `max`, `small`, `interface`,
   `nearZ`, `away`, `little`...), in `src/`, `examples/` and `tests/` alike.
 - Nothing defines `NOMINMAX`. If `std::min`/`std::max` fail to compile
   in a file that includes a Windows header, write `(std::min)(a, b)`.
-- After touching code the Windows builds compile, build `win32-kamikaze`
-  (MinGW) too before calling it done.
+- After touching code the Windows builds compile, build the 64-bit
+  MinGW one too (`build/win-kamikaze`, see "Windows builds") before
+  calling it done.
+
+## Windows builds
+
+- Build 64-bit by default: the `cmake/toolchains/mingw-w64-x86_64.cmake`
+  toolchain. Build 32-bit (`mingw-w64-i686.cmake`) only when asked.
+- Build directories: `build/win` (64-bit) and `build/win-kamikaze`
+  (64-bit, kamikaze). The `win32` prefix is only for 32-bit x86 builds
+  (`build/win32`, `build/win32-kamikaze`), the ones older 32-bit games
+  load; never put a 64-bit build there. Check with `file` on the `.exe`:
+  `PE32+ ... x86-64` is 64-bit, `PE32 ... Intel 80386` is 32-bit.
+- `fpv_tests.exe` needs `libfpv.dll` beside it. The build leaves the DLL
+  in the build's top directory, not in `tests/`, so copy it there
+  (`cp libfpv.dll tests/`) before running `ctest` or the tests, every
+  time you rebuild. Otherwise Windows stops the run with a "libfpv.dll
+  was not found" dialog.
 
 ## Overlay layout
 

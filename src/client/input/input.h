@@ -36,6 +36,10 @@ struct ChannelBinding {
     // button" box unticked): an instant control acts on each flip of it,
     // to ON and back to OFF.
     bool isSwitch = false;
+    // An AUX channel on an axis read as a range, not a switch: a 3-position
+    // switch or a knob gives Betaflight every value between the low and high
+    // ends (the centre in the middle), so one channel can hold three modes.
+    bool analog = false;
     // AUX switches on an axis are positions: "on" at one raw value, "off" at
     // rest. Several switches can share one multi-position switch.
     float switchOn() const { return inverted ? min : max; }
@@ -266,7 +270,9 @@ public:
     std::vector<RawDevice> devicesSnapshot();
     // Mapping access for the setup wizard (any thread).
     bool getMapping(const std::string &guid, DeviceMapping &out);
-    void setMapping(const DeviceMapping &m);  // persists to data dir
+    // Persists to the data dir; with save false (an edit still in progress,
+    // such as a slider being dragged) it is used but kept in memory only.
+    void setMapping(const DeviceMapping &m, bool save = true);
     void forgetMapping(const std::string &guid);
     void forgetAllMappings();
     // The device to fly with (persisted); an empty guid picks automatically:

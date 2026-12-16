@@ -872,6 +872,145 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
     }
 }
 
+namespace {
+
+// Each channel of a set-up radio by hand: its source (an axis or a button),
+// what kind of control it is, which way it reads, and the raw ends. The setup
+// wizard fills all of it; this corrects it without running the setup again.
+// A radio over USB shows every stick, switch and knob as a numbered axis or
+// button (its mixer decides which): Detect finds the one the pilot moves.
+struct Detect {
+    int channel = -1;  // the channel waiting for a control to move, -1 none
+    double started = 0;
+    std::vector<float> axes;
+    std::vector<uint8_t> buttons;
+};
+Detect g_detect;
+
+// The control that moved most since detection began: axis index, or
+// -(button + 2), or -1 for nothing yet.
+int detectMoved(const RawDevice &d) {
+    int best = -1;
+    float most = 0.5f;  // half the axis travel: a switch flip, not noise
+    for (size_t i = 0; i < d.axes.size() && i < g_detect.axes.size(); i++) {
+        float moved = std::fabs(d.axes[i] - g_detect.axes[i]);
+        if (moved > most) most = moved, best = (int)i;
+    }
+    if (best >= 0) return best;
+    for (size_t i = 0; i < d.buttons.size() && i < g_detect.buttons.size(); i++)
+        if (d.buttons[i] != g_detect.buttons[i]) return -((int)i + 2);
+    return -1;
+}
+
+void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
+    static const char *names[kChannelCount] = {"Roll", "Pitch", "Throttle", "Yaw",  "AUX1",
+                                               "AUX2", "AUX3",  "AUX4",     "AUX5", "AUX6"};
+    const int axes = (int)d.axes.size(), buttons = (int)d.buttons.size();
+    const double now = ImGui::GetTime();
+    // changed: saved to the mappings file at once. editing: a slider being
+    // dragged, kept in memory only until it is let go (then saved).
+    bool changed = false, editing = false;
+    ImGui::TextDisabled("Your radio sends its sticks, switches and knobs as numbered axes and buttons; its mixer "
+                        "decides which. Detect, then move the control, to find it.");
+    for (int c = 0; c < kChannelCount; c++) {
+        ChannelBinding &b = m.channels[c];
+        ImGui::PushID(c);
+        sectionTitle(names[c]);
+        // Detect: the next control moved becomes this channel's source
+        if (g_detect.channel == c) {
+            int moved = detectMoved(d);
+            if (moved != -1) {
+                b.axis = moved >= 0 ? moved : -1;
+                b.button = moved >= 0 ? -1 : -(moved + 2);
+                if (b.axis >= 0) b.min = -1, b.center = 0, b.max = 1, b.toggle = false;
+                else b.analog = false;
+                changed = true;
+                g_detect.channel = -1;
+            } else if (now - g_detect.started > 8.0) {
+                g_detect.channel = -1;
+            } else {
+                ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Move the stick, switch or knob for %s now...", names[c]);
+            }
+        }
+        if (g_detect.channel != c && ImGui::SmallButton("Detect")) {
+            g_detect.channel = c;
+            g_detect.started = now;
+            g_detect.axes = d.axes;
+            g_detect.buttons = d.buttons;
+        }
+        // source: none, an axis, or a button
+        const int cur = b.axis >= 0 ? 1 + b.axis : b.button >= 0 ? 1 + axes + b.button : 0;
+        auto label = [&](int i) {
+            return i == 0 ? std::string("None")
+                   : i <= axes ? "Axis " + std::to_string(i)
+                               : "Button " + std::to_string(i - axes);
+        };
+        auto choose = [&](int i) {
+            b.axis = i >= 1 && i <= axes ? i - 1 : -1;
+            b.button = i > axes ? i - 1 - axes : -1;
+            if (b.button < 0) b.toggle = false;
+            if (b.axis < 0) b.analog = false;
+            changed = true;
+        };
+        int pick = ui::comboPick("Source", 1 + axes + buttons, cur);
+        if (pick >= 0 && pick != cur) choose(pick);
+        if (ui::beginCombo("Source", label(cur).c_str())) {
+            for (int i = 0; i < 1 + axes + buttons; i++)
+                if (ui::selectable(label(i).c_str(), i == cur) && i != cur) choose(i);
+            ImGui::EndCombo();
+        }
+        // the kind of control, where there is a choice
+        if (c >= kAux1 && (b.axis >= 0 || b.button >= 0)) {
+            static const char *axisKinds[] = {"Switch (on or off)", "Range (3-position switch or knob)"};
+            static const char *buttonKinds[] = {"Button (on while held)", "Toggle (each press flips it)"};
+            const char **kinds = b.axis >= 0 ? axisKinds : buttonKinds;
+            bool &flag = b.axis >= 0 ? b.analog : b.toggle;
+            int k = flag ? 1 : 0;
+            auto setKind = [&](int i) {
+                flag = i == 1;
+                // A switch's ends are its rest and "on" positions, not the
+                // axis' ends: a range starts from the whole axis, as Detect's.
+                if (b.axis >= 0 && b.analog) b.min = -1, b.center = 0, b.max = 1;
+                changed = true;
+            };
+            int kp = ui::comboPick("Type", 2, k);
+            if (kp >= 0 && kp != k) setKind(kp);
+            if (ui::beginCombo("Type", kinds[k])) {
+                for (int i = 0; i < 2; i++)
+                    if (ui::selectable(kinds[i], i == k) && i != k) setKind(i);
+                ImGui::EndCombo();
+            }
+            if (b.axis >= 0 && b.analog)
+                ImGui::TextDisabled("Betaflight gets every value between the ends: give each position its own mode "
+                                    "range (Modes tab).");
+        }
+        if (b.axis >= 0) {
+            const float raw = b.axis < axes ? d.axes[b.axis] : 0.0f;
+            ImGui::TextDisabled("Now reads %.2f (from -1 to 1).", raw);
+            changed |= ui::checkbox("Inverted", &b.inverted);
+            auto slider = [&](const char *name, float *v) {
+                editing |= ui::sliderFloat(name, v, -1.0f, 1.0f, "%.2f");
+                changed |= ImGui::IsItemDeactivatedAfterEdit();
+            };
+            slider("Low end", &b.min);
+            if (c < kAux1 || b.analog) slider("Centre", &b.center);
+            slider("High end", &b.max);
+            if (b.max - b.min < 0.05f) {  // keep the range usable
+                b.max = std::min(1.0f, b.min + 0.05f);
+                b.min = b.max - 0.05f;
+            }
+            if (c < kAux1 || b.analog) b.center = std::clamp(b.center, b.min, b.max);
+        } else if (b.button >= 0) {
+            ImGui::TextDisabled(b.button < buttons && d.buttons[b.button] ? "Now pressed." : "Now released.");
+            changed |= ui::checkbox("Inverted", &b.inverted);
+        }
+        ImGui::PopID();
+    }
+    if (changed || editing) in.setMapping(m, changed);
+}
+
+}  // namespace
+
 void Overlay::tabRadio() {
     Lib &L = lib();
     std::vector<RawDevice> devs = L.input.devicesSnapshot();
@@ -972,6 +1111,7 @@ void Overlay::tabRadio() {
                     ImGui::SetTooltip("Put this game's own controls on switches or buttons of your radio. The sticks "
                                       "and flight modes stay as they are.");
             }
+            if (ui::collapsingHeader("Edit channels")) channelEditor(L.input, d, m);
         }
         ImGui::PopID();
         ImGui::Separator();
@@ -2281,12 +2421,12 @@ void Overlay::configuratorConnection() {
 #if defined(__EMSCRIPTEN__)
         ImGui::TextWrapped(
             "Betaflight Configurator cannot connect to a game running in a web browser: browsers do not let a page "
-            "accept connections. Every setting is still Betaflight's own: use the other tabs, the Betaflight CLI or "
-            "a `diff all` in Import & CLI, or the desktop version of this game for the Configurator.");
+            "accept connections. Every setting is still Betaflight's own: use the other tabs, the CLI tab (the "
+            "Betaflight CLI, or paste a `diff all`), or the desktop version of this game for the Configurator.");
 #elif defined(__vita__)
         ImGui::TextWrapped(
             "Betaflight Configurator cannot connect to this game. Every setting is still Betaflight's own: use the "
-            "other tabs, the Betaflight CLI or a `diff all` in Import & CLI.");
+            "other tabs or the CLI tab (the Betaflight CLI, or paste a `diff all`).");
 #else
         ImGui::TextWrapped("The Configurator connection is disabled by the game.");
 #endif
@@ -3213,7 +3353,7 @@ void Overlay::buildUi() {
                                      {"Rates", &Overlay::tabRates},
                                      {"Tuning", &Overlay::tabTuning},
                                      {"OSD", &Overlay::tabOsd},
-                                     {"Import & CLI", &Overlay::tabImport},
+                                     {"CLI", &Overlay::tabImport},
                                      {"Camera & sound", &Overlay::tabCamera},
                                      {"Replay", &Overlay::tabReplay},
                                      {"Controls", &Overlay::tabControls},

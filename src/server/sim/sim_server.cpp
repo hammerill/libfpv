@@ -181,7 +181,7 @@ bool SimServer::importDiffIfChanged(const DronePreset &p, bool fresh) {
         script = buildLibfpvDiffRestore(text);
         FPV_LOGI("importing %s (written by a %s build)", pathToUtf8(diffFile).c_str(), layout.c_str());
     } else {
-        // a real quad's: as Import & CLI does
+        // a real quad's: as the CLI tab does
         DiffImport imp = buildDiffImport(text, presetNtsc(p));
         if (!imp.applied.empty()) script = imp.script;
         FPV_LOGI("importing %s: %lu lines applied, %lu skipped", pathToUtf8(diffFile).c_str(),

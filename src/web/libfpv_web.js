@@ -7,7 +7,7 @@
 //    (IDBFS autoPersist), so settings, Betaflight EEPROMs and radio mappings
 //    survive a reload with no save call from the game.
 //  - Clipboard for the overlay: copy writes the system clipboard; Ctrl+V and
-//    the Import tab's Paste button read it (the browser may ask once).
+//    the CLI tab's Paste button read it (the browser may ask once).
 //  - Downloads: F8 > Replay hands a flight recording to the browser as a
 //    file download.
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT

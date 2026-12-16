@@ -886,7 +886,7 @@ void testDefaultDiff() {
 
 // Each quad's configuration is kept as text next to its EEPROM, for a build
 // with another EEPROM layout (docs/VITA.md). One such build's text is
-// imported here once, as it is; a real quad's diff as Import & CLI does.
+// imported here once, as it is; a real quad's diff as the CLI tab does.
 void testDiffTransfer() {
 #if defined(__EMSCRIPTEN__)
     // a browser keeps no diffs: its storage is never copied to another build
@@ -2899,6 +2899,27 @@ static int rayDeckCast(void *, const float o[3], const float d[3], float maxD, f
     return 1;
 }
 
+// A game's frame. Windows' sleeps end on its 15.6 ms timer tick, which made
+// the 12-24 ms frames below 15.6 and 31.2 ms ones (25 ms on average), so on
+// Windows it sleeps on a high-resolution waitable timer, as the simulation's
+// thread does (PreciseSleeper).
+static void sleepFrame(double seconds) {
+#if defined(_WIN32)
+#  ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#    define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#  endif
+    static const HANDLE timer =
+        CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)(seconds * 1e7);  // 100 ns units, relative
+    if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+        WaitForSingleObject(timer, INFINITE);
+        return;
+    }
+#endif
+    std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+}
+
 // threaded: the simulation runs on its own thread in real time and the
 // "game" sleeps through its frames (the game's clock is the wall clock);
 // otherwise FPV_TIMING_MANUAL, the frame times uneven.
@@ -3018,13 +3039,22 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
     using clock = std::chrono::steady_clock;
     auto wall0 = clock::now();
     auto wall = [&] { return std::chrono::duration<double>(clock::now() - wall0).count(); };
-    // settle on the still deck
+    // settle on the still deck. Threaded, the frame_dt is the time the sleep
+    // really took: libfpv learns the host's clock from it, and a wrong one
+    // (Windows slept 15.6 ms for the 10 it was told) put the deck's first
+    // second of moves at the wrong time.
     for (int i = 0; i < 100; i++) {
         place();
         s.rc.send();
-        if (threaded) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        else fpv_step(0.01f);
-        fpv_drone_tick(s.drone, 0.01f, &s.f);
+        float dt = 0.01f;
+        if (threaded) {
+            double before = wall();
+            sleepFrame(0.01);
+            dt = (float)(wall() - before);
+        } else {
+            fpv_step(dt);
+        }
+        fpv_drone_tick(s.drone, dt, &s.f);
     }
     float l0[3];
     local(t, s.f.position, l0);
@@ -3040,7 +3070,7 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
         float dt = frame;
         if (threaded) {
             // the game's work, then the pose at the time it reads its clock
-            std::this_thread::sleep_for(std::chrono::duration<double>(frame));
+            sleepFrame(frame);
             double now = wall();
             dt = (float)(now - lastWall);
             lastWall = now;
@@ -3069,8 +3099,14 @@ static PerchResult perchRun(const Host &h, const char *preset, const std::functi
         fpv_drone_tick(s.drone, dt, &s.f);
         if (threaded) res.simLag = std::max(res.simLag, (float)(game - (s.f.sim_time - sim0)));
         if (tickFirst) place();
+        // Against the deck at the time the quad's position is for. Threaded,
+        // the simulation is now and then some ms behind for a frame: at
+        // 50 km/h 9 ms read as 0.13 m of slip, gone in the next frame. How
+        // far behind it may be is simLag's check.
+        fpv_transform at = t;
+        if (threaded) toTransform(motion(std::clamp(s.f.sim_time - sim0, 0.0, game)), at);
         float l[3];
-        local(t, s.f.position, l);
+        local(at, s.f.position, l);
         if (dropAt >= 0 && game < dropAt + 1.0) {
             // falling and landing: measured from where it came to rest
             std::memcpy(l0, l, sizeof l);
