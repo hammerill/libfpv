@@ -31,7 +31,8 @@ Every game:
 - [The video feed](#the-video-feed): pass `FPV_INIT_VIDEO_FEED` and draw
   `frame.video_feed` (analog noise, digital breakup, the camera's
   resolution and aspect, the OSD in the signal). Direct3D 9 games use
-  `docs/renderers/fpv_video_d3d9.h`, OpenGL ones `fpv_video_gl3.h`/`gl2.h`.
+  `docs/renderers/fpv_video_d3d9.h`, Direct3D 11 ones `fpv_video_d3d11.h`,
+  OpenGL ones `fpv_video_gl3.h`/`gl2.h`.
   Cheats off forces both effects on, so a game with cheats that skips the
   feed has a lock that does nothing.
 - [World collision](#world-collision-through-fpv_world_set_raycast_callback),
@@ -204,8 +205,15 @@ the picture drawn through a callback with the host's own OSD renderer
 compiled at runtime by `d3dcompiler_47.dll` on any thread, an optional
 texture of the game's own UI kept in the picture, and macros to reach
 libfpv through the game's own function pointers when it loads libfpv at
-runtime (GTA San Andreas FPV uses it). Keep the three headers' shaders in
-step.
+runtime (GTA San Andreas FPV uses it). A Direct3D 11 game (or a Direct3D 12
+one through D3D11On12) uses `docs/renderers/fpv_video_d3d11.h` (C++, shader
+model 5): the same shaders again, drawn into the host's render target view
+from a shader resource view of the scene, with HDR10 and scRGB back buffers
+decoded to SDR for the camera and encoded back, and the receiver's snow alone
+(`no_signal`) for a lost transmitter with the noise off. It leaves the
+context's state changed: a host that draws more after it saves and restores
+it (Super Mario 64 FPV's Direct3D 11 build does). Keep the four headers'
+shaders in step.
 
 Render the scene with `fov_y_degrees` as the vertical FOV at the screen's
 aspect, as usual. When the picture is 4:3, its middle is used. With the

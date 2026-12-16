@@ -3,7 +3,8 @@
  * (the fisheye lens, and when the player turns them on in F8 > Camera the
  * video feed's analog noise, digital breakup and the camera's resolution and
  * aspect from frame.video_feed) with ps_3_0 / vs_3_0 shaders. The HLSL is
- * fpv_video_gl3.h's GLSL, only translated: keep the three headers in step.
+ * fpv_video_gl3.h's GLSL, only translated: keep the four headers in step
+ * (fpv_video_d3d11.h has the same HLSL for shader model 5).
  * C++ (Direct3D 9's interfaces). Single header:
  *
  *   #include <d3d9.h>
