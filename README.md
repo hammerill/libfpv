@@ -2,19 +2,19 @@
 
 # FPV Drone in Any Game
 
-<p><a href="https://github.com/hammerill/sm64ex-fpv"><img src="https://raw.githubusercontent.com/hammerill/sm64ex-fpv/nightly/sm64-fpv.gif" alt="SM64 FPV" width=512></a></p>
+<p><a href="https://libfpv.com/games/sm64"><img src="https://raw.githubusercontent.com/hammerill/sm64ex-fpv/nightly/sm64-fpv.gif" alt="libfpv for SM64" width=512></a></p>
 
-<p><a href="https://github.com/hammerill/portal-2-fpv"><img src="https://raw.githubusercontent.com/hammerill/portal-2-fpv/main/portal-2-fpv.gif" alt="Portal 2 FPV" width=512></a></p>
+<p><a href="https://libfpv.com/games/portal2"><img src="https://raw.githubusercontent.com/hammerill/portal-2-fpv/main/portal-2-fpv.gif" alt="libfpv for Portal 2" width=512></a></p>
 
-<p><a href="https://libfpv.com/games/rdr2"><img src="https://raw.githubusercontent.com/libfpv/libfpv-gifs/refs/heads/main/rdr2-fpv.gif" alt="RDR2 FPV" width=512></a></p>
+<p><a href="https://libfpv.com/games/rdr2"><img src="https://raw.githubusercontent.com/libfpv/libfpv-gifs/refs/heads/main/rdr2-fpv.gif" alt="libfpv for RDR2" width=512></a></p>
 
 <p><a href="https://libfpv.com/games/beamng"><img src="https://raw.githubusercontent.com/libfpv/libfpv-gifs/refs/heads/main/beamng-fpv.gif" alt="libfpv for BeamNG" width=512></a></p>
 
-<p><a href="https://github.com/hammerill/gtasa-fpv"><img src="https://raw.githubusercontent.com/hammerill/gtasa-fpv/main/gtasa-fpv.gif" alt="GTA SA FPV" width=512></a></p>
+<p><a href="https://libfpv.com/games/gtasa"><img src="https://raw.githubusercontent.com/hammerill/gtasa-fpv/main/gtasa-fpv.gif" alt="libfpv for GTA SA" width=512></a></p>
 
-<p><a href="https://github.com/hammerill/gtaiv-fpv"><img src="https://raw.githubusercontent.com/hammerill/gtaiv-fpv/main/gtaiv-fpv.gif" alt="GTA IV FPV" width=512></a></p>
+<p><a href="https://libfpv.com/games/gtaiv"><img src="https://raw.githubusercontent.com/hammerill/gtaiv-fpv/main/gtaiv-fpv.gif" alt="libfpv for GTA IV" width=512></a></p>
 
-<p><a href="https://github.com/hammerill/reVC-mac-fpv"><img src="https://raw.githubusercontent.com/hammerill/reVC-mac-fpv/main/revc-mac-fpv.gif" alt="reVC FPV" width=512></a></p>
+<p><a href="https://libfpv.com/games/revc"><img src="https://raw.githubusercontent.com/hammerill/reVC-mac-fpv/main/revc-mac-fpv.gif" alt="libfpv for GTA VC" width=512></a></p>
 
 *(what you see is the gallery of all the official libfpv integrations in different games. See [this page](https://github.com/libfpv/libfpv-games/releases/tag/latest) to learn about community mods for other games like GTA V Enhanced or Skyrim)*
 
