@@ -1,0 +1,193 @@
+diff --git a/extern/betaflightext/src/main/io/displayport_fake.c b/extern/betaflightext/src/main/io/displayport_fake.c
+index abeba60..77d3255 100644
+--- a/extern/betaflightext/src/main/io/displayport_fake.c
++++ b/extern/betaflightext/src/main/io/displayport_fake.c
+@@ -8,15 +8,17 @@
+ #include "drivers/osd.h"
+ #include "common/utils.h"
+ #include "pg/vcd.h"
++#include "osd/osd.h"
+ 
+ uint8_t osdScreen[VIDEO_LINES][CHARS_PER_LINE];
++uint8_t osdCanvas[OSD_CANVAS_MAX_ROWS][OSD_CANVAS_MAX_COLS];
+ 
+ //combined buffer
+-static uint8_t osdBackBuffer[VIDEO_LINES][CHARS_PER_LINE];
++static uint8_t osdBackBuffer[OSD_CANVAS_MAX_ROWS][OSD_CANVAS_MAX_COLS];
+ //foreground layer
+-static uint8_t osdForeground[VIDEO_LINES][CHARS_PER_LINE];
++static uint8_t osdForeground[OSD_CANVAS_MAX_ROWS][OSD_CANVAS_MAX_COLS];
+ //background layer
+-static uint8_t osdBackground[VIDEO_LINES][CHARS_PER_LINE];
++static uint8_t osdBackground[OSD_CANVAS_MAX_ROWS][OSD_CANVAS_MAX_COLS];
+ 
+ // 0 foreground, 1 background
+ static uint8_t currentLayer = 0;
+@@ -25,6 +27,9 @@ static uint8_t currentLayer = 0;
+ // buffers keep 16, the rest stays blank), PAL's and the rest 16. Betaflight
+ // moves elements below the last row up to it (osdInit).
+ static uint8_t displayRows = VIDEO_LINES;
++// The columns: 30, or an HD canvas's (libfpv).
++static uint8_t displayCols = CHARS_PER_LINE;
++uint8_t osdCanvasCols = CHARS_PER_LINE, osdCanvasRows = VIDEO_LINES;
+ 
+ static displayPort_t fakeDisplayPort;
+ 
+@@ -50,16 +55,16 @@ static int clearScreen(displayPort_t *displayPort, displayClearOption_e options)
+     UNUSED(options);
+     //printf("clearScreen\n");
+ 
+-    memset(osdBackBuffer, 0, 16 * 30);
+-    //memset(osdForeground, 0, 16 * 30);
+-    //memset(osdBackground, 0, 16 * 30);
++    memset(osdBackBuffer, 0, sizeof(osdBackBuffer));
++    //memset(osdForeground, 0, sizeof(osdForeground));
++    //memset(osdBackground, 0, sizeof(osdBackground));
+ 
+     switch(currentLayer){
+       case 0:
+-        memset(osdForeground, 0, 16 * 30);
++        memset(osdForeground, 0, sizeof(osdForeground));
+         break;
+       case 1:
+-        memset(osdBackground, 0, 16 * 30);
++        memset(osdBackground, 0, sizeof(osdBackground));
+         break;
+     }
+ 
+@@ -73,13 +78,16 @@ static bool drawScreen(displayPort_t *displayPort) {
+     // copies onto the foreground at the start of each normal OSD frame;
+     // compositing it here too would keep the static element text on top of
+     // the stats screen, the ARMED message and the CMS menus.
+-    memcpy(osdScreen, osdForeground, 16 * 30);
++    memcpy(osdCanvas, osdForeground, sizeof(osdCanvas));
++    for (int y = 0; y < VIDEO_LINES; y++) {
++        memcpy(osdScreen[y], osdForeground[y], CHARS_PER_LINE);
++    }
+     return false;
+ }
+ 
+ static int screenSize(const displayPort_t *displayPort) {
+     UNUSED(displayPort);
+-    return 480;
++    return displayCols * displayRows;
+ }
+ 
+ static int writeSys (displayPort_t *displayPort, uint8_t x, uint8_t y, displayPortSystemElement_e systemElement){
+@@ -101,10 +109,10 @@ static int writeString(displayPort_t *displayPort, uint8_t x, uint8_t y, uint8_t
+     }
+ 
+     //printf("%d, %d: %s\n", x, y, s);
+-    if (y < VIDEO_LINES) {
+-        for (int i = 0; s[i] && x + i < CHARS_PER_LINE; i++) {
++    if (y < displayRows) {
++        for (int i = 0; s[i] && x + i < displayCols; i++) {
+             //osdBackBuffer[y][x + i] = s[i];
+-            targetBuffer[(y * CHARS_PER_LINE) + (x + i)] = s[i];
++            targetBuffer[(y * OSD_CANVAS_MAX_COLS) + (x + i)] = s[i];
+             //printf("%d, %d: %d\n", x, y, s[i]);
+         }
+     }
+@@ -125,9 +133,9 @@ static int writeChar(displayPort_t *displayPort, uint8_t x, uint8_t y, uint8_t a
+         break;
+     }
+ 
+-    if (x < CHARS_PER_LINE && y < VIDEO_LINES) {
++    if (x < displayCols && y < displayRows) {
+         //osdBackBuffer[y][x] = c;
+-        targetBuffer[(y * CHARS_PER_LINE) +  x] = c;
++        targetBuffer[(y * OSD_CANVAS_MAX_COLS) +  x] = c;
+     }
+     return 0;
+ }
+@@ -144,7 +152,7 @@ static bool isSynced(const displayPort_t *displayPort) {
+ 
+ static void resync(displayPort_t *displayPort) {
+     displayPort->rows = displayRows;
+-    displayPort->cols = CHARS_PER_LINE;
++    displayPort->cols = displayCols;
+ }
+ 
+ static int heartbeat(displayPort_t *displayPort) {
+@@ -186,12 +194,12 @@ static bool layerCopy(displayPort_t *displayPort, displayPortLayer_e destLayer,
+  
+   if((sourceLayer == DISPLAYPORT_LAYER_FOREGROUND) && (destLayer == DISPLAYPORT_LAYER_BACKGROUND)){
+     //     background  <---  foreground
+-    memcpy(osdBackground, osdForeground, 16 * 30);
++    memcpy(osdBackground, osdForeground, sizeof(osdBackground));
+     return true;
+   }
+   else if((sourceLayer == DISPLAYPORT_LAYER_BACKGROUND) && (destLayer == DISPLAYPORT_LAYER_FOREGROUND)){
+     //     foreground  <---  background
+-    memcpy(osdForeground, osdBackground, 16 * 30);
++    memcpy(osdForeground, osdBackground, sizeof(osdForeground));
+     return true;
+   }
+ 
+@@ -216,10 +224,10 @@ static void setBackgroundType(displayPort_t *displayPort, displayPortBackground_
+ /*
+   switch(currentLayer){
+     case 1:
+-      memset(osdForeground, 0, 16 * 30);
++      memset(osdForeground, 0, sizeof(osdForeground));
+       break;
+     case 0:
+-      memset(osdBackground, 0, 16 * 30);
++      memset(osdBackground, 0, sizeof(osdBackground));
+       break;
+   }
+ */
+@@ -257,6 +265,23 @@ struct vcdProfile_s;
+ 
+ bool max7456DisplayPortInit(const vcdProfile_t *vcdProfile, displayPort_t **displayPort) {
+     displayRows = vcdProfile && vcdProfile->video_system == VIDEO_SYSTEM_NTSC ? 13 : VIDEO_LINES;
++    displayCols = CHARS_PER_LINE;
++    // libfpv: an HD system's canvas (the goggles draw it; Betaflight's
++    // init sends VIDEO_SYSTEM_HD here, patch 0030), its size from the OSD
++    // config's canvas as an MSP displayport takes it (libfpv sets it, as an
++    // HD VTX does), else HD's usual 53 x 20
++    if (vcdProfile && vcdProfile->video_system == VIDEO_SYSTEM_HD) {
++        uint8_t cols = osdConfig()->canvas_cols, rows = osdConfig()->canvas_rows;
++        bool set = cols > CHARS_PER_LINE && cols <= OSD_CANVAS_MAX_COLS && rows >= VIDEO_LINES &&
++                   rows <= OSD_CANVAS_MAX_ROWS;
++        displayCols = set ? cols : 53;
++        displayRows = set ? rows : 20;
++    }
++    osdCanvasCols = displayCols;
++    osdCanvasRows = displayRows;
++    memset(osdForeground, 0, sizeof(osdForeground));
++    memset(osdBackground, 0, sizeof(osdBackground));
++    memset(osdCanvas, 0, sizeof(osdCanvas));
+ 
+     //printf("display init\n");
+     displayInit(&fakeDisplayPort, &fakeDispVTable, DISPLAYPORT_DEVICE_TYPE_MSP);
+diff --git a/extern/betaflightext/src/main/io/displayport_fake.h b/extern/betaflightext/src/main/io/displayport_fake.h
+index 3c34f5c..8823aa9 100644
+--- a/extern/betaflightext/src/main/io/displayport_fake.h
++++ b/extern/betaflightext/src/main/io/displayport_fake.h
+@@ -5,3 +5,11 @@
+ #define CHARS_PER_LINE 30
+ #define VIDEO_LINES 16
+ extern uint8_t osdScreen[VIDEO_LINES][CHARS_PER_LINE];
++
++// libfpv: the whole canvas, also an HD one (vcd_video_system = HD sizes it
++// from osd_canvas_width/height, up to OSD_CANVAS_MAX_COLS x _ROWS).
++// osdScreen keeps its top left 30 x 16.
++#define OSD_CANVAS_MAX_COLS 60
++#define OSD_CANVAS_MAX_ROWS 22
++extern uint8_t osdCanvas[OSD_CANVAS_MAX_ROWS][OSD_CANVAS_MAX_COLS];
++extern uint8_t osdCanvasCols, osdCanvasRows;
+diff --git a/extern/betaflightext/src/main/target/simITL/target.h b/extern/betaflightext/src/main/target/simITL/target.h
+index cdaa7d6..d83b14e 100644
+--- a/extern/betaflightext/src/main/target/simITL/target.h
++++ b/extern/betaflightext/src/main/target/simITL/target.h
+@@ -118,6 +118,9 @@ extern char* EEPROM_FILENAME;
+ 
+ #define USE_BEEPER
+ #define USE_MAX7456
++// libfpv: the simulated displayport also draws HD canvases (vcd_video_system
++// = HD): Betaflight's init hands it the HD system instead of MSP displayport
++#define USE_MAX7456_HD_CANVAS
+ #define USE_PWM_OUTPUT
+ // libfpv: the simulated ESCs report rpm (bidirectional DShot), so dynamic
+ // idle and the RPM filter work as on a real quad

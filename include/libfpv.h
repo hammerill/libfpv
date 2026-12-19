@@ -57,8 +57,8 @@
 
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
-#define LIBFPV_VERSION_MINOR 9
-#define LIBFPV_VERSION_PATCH 2
+#define LIBFPV_VERSION_MINOR 10
+#define LIBFPV_VERSION_PATCH 0
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -581,6 +581,10 @@ typedef struct fpv_impact {
 #define FPV_MAX_IMPACTS 16
 #define FPV_OSD_ROWS 16
 #define FPV_OSD_COLS 30
+/* The biggest OSD canvas (fpv_frame.osd_canvas): HD systems' 53 x 20 and
+ * up to 60 x 22. */
+#define FPV_OSD_MAX_COLS 60
+#define FPV_OSD_MAX_ROWS 22
 #if defined(LIBFPV_KAMIKAZE)
 /* AETR + AUX1..AUX8 (AUX7 bomb arm, AUX8 explode) */
 #define FPV_CHANNEL_COUNT 12
@@ -625,7 +629,7 @@ enum fpv_video_feed_flags {
 typedef enum fpv_video_system {
     FPV_VIDEO_NTSC = 0,     /* analog, 525 lines, 59.94 fields/s */
     FPV_VIDEO_PAL = 1,      /* analog, 625 lines, 50 fields/s */
-    FPV_VIDEO_DIGITAL = 2   /* HDZero, DJI, Walksnail... */
+    FPV_VIDEO_DIGITAL = 2   /* digital HD systems */
 } fpv_video_system;
 
 /* Rows of fpv_video_feed.lines: an analog field's lines with its blanking. */
@@ -670,7 +674,7 @@ typedef struct fpv_video_feed {
     /* The link, for display: received power and carrier-to-noise ratio. */
     float rssi_dbm;
     float cnr_db;
-    uint32_t osd_style;        /* fpv_osd_style the player chose (F8 > OSD) */
+    uint32_t osd_style;        /* fpv_osd_style: always FPV_OSD_STYLE_ANALOG since libfpv 1.10.0 */
     /* Analog, per line of the field (line_count rows, the picture's lines
      * first, then the blanking), 8 bytes = two RGBA8 texels per row:
      *   texel 0: R grain amplitude (* 0.5), G sparkle density (cubed: the
@@ -793,6 +797,17 @@ typedef struct fpv_frame {
     uint32_t camera_kind;
     fpv_camera reserved;
     fpv_ghost ghost;
+
+    /* Since libfpv 1.10.0: check struct_size. Betaflight's whole OSD canvas,
+     * osd_canvas_cols x osd_canvas_rows cells, row major in rows of
+     * FPV_OSD_MAX_COLS: 30 x 16 for an analog video system (the same grid
+     * as `osd`), 53 x 20 for an HD one (a quad whose VTX preset is an HD
+     * system: the goggles draw its OSD in their own font). On an HD canvas
+     * `osd` holds only the top left 30 x 16. Changes with osd_revision.
+     * fpv_osd_draw_data and fpv_osd_render_rgba draw either. */
+    uint32_t osd_canvas_cols;
+    uint32_t osd_canvas_rows;
+    uint8_t osd_canvas[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
 } fpv_frame;
 
 typedef enum fpv_camera_kind {
@@ -1731,6 +1746,13 @@ typedef struct fpv_draw_data {
 /* Texture ids that can appear in draw commands. */
 #define FPV_TEXTURE_OVERLAY_FONT 1u
 #define FPV_TEXTURE_OSD_FONT 2u
+/* Since libfpv 1.10.0: the HD OSD font (an HD canvas, fpv_frame.osd_canvas),
+ * smooth anti-aliased glyphs: sample it with linear filtering. libfpv draws
+ * with it only once the host asked for it with fpv_texture_get (do so when
+ * the renderer starts): until then an HD canvas is drawn with
+ * FPV_TEXTURE_OSD_FONT, so a renderer that knows only ids 1 and 2 keeps
+ * working. */
+#define FPV_TEXTURE_OSD_FONT_HD 3u
 
 typedef struct fpv_texture {
     uint32_t width;
@@ -1846,18 +1868,27 @@ FPV_API void fpv_overlay_preview_notice(int notice);
  * OSD
  * ======================================================================== */
 
+/* The look follows the quad's video system (its VTX preset), not the style:
+ * an analog OSD chip's font, or an HD system's canvas in the goggles' own
+ * font. Before libfpv 1.10.0 FPV_OSD_STYLE_HD drew the analog grid in a
+ * bolder font; it is now the same as FPV_OSD_STYLE_ANALOG. */
 typedef enum fpv_osd_style {
-    FPV_OSD_STYLE_ANALOG = 0,  /* white glyphs with black outline, slight blur */
-    FPV_OSD_STYLE_HD = 1       /* crisp, larger glyphs (DJI/HDZero/Walksnail look) */
+    FPV_OSD_STYLE_ANALOG = 0,
+    FPV_OSD_STYLE_HD = 1  /* deprecated: same as FPV_OSD_STYLE_ANALOG */
 } fpv_osd_style;
 
-/* Quads for the current OSD grid, textured with FPV_TEXTURE_OSD_FONT (a
- * quad per run of font pixels, each one texel's colour, so nearest and
- * bilinear filtering draw the font pixel for pixel alike) and scaled to fill a viewport of width x height pixels at 16:9
- * (HD) or, analog, the aspect the goggles show the camera's signal at
- * (fpv_video_feed.display_aspect: 4:3, or 3:2 for a 4:3 camera shown as a
- * 720 x 480 DVR does), centred, so the OSD keeps the proportions it has
- * inside the video feed. Draw it with the overlay renderer. */
+/* Quads for the current OSD canvas, scaled to fill a viewport of width x
+ * height pixels at the aspect the goggles show it at, centred, so the OSD
+ * keeps the proportions it has inside the video feed. Draw it with the
+ * overlay renderer.
+ *   Analog: textured with FPV_TEXTURE_OSD_FONT, a quad per run of font
+ *   pixels, each one texel's colour, so nearest and bilinear filtering draw
+ *   the font pixel for pixel alike; the viewport at the aspect the goggles
+ *   show the camera's signal at (fpv_video_feed.display_aspect: 4:3, or 3:2
+ *   for a 4:3 camera shown as a 720 x 480 DVR does).
+ *   HD (osd_canvas_cols > 30): the goggles' 16:9 screen, a quad per glyph of
+ *   FPV_TEXTURE_OSD_FONT_HD (see there; FPV_TEXTURE_OSD_FONT before the host
+ *   asked for it). */
 FPV_API const fpv_draw_data *fpv_osd_draw_data(const fpv_frame *frame, float width, float height,
                                               fpv_osd_style style);
 /* Alternatively, rasterises the OSD into an RGBA buffer (CPU). */

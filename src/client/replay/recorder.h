@@ -34,7 +34,8 @@ struct RecorderFrame {
     bool active = false, armed = false, crashed = false;
     const std::vector<PoseSample> *samples = nullptr;
     const rec::FrameRec *frame = nullptr;
-    const uint8_t *osd = nullptr;  // FPV_OSD_ROWS * FPV_OSD_COLS
+    const uint8_t *osd = nullptr;  // the canvas, osdCols x osdRows in rows of FPV_OSD_MAX_COLS
+    uint32_t osdCols = FPV_OSD_COLS, osdRows = FPV_OSD_ROWS;
     uint32_t osdRevision = 0;
     const fpv_video_feed *video = nullptr;  // nullptr: the game does not draw the feed
     const std::vector<ImpactEvent> *impacts = nullptr;

@@ -19,8 +19,7 @@
  *   frame.camera.fov_y_degrees) in a shader resource:
  *   fpv_video_d3d11_draw(&v, dev, ctx, &frame, scene_srv, scene_w, scene_h,
  *                        target_rtv, fb_w, fb_h, &hdr, osd_allowed, no_signal);
- *   then the OSD (fpv_osd_draw_data, in frame.video_feed.osd_style when the
- *   feed's flags are on) unless it went into the signal
+ *   then the OSD (fpv_osd_draw_data) unless it went into the signal
  *   (fpv_video_d3d11_osd_in_signal), and the overlay.
  *   on device loss: fpv_video_d3d11_release(&v); at the end: fpv_video_d3d11_shutdown(&v);
  *

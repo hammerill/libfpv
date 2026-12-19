@@ -69,7 +69,6 @@ void loadSettings() {
         s.windNoiseVolume = std::clamp(j.value("windNoiseVolume", s.windNoiseVolume), 0.0f, 2.0f);
         std::string hear = j.value("hearFrom", std::string("auto"));
         s.hearFrom = hear == "drone" ? HearFrom::Drone : hear == "pilot" ? HearFrom::Pilot : HearFrom::Auto;
-        s.osdStyle = j.value("osdStyle", s.osdStyle);
         s.cameraUptilt = j.value("cameraUptilt", s.cameraUptilt);
         s.cameraFov = j.value("cameraFov", s.cameraFov);
         s.cameraFisheye = std::clamp(j.value("cameraFisheye", s.cameraFisheye), 0.0f, 1.0f);
@@ -163,7 +162,6 @@ void saveSettings() {
               {"hearFrom", s.hearFrom == HearFrom::Drone   ? "drone"
                            : s.hearFrom == HearFrom::Pilot ? "pilot"
                                                            : "auto"},
-              {"osdStyle", s.osdStyle},
               {"cameraUptilt", s.cameraUptilt},
               {"cameraFov", s.cameraFov},
               {"cameraFisheye", s.cameraFisheye},
@@ -251,7 +249,9 @@ static const RecordingMeta *replayOsd() {
 
 int osdVisibleRows() {
     if (const RecordingMeta *m = replayOsd()) return m->osdRows;
-    return presetNtsc(currentPreset()) ? 13 : FPV_OSD_ROWS;
+    const DronePreset &p = currentPreset();
+    if (presetOsdHd(p)) return p.vtx.osdRows;
+    return presetNtsc(p) ? 13 : FPV_OSD_ROWS;
 }
 
 bool osdNtscLines() {
@@ -1553,7 +1553,7 @@ FPV_API fpv_result fpv_cli_exec(const char *commands, char **outOutput) {
     if (outOutput) *outOutput = nullptr;
     if (!commands) return setError(FPV_ERROR_INVALID_ARGUMENT, "commands is NULL");
     const DronePreset &preset = currentPreset();
-    CliFilterResult f = filterCliCommands(commands, presetNtsc(preset), presetOsdWide(preset));
+    CliFilterResult f = filterCliCommands(commands, presetOsdTarget(preset));
     std::string output;
     for (auto &r : f.refused) output += "# refused: " + r + "\n";
     std::string cliOut;
@@ -1577,7 +1577,7 @@ FPV_API fpv_result fpv_import_betaflight_diff(const char *diff, char **outReport
     REQUIRE_INIT();
     if (outReport) *outReport = nullptr;
     if (!diff) return setError(FPV_ERROR_INVALID_ARGUMENT, "diff_text is NULL");
-    DiffImport imp = buildDiffImport(diff, presetNtsc(currentPreset()));
+    DiffImport imp = buildDiffImport(diff, presetOsdTarget(currentPreset()));
     if (imp.applied.empty() && imp.skipped.empty())
         return setError(FPV_ERROR_PARSE, "no Betaflight CLI lines found (expected the output of `diff all`)");
     if (L.droneExists) {

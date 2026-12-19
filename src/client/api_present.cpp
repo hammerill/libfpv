@@ -1,6 +1,7 @@
 // libfpv - C API: OSD, audio, textures, overlay.
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #include <algorithm>
+#include <cstddef>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -236,6 +237,16 @@ FPV_API fpv_result fpv_texture_get(uint64_t id, fpv_texture *out) {
         out->width = OsdRenderer::kAtlasW;
         out->height = OsdRenderer::kAtlasH;
         out->rgba = r.atlas().data();
+        out->revision = 2;  // 1: before libfpv 1.10.0, with the bold font beside it
+        return FPV_OK;
+    }
+    if (id == FPV_TEXTURE_OSD_FONT_HD) {
+        OsdRenderer &r = osdRenderer();
+        if (!r.hdOk()) return setError(FPV_ERROR_INTERNAL, "HD OSD font unavailable");
+        r.setHdTextureUsed();  // the host draws with it: HD canvases use it from now on
+        out->width = (uint32_t)r.hdAtlasW();
+        out->height = (uint32_t)r.hdAtlasH();
+        out->rgba = r.hdAtlas().data();
         out->revision = 1;
         return FPV_OK;
     }
@@ -263,28 +274,53 @@ FPV_API fpv_result fpv_camera_set_fov(float degrees) {
     return FPV_OK;
 }
 
+// The frame's OSD canvas and how the quad's goggles show it. A host built
+// before osd_canvas (a smaller struct_size) gets the canvas of the frame
+// libfpv gave it last, while the frame is still that one.
+static OsdCanvas frameCanvas(const fpv_frame *frame) {
+    const Lib &L = lib();
+    OsdCanvas c;
+    c.visibleRows = osdVisibleRows();
+    c.ntscLines = osdNtscLines();
+    c.aspect = osdAspect();
+    const size_t need = offsetof(fpv_frame, osd_canvas) + sizeof(frame->osd_canvas);
+    const fpv_frame *src = frame->struct_size >= need ? frame
+                           : L.lastFrameValid && L.lastFrame.osd_revision == frame->osd_revision ? &L.lastFrame
+                                                                                                 : nullptr;
+    if (src && src->osd_canvas_cols > FPV_OSD_COLS && src->osd_canvas_cols <= FPV_OSD_MAX_COLS &&
+        src->osd_canvas_rows >= 1 && src->osd_canvas_rows <= FPV_OSD_MAX_ROWS) {
+        c.cells = src->osd_canvas;
+        c.cols = (int)src->osd_canvas_cols;
+        c.rows = (int)src->osd_canvas_rows;
+        c.stride = FPV_OSD_MAX_COLS;
+    } else {
+        // analog: `osd`, as before osd_canvas (a host may write into it)
+        c.cells = frame->osd;
+    }
+    return c;
+}
+
 FPV_API const fpv_draw_data *fpv_osd_draw_data(const fpv_frame *frame, float width, float height,
                                               fpv_osd_style style) {
+    (void)style;  // the canvas sets the look
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!frame || !(width > 0) || !(height > 0)) {
         setError(FPV_ERROR_INVALID_ARGUMENT, "frame and a positive size are required");
         return nullptr;
     }
-    return osdRenderer().drawData(frame->osd, width, height, style,
-                                  style == FPV_OSD_STYLE_HD ? FPV_OSD_ROWS : osdVisibleRows(), osdNtscLines(),
-                                  osdAspect());
+    return osdRenderer().drawData(frameCanvas(frame), width, height);
 }
 
 FPV_API fpv_result fpv_osd_render_rgba(const fpv_frame *frame, uint8_t *rgba, uint32_t width, uint32_t height,
                                        uint32_t stride, fpv_osd_style style) {
+    (void)style;
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!frame || !rgba || !width || !height) return setError(FPV_ERROR_INVALID_ARGUMENT, "frame, buffer and size required");
     if (stride == 0) stride = width * 4;
     if (stride < width * 4) return setError(FPV_ERROR_INVALID_ARGUMENT, "stride smaller than width * 4");
-    osdRenderer().rasterize(frame->osd, rgba, width, height, stride, style,
-                            style == FPV_OSD_STYLE_HD ? FPV_OSD_ROWS : osdVisibleRows(), osdNtscLines(), osdAspect());
+    osdRenderer().rasterize(frameCanvas(frame), rgba, width, height, stride);
     return FPV_OK;
 }
 

@@ -25,7 +25,9 @@ constexpr double kRadioActiveSeconds = 3.0;
 // After the explosion the camera and the transmitter are gone: the goggles
 // show only static, with no OSD, until repaired. The warhead state before
 // that is Betaflight's custom message 1 element (Flight::step).
-static void clearOsd(uint8_t *osd) { std::memset(osd, ' ', FPV_OSD_ROWS * FPV_OSD_COLS); }
+static void clearOsd(uint8_t *osd, int cols, int rows) {
+    for (int r = 0; r < rows; r++) std::memset(osd + r * FPV_OSD_MAX_COLS, ' ', cols);
+}
 
 // Betaflight's font: the stick overlay's centre sprite, a small dot
 constexpr uint8_t kAimDotGlyph = 0x09;
@@ -36,21 +38,39 @@ constexpr uint8_t kAimDotGlyph = 0x09;
 // crosshairs' centre sits by default; a lit fuse clears the OSD for
 // "!...BOOM...!" in the middle, like Betaflight's own "ARMED" screen;
 // after the blast the feed is gone, OSD and all.
-static void warheadOsd(uint8_t *osd, WarheadState state) {
+// osd: the canvas, cols wide in rows of FPV_OSD_MAX_COLS; rows: those shown.
+static void warheadOsd(uint8_t *osd, int cols, int rows, WarheadState state) {
     if (state == WarheadState::Detonated) {
-        clearOsd(osd);
+        clearOsd(osd, cols, rows);
     } else if (state == WarheadState::Igniting) {
-        clearOsd(osd);
+        clearOsd(osd, cols, rows);
         static const char kBoom[] = "!...BOOM...!";
         int n = (int)sizeof(kBoom) - 1;
-        int row = osdVisibleRows() / 2, col = FPV_OSD_COLS / 2 - n / 2;  // as osdShowArmed()
-        std::memcpy(osd + row * FPV_OSD_COLS + col, kBoom, n);
+        int row = rows / 2, col = cols / 2 - n / 2;  // as osdShowArmed()
+        std::memcpy(osd + row * FPV_OSD_MAX_COLS + col, kBoom, n);
     } else if (state == WarheadState::Armed) {
-        // the crosshairs' row: 7 of 16, 6 of NTSC's 13
-        osd[((osdVisibleRows() - 1) / 2) * FPV_OSD_COLS + FPV_OSD_COLS / 2 - 1] = kAimDotGlyph;
+        // the crosshairs' centre: row 7 of 16, 6 of NTSC's 13, 9 of HD's 20;
+        // column 14 of 30, 26 of HD's 53 (the OSD renderer draws it half a
+        // row down on HD, as it does the crosshairs: osd.cpp, hdGlyphDrop)
+        osd[((rows - 1) / 2) * FPV_OSD_MAX_COLS + (cols - 1) / 2] = kAimDotGlyph;
     }
 }
 #endif
+
+void setOsdCanvas(fpv_frame &f, const uint8_t *canvas, int cols, int rows) {
+    cols = std::clamp(cols, FPV_OSD_COLS, FPV_OSD_MAX_COLS);
+    rows = std::clamp(rows, 1, FPV_OSD_MAX_ROWS);
+    f.osd_canvas_cols = (uint32_t)cols;
+    f.osd_canvas_rows = (uint32_t)rows;
+    if (canvas) {
+        std::memcpy(f.osd_canvas, canvas, sizeof(f.osd_canvas));
+    } else {
+        std::memset(f.osd_canvas, 0, sizeof(f.osd_canvas));
+        for (int r = 0; r < rows; r++) std::memset(f.osd_canvas + r * FPV_OSD_MAX_COLS, ' ', cols);
+    }
+    for (int r = 0; r < FPV_OSD_ROWS; r++)
+        std::memcpy(f.osd + r * FPV_OSD_COLS, f.osd_canvas + r * FPV_OSD_MAX_COLS, FPV_OSD_COLS);
+}
 
 static void put3(float out[3], Vec3 v) {
     out[0] = v.x;
@@ -771,7 +791,6 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         bool feed = (L.config.flags & FPV_INIT_VIDEO_FEED) != 0;  // the game draws it
         vin.noise = feed && effVideoNoise();
         vin.resolution = feed && effVideoResolution();
-        vin.osdStyle = L.settings.osdStyle;
         vin.cellVoltage = f.battery.cell_voltage > 0 ? f.battery.cell_voltage : 4.0f;
         float throttle = 0;
         for (int i = 0; i < 4; i++) {
@@ -794,16 +813,23 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         updateHintTimers(cur, f, rcLost || pictureGone, frameDt);
     }
 
-    memcpy(f.osd, cur.osd.data(), sizeof(f.osd));
     f.osd_revision = cur.osdRevision;
 #if defined(LIBFPV_KAMIKAZE)
-    if (cur.active && L.settings.kamikazeOsd) warheadOsd(f.osd, cur.warhead.state);
+    {
+        uint8_t canvas[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
+        std::memcpy(canvas, cur.osd.data(), sizeof(canvas));
+        int rows = cur.osdCols > FPV_OSD_COLS ? cur.osdRows : std::min<int>(cur.osdRows, osdVisibleRows());
+        if (cur.active && L.settings.kamikazeOsd) warheadOsd(canvas, cur.osdCols, rows, cur.warhead.state);
+        setOsdCanvas(f, canvas, cur.osdCols, cur.osdRows);
+    }
     // Betaflight's revision cannot see the cleared grid: count changes here
-    if (memcmp(L.kamikazeOsd, f.osd, sizeof(f.osd)) != 0) {
-        memcpy(L.kamikazeOsd, f.osd, sizeof(f.osd));
+    if (memcmp(L.kamikazeOsd, f.osd_canvas, sizeof(f.osd_canvas)) != 0) {
+        memcpy(L.kamikazeOsd, f.osd_canvas, sizeof(f.osd_canvas));
         L.kamikazeOsdRevision++;
     }
     f.osd_revision = L.kamikazeOsdRevision;
+#else
+    setOsdCanvas(f, cur.osd.data(), cur.osdCols, cur.osdRows);
 #endif
     for (int i = 0; i < kChannelCount; i++) f.channels[i] = cur.channels[i];
     put3(f.wind, cv.dirToHost(cur.wind) * cv.unitsPerMeter());

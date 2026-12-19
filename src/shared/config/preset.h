@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "fpv_math.h"
+#include "config/bf_config.h"
 #include "config/physics.h"
 
 namespace fpv {
@@ -45,8 +46,12 @@ struct VtxSettings {
     // digital: the transmitted mode, and how the link fails
     int height = 720;
     float fps = 60.0f;
-    bool freezes = false;        // DJI / Walksnail hold the frame; HDZero breaks up
+    bool freezes = false;        // most digital systems hold the frame; HDZero breaks up
     float sensitivityDbm = -95.0f;
+    // An HD system whose goggles draw the OSD themselves: Betaflight's
+    // canvas, columns x rows ("osdCanvas": [53, 20] in the VTX JSON). 0 =
+    // the flight controller's analog OSD chip, 30 x 16 (13 rows on NTSC).
+    int osdCols = 0, osdRows = 0;
 };
 
 // The FPV camera's near plane, metres (fpv_frame.camera.near_plane).
@@ -116,6 +121,12 @@ bool presetNtsc(const DronePreset &p);
 // An analog camera shown wider than 4:3 (`displayAspect`, as 3:2 on a
 // 720 x 480 DVR): libfpv's default OSD layout is the one made for 3:2.
 bool presetOsdWide(const DronePreset &p);
+// A VTX preset with an HD OSD canvas (`osdCanvas`): Betaflight's video
+// system is HD, its OSD the canvas's size, in the goggles' font.
+bool presetOsdHd(const DronePreset &p);
+// All three: what Betaflight's video system and libfpv's default OSD layout
+// follow.
+OsdTarget presetOsdTarget(const DronePreset &p);
 
 // Makes the canopy keep the FPV camera's lens kCameraClearance inside the
 // collision shape: an automatic canopy is centred on the lens, a too small

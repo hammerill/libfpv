@@ -8,7 +8,7 @@ namespace fpv {
 namespace wire {
 
 std::string protocolId() {
-    std::string id = "libfpv-wire 5 " LIBFPV_VERSION_STRING;
+    std::string id = "libfpv-wire 6 " LIBFPV_VERSION_STRING;
 #if defined(LIBFPV_KAMIKAZE)
     id += " k";
 #endif
@@ -57,11 +57,11 @@ void get(Reader &r, CameraSettings &c) {
 
 void put(Writer &w, const VtxSettings &v) {
     pack(w, v.name, v.digital, v.noiseFloor, v.noiseFactor, v.rangeM, v.powerMw, v.powerNoise, v.minVoltage, v.height,
-         v.fps, v.freezes, v.sensitivityDbm);
+         v.fps, v.freezes, v.sensitivityDbm, v.osdCols, v.osdRows);
 }
 void get(Reader &r, VtxSettings &v) {
     unpack(r, v.name, v.digital, v.noiseFloor, v.noiseFactor, v.rangeM, v.powerMw, v.powerNoise, v.minVoltage, v.height,
-           v.fps, v.freezes, v.sensitivityDbm);
+           v.fps, v.freezes, v.sensitivityDbm, v.osdCols, v.osdRows);
 }
 
 void put(Writer &w, const DronePreset &p) {

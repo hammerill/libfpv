@@ -1279,9 +1279,28 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     m_snap.osdDisabled = bfb_osd_disabled() != 0;
     m_snap.onGround = m_active && m_lastGroundContact >= 0 && m_simTime - m_lastGroundContact < 0.05;
     m_snap.crashed = m_active && (anyBurned || anyBroken);
-    if (std::memcmp(m_snap.osd.data(), out.osd, m_snap.osd.size()) != 0) {
-        std::memcpy(m_snap.osd.data(), out.osd, m_snap.osd.size());
-        m_snap.osdRevision++;
+    {
+        const uint8_t *cells;
+        int cols, rows, stride;
+        bfb_osd_canvas(&cells, &cols, &rows, &stride);
+        cols = std::clamp(cols, 1, FPV_OSD_MAX_COLS);
+        rows = std::clamp(rows, 1, FPV_OSD_MAX_ROWS);
+        // another canvas (the video system changed): nothing of the old one stays
+        bool changed = cols != m_snap.osdCols || rows != m_snap.osdRows;
+        if (changed) m_snap.osd.fill(0);
+        for (int r = 0; r < rows; r++) {
+            uint8_t *dst = m_snap.osd.data() + r * FPV_OSD_MAX_COLS;
+            const uint8_t *src = cells + r * stride;
+            if (std::memcmp(dst, src, cols) != 0) {
+                std::memcpy(dst, src, cols);
+                changed = true;
+            }
+        }
+        if (changed) {
+            m_snap.osdCols = (uint8_t)cols;
+            m_snap.osdRows = (uint8_t)rows;
+            m_snap.osdRevision++;
+        }
     }
     for (int i = 0; i < kChannelCount; i++) m_snap.channels[i] = m_input.rcData[i];
     m_snap.vtxDamage = m_vtxDamage;

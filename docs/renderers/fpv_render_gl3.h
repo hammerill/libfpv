@@ -22,8 +22,8 @@
 typedef struct fpv_gl3 {
     unsigned int program, vao, vbo, ebo;
     int loc_proj, loc_tex;
-    unsigned int textures[3];   /* index = FPV_TEXTURE_* id */
-    uint32_t revisions[3];
+    unsigned int textures[4];   /* index = FPV_TEXTURE_* id */
+    uint32_t revisions[4];
 } fpv_gl3;
 
 int fpv_gl3_init(fpv_gl3 *r);
@@ -91,18 +91,21 @@ int fpv_gl3_init(fpv_gl3 *r) {
     glEnableVertexAttribArray(2);
     fpv_gl3__attribs(0);
     glBindVertexArray(0);
+    /* ask for the HD OSD font: libfpv draws HD canvases with it from now on */
+    fpv_texture hd;
+    fpv_texture_get(FPV_TEXTURE_OSD_FONT_HD, &hd);
     return 1;
 }
 
 /* Uploads (or re-uploads after a revision change) a libfpv texture. */
 static unsigned int fpv_gl3__texture(fpv_gl3 *r, uint64_t id) {
-    if (id >= 3) return 0;
+    if (id >= 4) return 0;
     fpv_texture t;
     if (fpv_texture_get(id, &t) != FPV_OK) return 0;
     if (r->textures[id] && r->revisions[id] == t.revision) return r->textures[id];
     if (!r->textures[id]) glGenTextures(1, &r->textures[id]);
     glBindTexture(GL_TEXTURE_2D, r->textures[id]);
-    /* the OSD font is pixel art: keep it crisp */
+    /* the analog OSD font is pixel art: keep it crisp (the HD one is smooth) */
     int filter = id == FPV_TEXTURE_OSD_FONT ? GL_NEAREST : GL_LINEAR;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);

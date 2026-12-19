@@ -35,6 +35,8 @@ Every game:
   OpenGL ones `fpv_video_gl3.h`/`gl2.h`.
   Cheats off forces both effects on, so a game with cheats that skips the
   feed has a lock that does nothing.
+- [The HD OSD](#the-hd-osd): ask for `FPV_TEXTURE_OSD_FONT_HD` once and
+  draw it with linear filtering, so an HD VTX's OSD comes in its font.
 - [World collision](#world-collision-through-fpv_world_set_raycast_callback),
   checked with [Seeing the collision](#seeing-the-collision) (x-ray).
 - [No game UI in FPV](#no-game-ui-in-fpv), every source of it (HUD,
@@ -170,7 +172,8 @@ game doesn't pass the flag) `flags` is 0 and the FPV view is drawn as above.
   `chroma_tint`, `hue_sweep`). Hard impacts jolt the feed and tear a band of
   lines sideways, a sagging 1S pack browns out a whoop's VTX, and a VTX with
   a poorly filtered supply (a cheap one) draws crawling diagonal stripes
-  with throttle. Digital links break into macroblocks and freeze instead.
+  with throttle. Digital links lose bitrate (a softer picture) and hold
+  frames instead; a low-latency one (HDZero) breaks into macroblocks.
 - **Camera resolution and aspect** (`FPV_VIDEO_FEED_RESOLUTION`). The
   picture is drawn at the feed's resolution and at the camera's aspect, with
   black bars like in goggles: a 4:3 camera on a 16:9 screen gets bars at the
@@ -313,9 +316,10 @@ second only for analog with the noise):
    samples kept to about a screen pixel ("sharp bilinear") so the OSD's
    pixels stay crisp. For an analog field, move it
    down half a line when `field_parity` is 1 (bob).
-5. **The OSD on top**, digital or with the effects off, in the player's
-   `osd_style`. `fpv_osd_draw_data` already gives an analog camera's OSD
-   the aspect its signal is shown at (`display_aspect`), as in step 3.
+5. **The OSD on top**, digital or with the effects off
+   (`fpv_osd_draw_data`). It already gives an analog camera's OSD the
+   aspect its signal is shown at (`display_aspect`), as in step 3, and an
+   HD VTX's canvas its 16:9 ([The HD OSD](#the-hd-osd)).
 
 `fpv_video_gl3.h`'s GLSL is the reference for every step. HLSL needs only
 renames: `texelFetch` → `Load`, `fract` → `frac`, `mix` → `lerp`. Its hash
@@ -532,6 +536,30 @@ Keep showing:
 
 If the game cannot hide some element (it is baked into the engine), list it
 in the mod's README, so players know why it stays.
+
+## The HD OSD
+
+A quad with an HD VTX (the shipped "Freestyler HD", or any VTX preset with
+`"osdCanvas": [53, 20]`) flies Betaflight's HD OSD: a 53 × 20 canvas that
+the goggles draw in their own font. libfpv draws it in its HD font, smooth
+and in 16:9. The game does three things:
+
+- **Ask for the font once**, at start-up, as for the other textures:
+  `fpv_texture_get(FPV_TEXTURE_OSD_FONT_HD, &t)` (id 3). Until the game
+  has asked, `fpv_osd_draw_data` draws HD canvases in the analog font
+  (id 2), so an old renderer that knows ids 1 and 2 only keeps working.
+- **Draw id 3 with linear filtering** (and clamp to edge). The analog OSD
+  font (id 2) stays nearest; the overlay font (id 1) as before. A
+  renderer keeping one slot per id needs a fourth slot.
+- **Nothing else changes**: the same draw data, the same call, no style to
+  pick (`fpv_osd_style` is ignored: the quad's VTX picks the look). An
+  HD VTX is digital, so its OSD never goes into the video signal.
+
+`frame.osd_canvas` holds the whole canvas (`osd_canvas_cols` ×
+`osd_canvas_rows`, rows `FPV_OSD_MAX_COLS` apart); `frame.osd` keeps its
+top-left 30 × 16, as on an analog quad, where the canvas is 30 × 16. A game
+reading the OSD's characters itself (to find a word on it, say) reads
+`osd_canvas`. The renderers in `docs/renderers` already ask for the font.
 
 ## Wind
 

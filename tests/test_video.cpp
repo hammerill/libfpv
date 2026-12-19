@@ -279,16 +279,31 @@ static void testDigital() {
     p.vtx.sensitivityDbm = -95;
     VideoSpec s = videoSpec(p);
     VideoFeed good, bad;
-    float goodErr = 0;
+    float goodErr = 0, badErr = 0, badSoft = 0;
     int frozen = 0;
     for (int i = 0; i < 120; i++) {
         good.update(1.0f / 60, s, link(-70), g_feed);
         goodErr = std::fmax(goodErr, g_feed.block_errors);
         bad.update(1.0f / 60, s, link(-103), g_feed);
         frozen += g_feed.frozen != 0;
+        badErr = std::fmax(badErr, g_feed.block_errors);
+        badSoft = std::fmax(badSoft, g_feed.softness);
     }
     CHECK(goodErr < 0.01f, "25 dB margin: %.3f of the blocks lost", goodErr);
     CHECK(frozen > 30, "8 dB under: frozen %d of 120 frames", frozen);
+    // a system that holds the frame drops bitrate and frames, never shows lost blocks
+    CHECK(badErr == 0, "freezing link: no lost blocks (%.3f)", badErr);
+    CHECK(badSoft > 0.9f, "8 dB under: bitrate down, picture soft (%.2f)", badSoft);
+    // one that breaks up (HDZero-like) shows them
+    p.vtx.freezes = false;
+    VideoSpec z = videoSpec(p);
+    VideoFeed hz;
+    float zErr = 0;
+    for (int i = 0; i < 120; i++) {
+        hz.update(1.0f / 60, z, link(-96), g_feed);
+        zErr = std::fmax(zErr, g_feed.block_errors);
+    }
+    CHECK(zErr > 0.1f, "breaking-up link near sensitivity: lost blocks (%.3f)", zErr);
 }
 
 int main() {

@@ -233,6 +233,16 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
             p.vtx.fps = num(v, "fps", 60.0f);
             p.vtx.freezes = v.value("freezes", type != "hdzero");
             p.vtx.sensitivityDbm = num(v, "sensitivityDbm", type == "hdzero" ? -92.0f : -98.0f);
+            // an HD canvas: within what Betaflight's settings and libfpv's
+            // frame hold, else none
+            if (p.vtx.digital && v.contains("osdCanvas") && v["osdCanvas"].is_array() && v["osdCanvas"].size() == 2 &&
+                v["osdCanvas"][0].is_number() && v["osdCanvas"][1].is_number()) {
+                int cols = v["osdCanvas"][0].get<int>(), rows = v["osdCanvas"][1].get<int>();
+                if (cols > FPV_OSD_COLS && cols <= FPV_OSD_MAX_COLS && rows >= FPV_OSD_ROWS && rows <= FPV_OSD_MAX_ROWS) {
+                    p.vtx.osdCols = cols;
+                    p.vtx.osdRows = rows;
+                }
+            }
         } catch (...) {
         }
     }
@@ -346,6 +356,19 @@ bool ensureCameraClearance(DronePreset &p) {
 
 bool presetNtsc(const DronePreset &p) {
     return !p.vtx.digital && p.camera.system == FPV_VIDEO_NTSC && p.camera.osdRows < FPV_OSD_ROWS;
+}
+
+bool presetOsdHd(const DronePreset &p) { return p.vtx.digital && p.vtx.osdCols > FPV_OSD_COLS; }
+
+OsdTarget presetOsdTarget(const DronePreset &p) {
+    OsdTarget t;
+    t.ntsc = presetNtsc(p);
+    t.wide = presetOsdWide(p);
+    if (presetOsdHd(p)) {
+        t.hdCols = p.vtx.osdCols;
+        t.hdRows = p.vtx.osdRows;
+    }
+    return t;
 }
 
 bool presetOsdWide(const DronePreset &p) {

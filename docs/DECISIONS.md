@@ -217,8 +217,8 @@ nothing in it reaches the server), and `RemoteServer`
   exits. At a normal exit the client asks it to first, as the in-process
   build does. If libfpv-server dies, the client logs it once and keeps the
   last state; the simulation is gone until the game restarts.
-* **Assets.** The OSD fonts (Betaflight Configurator's, GPL-3.0) are not
-  compiled in. They are copied to `libfpv-fonts/` next to the library, with
+* **Assets.** The analog OSD font (Betaflight Configurator's, GPL-3.0) is
+  not compiled in (libfpv's HD font, OFL-1.1, is: D55). They are copied to `libfpv-fonts/` next to the library, with
   their README and the GPL text, and read from there at run time
   (`LIBFPV_FONT_DIR` overrides the folder). The same for the shipped presets
   (`assets/presets`, some exported from SimITL's own): `libfpv-presets/`,
@@ -1345,13 +1345,14 @@ Sliders write live and `save` on release.
 
 ### D15. OSD
 
-Betaflight Configurator's MAX7456 fonts (`default.mcm` for the analog look,
-`bold.mcm` for the HD look) are embedded and parsed at runtime into one
-384×288 atlas. `fpv_osd_draw_data` returns quads in the same draw-data
-format as the overlay, so a host needs only one renderer.
-`fpv_osd_render_rgba` rasterises on the CPU for hosts that prefer a
-texture. SimITL's OSD canvas is the 30×16 analog grid. "HD look" uses the
-bold font in a 16:9 viewport; it does not add an HD (53×20) canvas.
+Betaflight Configurator's MAX7456 font (`default.mcm`) is embedded and
+parsed at runtime into a 192×288 atlas. `fpv_osd_draw_data` returns quads
+in the same draw-data format as the overlay, so a host needs only one
+renderer. `fpv_osd_render_rgba` rasterises on the CPU for hosts that
+prefer a texture. An analog VTX's canvas is the 30×16 grid; an HD VTX's
+is its own (53×20), drawn in libfpv's HD font (D55). The "HD look" (the
+analog grid in Configurator's `bold.mcm` in a 16:9 box) is gone since
+D55: it only swapped the font.
 
 **NTSC shows 13 rows (2026-11).** A real OSD chip fits 13 rows of 18-line
 glyphs in NTSC's 240 field lines, and Betaflight's displayport says so:
@@ -1819,7 +1820,9 @@ shader only draws a table.
 
 Digital links use a margin above `sensitivityDbm`. HDZero breaks into
 macroblocks around 0 dB and holds below -8 dB. DJI and Walksnail
-(`freezes`) lose bitrate first (mush), then stutter and hold frames.
+(`freezes`) lose bitrate first (mush), then stutter and hold frames; they
+never show a lost block (`block_errors` stays 0: their decoder drops a
+frame with one), and a hard hit only smears the picture for a moment.
 
 **Rendering (`fpv_video_gl3.h`).** Two passes (three on analog with the
 resolution effect: the camera's sensor first, below). The signal is drawn at the
@@ -2525,6 +2528,101 @@ heavier feel in a given game. A factor tunes that without touching the
 quad's physics or the game's gravity, and leaves the default realistic.
 
 **Reversing it.** Drop the setting; the server gets `Lib::gravity` again.
+
+### D55. The HD OSD: Betaflight's HD canvas, libfpv's own vector font
+
+**Decision.** A VTX preset can give an HD OSD canvas
+(`"osdCanvas": [53, 20]`, digital VTXs only). With it, Betaflight runs
+with `vcd_video_system = HD` on a canvas that size, and the client draws
+it in libfpv's own HD font, smooth and in 16:9, as HD goggles draw an MSP
+displayport's canvas in theirs. The shipped quad "Freestyler HD" is
+Freestyler with the "HD 1080p VTX" and "HD 1080p camera".
+
+- **Betaflight.** Its SITL target has no MSP displayport toward goggles,
+  so patch `0030` keeps the simulated MAX7456 displayport on HD (instead
+  of MSP), and SimITL patch `0033` gives that displayport a canvas up to
+  60×22 (`osdCanvas`, `osdCanvasCols/Rows`), its size from the OSD
+  config's `canvas_cols/rows` as an MSP displayport takes it from the
+  goggles. Those have no CLI setting outside Betaflight's debug builds, so
+  `SimServer::syncVideoSystem` writes them directly (`bfb_osd_set_canvas_config`)
+  next to `vcd_video_system`, and reboots Betaflight when either changes.
+  `USE_OSD_HD` stays off: it would make HD (and MSP) the default for every
+  quad.
+- **Positions past column 31** use Betaflight's XHD bit (x's sixth bit in
+  bit 10), in `osdPos`/`osdHidden` and the layout tables.
+- **The layout.** The 4:3 layout spread over 53×20, as the maintainer set
+  it for their own flying: link and radio top left (column 1, the craft
+  name in column 0), battery top right (columns 45 to 47), craft name and compass on the top row,
+  crosshairs in the middle with the warnings two rows under them, GPS
+  speed and home bottom centre, throttle, mode, distance and timer bottom
+  right, the pilot name at the bottom, and the warhead state bottom left
+  in kamikaze builds. Swapped in and out like the NTSC and wide layouts
+  (D15) when the VTX changes.
+- **The frame.** `fpv_frame` grows `osd_canvas_cols/rows` and
+  `osd_canvas` (60×22, stride `FPV_OSD_MAX_COLS`) at its end; `osd` keeps
+  the canvas's top-left 30×16 for hosts that read only it. A host built
+  before them gets the canvas anyway: `fpv_osd_draw_data` takes it from
+  libfpv's last frame when the revision matches. Recordings (D52) store
+  the canvas after the old grid; older files play their grid.
+- **The font.** `FPV_TEXTURE_OSD_FONT_HD` (id 3) is an RGBA atlas of
+  16×16 glyphs at three sizes (24×36, 36×54 and 72×108 texels, the last
+  for 4K, whose cells are about 100 pixels tall; 1792×1760 texels with
+  the small sizes stacked beside the big one; the Vita loads only the
+  first two), drawn with linear filtering. libfpv draws with it only once the host asked
+  for that texture (`fpv_texture_get`): a renderer from before it knows
+  ids 1 and 2 only, so until then an HD canvas comes in the analog font,
+  font pixel by font pixel. `fpv_osd_style` is gone in effect: the VTX
+  picks the look, `FPV_OSD_STYLE_HD` draws as `ANALOG`, and
+  `video_feed.osd_style` is always analog. The F8 OSD tab's "HD look"
+  went with it.
+- **Drawing it.** `fpv_osd_draw_data` fits the canvas in a 16:9 box
+  (margins 3 % across, 3.5 % down), picks the smallest glyph size at least
+  0.9 of a cell tall, and gives a quad per glyph covering its whole cell.
+  In the atlas every glyph sits in a slot with a one-texel border copying
+  its own edge texels, so bilinear filtering at the cell's edge never
+  reaches a neighbouring glyph, and a shape that runs on into the next
+  cell (the crosshair's arms) meets it without a seam. (Quads cut half a
+  texel in, as before, left a one-texel gap there.) The crosshairs'
+  glyphs (0x72 to 0x74) go half a row down on an even row count, as HD
+  goggles draw them: at the default row (9 of 20) and columns (25 to 27)
+  their dot is on the picture's very centre.
+  `fpv_osd_render_rgba` samples the same atlas bilinearly.
+
+**The font (`assets/fonts/libfpv-hd.osdfont`).** Made for libfpv, to be
+nice to fly with when a player turns the radio and damage off, and to
+look like HD goggles' OSD: letters, digits and punctuation are Barlow
+Semi Condensed SemiBold (OFL-1.1, a DIN-like grotesk close to the
+goggles' lettering), capitals about half the cell as the goggles set
+them, white over a soft shadow cast down and to the right as the
+goggles' is (matched to their recordings' edge profiles); every symbol (bars, batteries, arrows, the
+four-armed crosshair, units, the compass) is drawn as vectors by
+`tools/osdfont-hd/build.py`, a `uv run` script with skia, after DJI
+goggles' DVR recordings: what each symbol shows, its size and its place
+in the cell were measured off them (their digits are as tall as ours, so
+the cells match), the outlines are libfpv's own. The crosshair (about 30
+units across its three 24-unit cells) is drawn whole and cut into cells,
+so no shadow crosses an arm where two cells meet. The boot
+logo spells libfpv in Inter, the website's typeface. It follows
+Betaflight's character map, nothing else: it is not based on any goggles'
+font, and the script fails if a symbol comes out too close to Betaflight's
+analog glyph for the same slot. The script pins Barlow's and Inter's
+releases by hash, writes the font (zstd-compressed luma and alpha per
+size) and a preview, and `--check` fails when the committed font is
+stale. The font is
+OFL-1.1, so it is embedded in every build, split builds too; its
+licence goes in `libfpv-fonts/`.
+
+**Why.** HD systems are what most freestyle pilots fly now, and an HD
+canvas changes the layout, not only the font: the old "HD look" put the
+analog grid in a bolder font and did not survive later changes. Drawing
+the canvas in a font of libfpv's own keeps it free of anyone else's
+design and licence.
+
+**Not done.** A player's own font (a goggles font image) and the goggles'
+own HUD (their link bars, recording dot) are not drawn.
+
+**Reversing it.** Drop `osdCanvas` from the VTX presets: every quad is on
+the 30×16 canvas again and the HD font is never used.
 
 ## Platforms
 

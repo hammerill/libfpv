@@ -128,11 +128,14 @@ void Recorder::frame(const RecorderFrame &f) {
         rec::record(m_main, rec::Type::Host, h);
     }
     m_pendingHost.clear();
-    if (f.osd && (!m_haveOsd || f.osdRevision != m_lastOsdRevision ||
-                  std::memcmp(f.osd, m_osd.grid, sizeof(m_osd.grid)) != 0)) {
+    if (f.osd && (!m_haveOsd || f.osdRevision != m_lastOsdRevision || f.osdCols != m_osd.cols ||
+                  f.osdRows != m_osd.rows || std::memcmp(f.osd, m_osd.canvas, sizeof(m_osd.canvas)) != 0)) {
         m_osd.simTime = t;
         m_osd.revision = f.osdRevision;
-        std::memcpy(m_osd.grid, f.osd, sizeof(m_osd.grid));
+        m_osd.cols = f.osdCols;
+        m_osd.rows = f.osdRows;
+        std::memcpy(m_osd.canvas, f.osd, sizeof(m_osd.canvas));
+        m_osd.cropGrid();
         m_haveOsd = true;
         m_lastOsdRevision = f.osdRevision;
         rec::record(m_main, rec::Type::Osd, m_osd);

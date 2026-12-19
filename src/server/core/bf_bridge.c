@@ -51,6 +51,7 @@
 #endif
 
 #include "drivers/serial_ws.h"
+#include "io/displayport_fake.h"
 
 #include "bf_bridge.h"
 
@@ -341,6 +342,26 @@ void bfb_osd_set_aim_dot(int on)
 void bfb_osd_restart(void)
 {
     osdRestartStateMachine();
+}
+
+void bfb_osd_canvas(const uint8_t **cells, int *cols, int *rows, int *stride)
+{
+    *cells = &osdCanvas[0][0];
+    *cols = osdCanvasCols;
+    *rows = osdCanvasRows;
+    *stride = OSD_CANVAS_MAX_COLS;
+}
+
+void bfb_osd_canvas_config(int *cols, int *rows)
+{
+    *cols = osdConfig()->canvas_cols;
+    *rows = osdConfig()->canvas_rows;
+}
+
+void bfb_osd_set_canvas_config(int cols, int rows)
+{
+    osdConfigMutable()->canvas_cols = (uint8_t)cols;
+    osdConfigMutable()->canvas_rows = (uint8_t)rows;
 }
 
 int bfb_osd_disabled(void)

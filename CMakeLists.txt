@@ -107,6 +107,11 @@ if(NOT LIBFPV_SPLIT_PROCESS)
   libfpv_embed_files(${LIBFPV_GEN_DIR}/embedded_fonts.cpp kEmbeddedFonts
     ${PROJECT_SOURCE_DIR}/assets/fonts ${LIBFPV_FONT_FILES})
 endif()
+# libfpv's own HD OSD font (OFL, tools/osdfont-hd): not GPL, so inside every
+# build, split ones included
+libfpv_embed_files(${LIBFPV_GEN_DIR}/embedded_hd_font.cpp kEmbeddedHdFont
+  ${PROJECT_SOURCE_DIR}/assets/fonts ${PROJECT_SOURCE_DIR}/assets/fonts/libfpv-hd.osdfont)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/fonts/libfpv-hd.osdfont)
 
 # --- libfpv --------------------------------------------------------------------
 # Three parts with their own include roots (docs/DECISIONS.md, D37):
@@ -242,6 +247,7 @@ set(LIBFPV_CLIENT_SOURCES
   src/client/replay/recording.cpp
   src/client/util/platform.cpp
   ${LIBFPV_GEN_DIR}/build_info.cpp
+  ${LIBFPV_GEN_DIR}/embedded_hd_font.cpp
 )
 if(NOT LIBFPV_SPLIT_PROCESS)
   list(APPEND LIBFPV_CLIENT_SOURCES ${LIBFPV_GEN_DIR}/embedded_presets.cpp ${LIBFPV_GEN_DIR}/embedded_fonts.cpp)
@@ -322,7 +328,8 @@ if(LIBFPV_SPLIT_PROCESS)
   add_custom_command(TARGET fpv POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${_out}/libfpv-fonts
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LIBFPV_FONT_FILES}
-            ${PROJECT_SOURCE_DIR}/assets/fonts/README.md ${_out}/libfpv-fonts/
+            ${PROJECT_SOURCE_DIR}/assets/fonts/README.md ${PROJECT_SOURCE_DIR}/assets/fonts/OFL.txt
+            ${_out}/libfpv-fonts/
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/LICENSE
             ${_out}/libfpv-fonts/LICENSE.txt
     # a fresh copy, so a preset removed from assets/ doesn't linger

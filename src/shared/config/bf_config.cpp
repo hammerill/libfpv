@@ -55,8 +55,11 @@ bool startsWith(const std::string &s, const char *p) { return s.rfind(p, 0) == 0
 constexpr int kPidProfileCount = 4;
 constexpr int kRateProfileCount = 4;
 
-// OSD position: x | y << 5, visible in OSD profile 1.
-int osdPos(int x, int y) { return (x & 31) | ((y & 31) << 5) | (1 << 11); }
+// OSD position: x | y << 5, x's sixth bit (HD canvases' columns 32 and up)
+// in bit 10, Betaflight's OSD_POSITION_BIT_XHD; hidden: in no OSD profile.
+int osdHidden(int x, int y) { return (x & 31) | ((x & 32) << 5) | ((y & 31) << 5); }
+// The same, visible in OSD profile 1.
+int osdPos(int x, int y) { return osdHidden(x, y) | (1 << 11); }
 
 }  // namespace
 
@@ -94,24 +97,36 @@ int osdRow(int y, bool ntsc) {
     if (!ntsc) return y;
     return y >= 12 ? y - 3 : y >= 5 ? y - 1 : y;
 }
-// Hidden (not in OSD profile 1), at x, y.
-int osdHidden(int x, int y) { return (x & 31) | ((y & 31) << 5); }
 }  // namespace
 
+std::vector<OsdTarget> osdDefaultTargets() {
+    std::vector<OsdTarget> v;
+    for (bool ntsc : {false, true})
+        for (bool wide : {false, true}) v.push_back({ntsc, wide, 0, 0});
+    v.push_back({false, false, 53, 20});
+    return v;
+}
+
+std::string betaflightVideoSystem(const OsdTarget &t) {
+    return std::string("set vcd_video_system = ") + (t.hd() ? "HD" : t.ntsc ? "NTSC" : "PAL") + "\n";
+}
+
 #if defined(LIBFPV_KAMIKAZE)
-std::string betaflightBombOsdLine(bool ntsc, bool wide) {
+std::string betaflightBombOsdLine(const OsdTarget &t) {
     // 4:3: the bottom left corner; 3:2: centred on row 3, which the wide
-    // layout leaves free
-    int x = wide ? 10 : 0, y = wide ? 3 : 15;
-    return "set osd_custom_msg0_pos = " + std::to_string(osdPos(x, osdRow(y, ntsc))) + "\n";
+    // layout leaves free; HD: the bottom left corner, a column in
+    int x = t.hd() ? 2 : t.wide ? 10 : 0, y = t.hd() ? 19 : t.wide ? 3 : 15;
+    return "set osd_custom_msg0_pos = " + std::to_string(osdPos(x, t.hd() ? y : osdRow(y, t.ntsc))) + "\n";
 }
 #endif
 
-std::string betaflightOsdLayout(bool ntsc, bool wide) {
+std::string betaflightOsdLayout(const OsdTarget &t) {
     // The maintainer's own layouts (PAL rows; osdRow moves them for NTSC):
     // their 5" freestyler's for 4:3, their Air65 II's for 3:2 (a 4:3 NTSC
-    // camera on a 720 x 480 DVR). Both set the same elements, so either one
-    // replaces the other completely.
+    // camera on a 720 x 480 DVR), and the 4:3 one spread over HD's 53 x 20
+    // canvas: the same corners and centre, the warnings two rows under the
+    // crosshairs, a column or two in from the edges. All set the same
+    // elements, so any one replaces another completely.
     struct El {
         const char *name;
         int x, y;
@@ -135,13 +150,26 @@ std::string betaflightOsdLayout(bool ntsc, bool wide) {
         {"home_dist", 12, 15},       {"flight_dist", 24, 15}, {"compass_bar", 10, 0}, {"g_force", 0, 12},
         {"altitude", 0, 12},         {"disarmed", 10, 4},
     };
+    // HD: the crosshairs' centre on column 26, the canvas's middle, row 9
+    static const El shownHd[] = {
+        {"rssi_dbm", 1, 1},      {"link_quality", 1, 2},  {"link_tx_power", 1, 3},  {"avg_cell_voltage", 46, 1},
+        {"vbat", 46, 2},         {"current", 45, 3},      {"mah_drawn", 47, 4},     {"craft_name", 0, 0},
+        {"compass_bar", 22, 0},  {"crosshairs", 25, 9},   {"flip_arrow", 26, 9},    {"warnings", 21, 11},
+        {"throttle", 46, 16},    {"gps_speed", 24, 16},   {"flymode", 46, 17},      {"home_dir", 26, 17},
+        {"home_dist", 24, 18},   {"flight_dist", 46, 18}, {"tim_2", 46, 19},        {"pilot_name", 22, 19},
+    };
+    static const El hiddenHd[] = {{"g_force", 2, 16}, {"altitude", 2, 16}, {"disarmed", 22, 5}};
     std::ostringstream s;
     auto put = [&](const El *b, const El *e, bool shown) {
-        for (; b != e; ++b)
-            s << "set osd_" << b->name << "_pos = "
-              << (shown ? osdPos(b->x, osdRow(b->y, ntsc)) : osdHidden(b->x, osdRow(b->y, ntsc))) << "\n";
+        for (; b != e; ++b) {
+            int y = t.hd() ? b->y : osdRow(b->y, t.ntsc);
+            s << "set osd_" << b->name << "_pos = " << (shown ? osdPos(b->x, y) : osdHidden(b->x, y)) << "\n";
+        }
     };
-    if (wide) {
+    if (t.hd()) {
+        put(std::begin(shownHd), std::end(shownHd), true);
+        put(std::begin(hiddenHd), std::end(hiddenHd), false);
+    } else if (t.wide) {
         put(std::begin(shown32), std::end(shown32), true);
         put(std::begin(hidden32), std::end(hidden32), false);
     } else {
@@ -151,7 +179,7 @@ std::string betaflightOsdLayout(bool ntsc, bool wide) {
     return s.str();
 }
 
-std::string betaflightFirstRunScript(bool ntsc, bool wide) {
+std::string betaflightFirstRunScript(const OsdTarget &t) {
     std::ostringstream s;
     s << betaflightBaseDefaults();
     s << "aux 1 1 1 1700 2100 0 0\n";   // ANGLE on AUX2 high
@@ -161,14 +189,14 @@ std::string betaflightFirstRunScript(bool ntsc, bool wide) {
     s << modeLine(5, kOsdSwitch) << "\n";      // OSD DISABLE on AUX6 high
     s << "set crashflip_rate = 30\n";   // turtle cuts power past ~90 deg and fast spins
     s << "set small_angle = 180\n";     // arms at any attitude, upside down too
-    s << "set vcd_video_system = " << (ntsc ? "NTSC" : "PAL") << "\n";
-    s << betaflightOsdLayout(ntsc, wide);
+    s << betaflightVideoSystem(t);
+    s << betaflightOsdLayout(t);
     s << "set osd_tim2 = 1\n";                // timer 2: total arming time
     s << "set osd_rssi_dbm_alarm = -90\n";
     s << "set craft_name = LIBFPV\n";
     s << "set pilot_name = pilot_name\n";  // a placeholder the player replaces
 #if defined(LIBFPV_KAMIKAZE)
-    s << betaflightBombOsdLine(ntsc, wide);
+    s << betaflightBombOsdLine(t);
 #endif
     return s.str();
 }
@@ -204,7 +232,7 @@ std::string betaflightSwitchMigration(const std::string &auxDump, const std::vec
     return out;
 }
 
-CliFilterResult filterCliCommands(const std::string &commands, bool ntsc, bool wide) {
+CliFilterResult filterCliCommands(const std::string &commands, const OsdTarget &t) {
     CliFilterResult r;
     static const char *kRefused[] = {"bl",       "dfu",        "msc",       "escprog", "serialpassthrough",
                                      "gpspassthrough", "flash_erase", "flash_write", "flash_read", "flash_scan",
@@ -229,7 +257,7 @@ CliFilterResult filterCliCommands(const std::string &commands, bool ntsc, bool w
             // the CLI session ends by itself; never reboot from here
         } else if (cmd == "defaults") {
             // libfpv's own defaults (modes, OSD), never a non-arming config
-            out << "defaults nosave\n" << betaflightFirstRunScript(ntsc, wide);
+            out << "defaults nosave\n" << betaflightFirstRunScript(t);
             r.needsBaseDefaults = true;
         } else {
             out << line << "\n";
@@ -280,7 +308,7 @@ const char *betaflightModeName(int boxId) {
     return it == names.end() ? "MODE" : it->second;
 }
 
-DiffImport buildDiffImport(const std::string &diffText, bool ntsc) {
+DiffImport buildDiffImport(const std::string &diffText, const OsdTarget &t) {
     DiffImport imp;
 
     // Hardware-specific commands: they describe the real flight controller,
@@ -341,6 +369,7 @@ DiffImport buildDiffImport(const std::string &diffText, bool ntsc) {
         {"max7456_", "OSD chip hardware"},
         {"osd_displayport_device", "the simulator renders the OSD itself"},
         {"vcd_", "camera hardware"},
+        {"osd_canvas_", "set by libfpv: the VTX preset's OSD canvas"},
         {"vbat_scale", "battery sensor calibration"},
         {"vbat_divider", "battery sensor calibration"},
         {"vbat_multiplier", "battery sensor calibration"},
@@ -518,7 +547,7 @@ DiffImport buildDiffImport(const std::string &diffText, bool ntsc) {
     // clear all mode slots, then libfpv's base and the remapped modes
     for (int i = 0; i < 20; i++) s << "aux " << i << " 0 0 900 900 0 0\n";
     s << betaflightBaseDefaults();
-    s << "set vcd_video_system = " << (ntsc ? "NTSC" : "PAL") << "\n";
+    s << betaflightVideoSystem(t);
     for (auto &l : auxOut) {
         s << l << "\n";
         imp.applied.push_back(l);

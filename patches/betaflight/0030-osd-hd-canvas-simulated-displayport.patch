@@ -1,0 +1,17 @@
+diff --git a/src/main/fc/init.c b/src/main/fc/init.c
+index ab337a144..36a4df48f 100644
+--- a/src/main/fc/init.c
++++ b/src/main/fc/init.c
+@@ -876,7 +876,12 @@ void init(void)
+         osdDisplayPortDevice_e device;
+ 
+         if (vcdProfile()->video_system == VIDEO_SYSTEM_HD) {
++#if defined(USE_MAX7456_HD_CANVAS)
++            // a simulator's displayport that draws the HD canvas itself
++            device = OSD_DISPLAYPORT_DEVICE_MAX7456;
++#else
+             device = OSD_DISPLAYPORT_DEVICE_MSP;
++#endif
+         } else {
+             device = osdConfig()->displayPortDevice;
+         }

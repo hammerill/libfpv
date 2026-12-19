@@ -64,7 +64,7 @@ bool metaFromJson(const std::string &text, RecordingMeta &m) {
         m.end = j.value("end", m.start);
         m.videoFeed = j.value("videoFeed", false);
         m.cheats = j.value("cheats", false);
-        m.osdRows = std::clamp(j.value("osdRows", 16), 1, FPV_OSD_ROWS);
+        m.osdRows = std::clamp(j.value("osdRows", 16), 1, FPV_OSD_MAX_ROWS);
         m.osdNtsc = j.value("osdNtsc", false);
         m.osdAspect = j.value("osdAspect", 4.0f / 3.0f);
         m.markers.clear();

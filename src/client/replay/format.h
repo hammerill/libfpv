@@ -121,7 +121,15 @@ struct FrameRec {
 struct OsdRec {
     double simTime = 0;
     uint32_t revision = 0;
-    uint8_t grid[FPV_OSD_ROWS * FPV_OSD_COLS] = {};
+    uint8_t grid[FPV_OSD_ROWS * FPV_OSD_COLS] = {};  // the canvas's top left (all of an analog one)
+    // Since libfpv 1.10.0 (older files: the grid, 30 x 16): the whole canvas,
+    // in rows of FPV_OSD_MAX_COLS; written as cols, rows, then its cells
+    uint32_t cols = FPV_OSD_COLS, rows = FPV_OSD_ROWS;
+    uint8_t canvas[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS] = {};
+    // Fills `grid` from `canvas`.
+    void cropGrid() {
+        for (int r = 0; r < FPV_OSD_ROWS; r++) std::memcpy(grid + r * FPV_OSD_COLS, canvas + r * FPV_OSD_MAX_COLS, FPV_OSD_COLS);
+    }
 };
 
 struct VideoRec {

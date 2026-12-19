@@ -64,10 +64,12 @@ _None for now. You can become the first one!_
 - **Portals, pushes and cargo.** Linked portals the drone flies through with
   its momentum, launch pads and bounces, and things carried under the drone
   with their weight.
-- **Presentation.** The OSD uses Betaflight's MAX7456 fonts (analog or HD
-  look). A Dear ImGui overlay opens on F8, and synthesized motor and beeper
-  sound comes through `fpv_audio_read`, heard onboard or from the pilot:
-  quieter far away and behind walls, with Doppler, the ground's reflection
+- **Presentation.** Betaflight's OSD: the analog 30 × 16 grid in its
+  MAX7456 font, or with an HD VTX (the "Freestyler HD" quad) the 53 × 20 HD
+  canvas in libfpv's own smooth vector font. A Dear ImGui overlay opens on
+  F8, and synthesized motor and beeper sound comes through
+  `fpv_audio_read`, heard onboard or from the pilot: quieter far away and
+  behind walls, with Doppler, the ground's reflection
   and echoes. Both the OSD and the overlay are returned as textured
   triangles, so one small renderer draws both.
 - **Camera and video feed.** Uptilt and FOV are adjustable, and there is a
@@ -360,8 +362,11 @@ public header, the renderers in `docs/renderers` and the examples are also
 available under the MIT license ([LICENSE-MIT](LICENSE-MIT)): each of those
 files says `GPL-3.0-or-later OR MIT`. The simulation server (`src/server`),
 Betaflight and SimITL are GPL-3.0-or-later only, and so is the library as a
-whole, which includes them. So are the assets: the OSD fonts
-(`assets/fonts`) and the shipped presets (`assets/presets`). Split builds
+whole, which includes them. So are the assets: the analog OSD font
+(`assets/fonts/betaflight-default.mcm`) and the shipped presets
+(`assets/presets`). libfpv's HD OSD font (`assets/fonts/libfpv-hd.osdfont`,
+made by `tools/osdfont-hd`, its letters and digits from Barlow) is under the
+SIL Open Font License 1.1 ([assets/fonts/OFL.txt](assets/fonts/OFL.txt)). Split builds
 (`LIBFPV_SPLIT_PROCESS`) keep all of those out of the library: the
 simulation runs in `libfpv-server`, and the fonts and presets ship as
 files next to it.

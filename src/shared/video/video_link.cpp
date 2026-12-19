@@ -203,7 +203,7 @@ void VideoFeed::update(float dt, const VideoSpec &s, const VideoInputs &in, fpv_
     o.chroma_cycles = s.chromaCycles;
     o.subcarrier_cycles = s.subcarrierCycles;
     o.sharpening = s.sharpening;
-    o.osd_style = (uint32_t)in.osdStyle;
+    o.osd_style = FPV_OSD_STYLE_ANALOG;  // the canvas sets the look (fpv_osd_style)
     o.rssi_dbm = in.lost ? -120.0f : in.link.rxDbm;
     o.cnr_db = o.rssi_dbm - kVideoNoiseFloorDbm;
 
@@ -232,7 +232,6 @@ void VideoFeed::update(float dt, const VideoSpec &s, const VideoInputs &in, fpv_
         uint32_t flags = o.flags;
         o = m_last;
         o.flags = flags;
-        o.osd_style = (uint32_t)in.osdStyle;
     }
     o.field = (uint32_t)m_field;
 }
@@ -445,10 +444,12 @@ void VideoFeed::digitalFrame(const VideoSpec &s, const VideoInputs &in, float fr
     float errors = 1.0f / (1.0f + std::exp(margin / 1.2f));
     if (m_impact > 0.3f) errors = std::max(errors, 0.05f * m_impact);
     if (s.freezes) {
-        // DJI / Walksnail: the bitrate drops first (mush), then the frame
-        // stutters and holds
-        o.softness = smoothstep(10.0f, 0.0f, margin);
-        o.block_errors = errors * 0.25f;
+        // an HD system that holds the frame: the bitrate drops first (mush),
+        // then the frame stutters and holds. Its decoder never shows a lost
+        // block: a frame with one is dropped, so no corrupted chunks. A hard
+        // hit smears it for a moment.
+        o.softness = std::max(smoothstep(10.0f, 0.0f, margin), m_impact > 0.3f ? 0.6f * m_impact : 0.0f);
+        o.block_errors = 0;
         if (m_freezeFrames > 0) {
             m_freezeFrames--;
         } else if (uniform() < smoothstep(1.0f, -4.0f, margin)) {

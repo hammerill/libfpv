@@ -173,7 +173,9 @@ void recordLiveFrame(const FlightSnapshot &cur, const fpv_frame &f, const AudioP
     rf.crashed = cur.crashed;
     rf.samples = &L.sampleScratch;
     rf.frame = &r;
-    rf.osd = f.osd;
+    rf.osd = f.osd_canvas;
+    rf.osdCols = f.osd_canvas_cols;
+    rf.osdRows = f.osd_canvas_rows;
     rf.osdRevision = f.osd_revision;
     rf.video = f.video_feed.flags ? &f.video_feed : nullptr;
     rf.impacts = &L.impactScratch;
@@ -393,14 +395,15 @@ static void sampleReplay(Recording &rec, double t, int camera, bool live, float 
     }
 
     // --- the OSD and the video feed: the goggles' only ---
-    if (clean) {
-        std::memset(f.osd, ' ', sizeof(f.osd));
-        flags |= FPV_DRONE_OSD_DISABLED;  // no UI over the free camera's picture
-    } else if (const rec::OsdRec *osd = rec.osdAt(st)) {
-        std::memcpy(f.osd, osd->grid, sizeof(f.osd));
+    const rec::OsdRec *osd = clean ? nullptr : rec.osdAt(st);
+    if (clean) flags |= FPV_DRONE_OSD_DISABLED;  // no UI over the free camera's picture
+    if (osd) {
+        setOsdCanvas(f, osd->canvas, (int)osd->cols, (int)osd->rows);
         f.osd_revision = osd->revision;
     } else {
-        std::memset(f.osd, ' ', sizeof(f.osd));
+        // blank, on the canvas the recording had
+        const rec::OsdRec *any = clean ? rec.osdAt(st) : nullptr;
+        setOsdCanvas(f, nullptr, any ? (int)any->cols : FPV_OSD_COLS, any ? (int)any->rows : FPV_OSD_ROWS);
     }
     rec::VideoRec vr;
     if (!clean && (L.config.flags & FPV_INIT_VIDEO_FEED) && rec.videoAt(st, vr)) f.video_feed = vr.feed;

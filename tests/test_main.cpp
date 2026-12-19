@@ -5,6 +5,7 @@
 // Timing is FPV_TIMING_MANUAL, so every test is deterministic.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <cstddef>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -3788,6 +3789,155 @@ void testBootLogoOnSpawn() {
     }
 }
 
+// An HD system's OSD: the VTX preset's canvas (53 x 20) sets Betaflight's
+// video system, libfpv's HD layout goes on it (columns past 31 through
+// Betaflight's XHD bit), the frame carries the whole canvas and it is drawn
+// with the HD font once the host asked for that texture; an analog quad
+// after it is back on 30 x 16.
+void testOsdHdCanvas() {
+    auto cli = [](const std::string &cmd) {
+        char *o = nullptr;
+        CHECK(fpv_cli_exec(cmd.c_str(), &o) == FPV_OK, "cli %s: %s", cmd.c_str(), fpv_last_error());
+        std::string r = o ? o : "";
+        fpv_free(o);
+        return r;
+    };
+    auto pos = [&](const char *name) {
+        std::string text = cli(std::string("get ") + name + "\n");
+        size_t at = text.find(std::string(name) + " = ");
+        return at == std::string::npos ? -1 : std::atoi(text.c_str() + at + std::strlen(name) + 3);
+    };
+    // Betaflight's position: x | y << 5, x's sixth bit in bit 10, shown in profile 1
+    auto shown = [](int x, int y) { return 0x800 | (x & 31) | ((x & 32) << 5) | (y << 5); };
+    auto row = [](const fpv_frame &f, int r) {
+        std::string t((const char *)&f.osd_canvas[r * FPV_OSD_MAX_COLS], f.osd_canvas_cols);
+        for (char &c : t) c = c ? c : ' ';
+        return t;
+    };
+    Session s;
+    float p[3] = {0, 0, 0};
+    s.spawn(p, "freestyler-hd-5");
+    s.run(5.0f);  // past the boot logo
+    CHECK(s.f.osd_canvas_cols == 53 && s.f.osd_canvas_rows == 20, "HD canvas (%u x %u)", s.f.osd_canvas_cols,
+          s.f.osd_canvas_rows);
+    // (the canvas's size is no CLI setting outside Betaflight's debug builds)
+    std::string sys = cli("get vcd_video_system\n");
+    CHECK(sys.find("vcd_video_system = HD") != std::string::npos, "Betaflight's video system HD: %s", sys.c_str());
+    CHECK(pos("osd_vbat_pos") == shown(46, 2), "voltage top right, column 46: %d", pos("osd_vbat_pos"));
+    CHECK(pos("osd_crosshairs_pos") == shown(25, 9), "crosshairs in the middle: %d", pos("osd_crosshairs_pos"));
+    CHECK(pos("osd_warnings_pos") == shown(21, 11), "warnings two rows under them: %d", pos("osd_warnings_pos"));
+#if defined(LIBFPV_KAMIKAZE)
+    CHECK(pos("osd_custom_msg0_pos") == shown(2, 19), "warhead state bottom left: %d", pos("osd_custom_msg0_pos"));
+#endif
+    // Betaflight draws past column 31: the voltage on the right
+    int right = 0;
+    for (int r = 0; r < 20; r++)
+        for (int c = 40; c < 53; c++) right += s.f.osd_canvas[r * FPV_OSD_MAX_COLS + c] > ' ';
+    CHECK(right >= 5, "the canvas's right side has content (%d characters)", right);
+    // XHD positions: the craft name moved to columns 31, 32 and 52
+    for (int x : {31, 32, 52}) {
+        cli("set osd_craft_name_pos = " + std::to_string(shown(x, 6)) + "\nsave");
+        s.run(0.5f);
+        std::string r6 = row(s.f, 6);
+        CHECK(r6.size() == 53 && r6[x] == 'L', "craft name at column %d: \"%s\"", x, r6.c_str());
+    }
+    // `osd` keeps the canvas's top left for hosts that read only it
+    bool same = true;
+    for (int r = 0; r < FPV_OSD_ROWS; r++)
+        same = same && std::memcmp(&s.f.osd[r * FPV_OSD_COLS], &s.f.osd_canvas[r * FPV_OSD_MAX_COLS], FPV_OSD_COLS) == 0;
+    CHECK(same, "osd is the canvas's top left");
+
+    int chars = 0;
+    for (int r = 0; r < 20; r++)
+        for (int c = 0; c < 53; c++) {
+            uint8_t g = s.f.osd_canvas[r * FPV_OSD_MAX_COLS + c];
+            chars += g != 0 && g != ' ';
+        }
+    // a host that never asked for the HD font gets it in the analog font
+    // (every renderer has that texture), font pixel by font pixel
+    const fpv_draw_data *dd = fpv_osd_draw_data(&s.f, 1920, 1080, FPV_OSD_STYLE_ANALOG);
+    CHECK(dd && dd->list_count == 1 && dd->lists[0].command_count == 1 &&
+              dd->lists[0].commands[0].texture_id == FPV_TEXTURE_OSD_FONT,
+          "HD canvas in the analog font before the host asks for the HD one");
+    fpv_texture hd{};
+    CHECK(fpv_texture_get(FPV_TEXTURE_OSD_FONT_HD, &hd) == FPV_OK && hd.rgba && hd.width >= 16 * 24 &&
+              hd.height >= 16 * 36,
+          "HD font texture (%u x %u)", hd.width, hd.height);
+    {
+        size_t opaque = 0;
+        for (size_t i = 3; hd.rgba && i < (size_t)hd.width * hd.height * 4; i += 4) opaque += hd.rgba[i] != 0;
+        CHECK(opaque > 20000, "HD font has glyphs (%zu opaque texels)", opaque);
+    }
+    dd = fpv_osd_draw_data(&s.f, 1920, 1080, FPV_OSD_STYLE_ANALOG);
+    CHECK(dd && dd->list_count == 1 && dd->lists[0].commands[0].texture_id == FPV_TEXTURE_OSD_FONT_HD &&
+              dd->total_vertex_count == (uint32_t)chars * 4,
+          "HD canvas: a quad per glyph of the HD font (%u vertices, %d glyphs)", dd ? dd->total_vertex_count : 0,
+          chars);
+    if (dd && dd->list_count) {
+        // in a 16:9 box, inside the target, with smooth texture coordinates
+        // inside the atlas
+        const fpv_draw_list &l = dd->lists[0];
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        bool uvIn = true;
+        for (uint32_t v = 0; v < l.vertex_count; v++) {
+            minX = std::min(minX, l.vertices[v].pos[0]), maxX = std::max(maxX, l.vertices[v].pos[0]);
+            minY = std::min(minY, l.vertices[v].pos[1]), maxY = std::max(maxY, l.vertices[v].pos[1]);
+            uvIn = uvIn && l.vertices[v].uv[0] > 0 && l.vertices[v].uv[0] < 1 && l.vertices[v].uv[1] > 0 &&
+                   l.vertices[v].uv[1] < 1;
+        }
+        CHECK(minX >= 0 && maxX <= 1920 && minY >= 0 && maxY <= 1080 && maxX > 1920 * 0.8f, "HD quads on screen");
+        CHECK(uvIn, "HD texture coordinates inside the atlas");
+    }
+    // a host built before osd_canvas: the same canvas, from libfpv's own frame
+    {
+        fpv_frame old = s.f;
+        old.struct_size = (uint32_t)offsetof(fpv_frame, osd_canvas_cols);
+        std::memset(old.osd_canvas, 0, sizeof(old.osd_canvas));
+        old.osd_canvas_cols = old.osd_canvas_rows = 0;
+        const fpv_draw_data *o = fpv_osd_draw_data(&old, 1920, 1080, FPV_OSD_STYLE_ANALOG);
+        CHECK(o && o->total_vertex_count == (uint32_t)chars * 4, "an older host's frame draws the HD canvas (%u)",
+              o ? o->total_vertex_count : 0);
+    }
+    // the CPU raster: smooth edges (more than the font's two colours) on the
+    // right side too
+    std::vector<uint8_t> img(960 * 540 * 4);
+    CHECK(fpv_osd_render_rgba(&s.f, img.data(), 960, 540, 0, FPV_OSD_STYLE_ANALOG) == FPV_OK, "HD raster");
+    size_t rightPx = 0, partial = 0;
+    for (int y = 0; y < 540; y++)
+        for (int x = 0; x < 960; x++) {
+            uint8_t a = img[((size_t)y * 960 + x) * 4 + 3];
+            rightPx += x > 768 && a;
+            partial += a > 0 && a < 200;
+        }
+    CHECK(rightPx > 200 && partial > 200, "HD raster: right side %zu, anti-aliased %zu pixels", rightPx, partial);
+    // the crosshairs at their default place (row 9 of 20, columns 25 to 27)
+    // are at the picture's very centre: their dot the most opaque pixel
+    // around it, the vertical arm's gap at the dot's height
+    {
+        auto alpha = [&](int x, int y) { return (int)img[((size_t)y * 960 + x) * 4 + 3]; };
+        int best = 0, bx = 0, by = 0;
+        for (int y = 270 - 20; y < 270 + 20; y++)
+            for (int x = 480 - 6; x < 480 + 6; x++)
+                if (alpha(x, y) > best) best = alpha(x, y), bx = x, by = y;
+        CHECK(best > 100 && std::abs(by - 270) <= 2 && std::abs(bx - 480) <= 2,
+              "crosshair dot at the centre (%d, %d), alpha %d: expected (480, 270)", bx, by, best);
+    }
+    s.destroy();
+
+    // an analog quad after it: 30 x 16 and PAL again
+    Session a;
+    a.spawn(p, "freestyler-5");
+    a.run(5.0f);
+    CHECK(a.f.osd_canvas_cols == 30 && a.f.osd_canvas_rows == 16, "analog canvas again (%u x %u)", a.f.osd_canvas_cols,
+          a.f.osd_canvas_rows);
+    CHECK(cli("get vcd_video_system\n").find("vcd_video_system = PAL") != std::string::npos, "PAL again");
+    CHECK(pos("osd_vbat_pos") == shown(23, 2), "the 4:3 layout: %d", pos("osd_vbat_pos"));
+    dd = fpv_osd_draw_data(&a.f, 1280, 720, FPV_OSD_STYLE_ANALOG);
+    CHECK(dd && dd->list_count == 1 && dd->lists[0].commands[0].texture_id == FPV_TEXTURE_OSD_FONT,
+          "analog canvas in the analog font");
+    a.destroy();
+}
+
 void testOsdAudioOverlay() {
     Session s;
     float p[3] = {0, 0, 0};
@@ -3816,13 +3966,13 @@ void testOsdAudioOverlay() {
     fpv_texture tex{};
     CHECK(fpv_texture_get(FPV_TEXTURE_OSD_FONT, &tex) == FPV_OK && tex.width > 0 && tex.rgba, "OSD font texture");
     {
-        // both fonts loaded (embedded, or from libfpv-fonts/ in split builds):
+        // the font loaded (embedded, or from libfpv-fonts/ in split builds):
         // each half of the atlas has opaque glyph pixels
         int opaque[2] = {0, 0};
         for (uint32_t y = 0; tex.rgba && y < tex.height; y++)
             for (uint32_t x = 0; x < tex.width; x++)
                 if (tex.rgba[((size_t)y * tex.width + x) * 4 + 3] != 0) opaque[x < tex.width / 2 ? 0 : 1]++;
-        CHECK(opaque[0] > 1000 && opaque[1] > 1000, "OSD fonts loaded (%d, %d opaque pixels)", opaque[0], opaque[1]);
+        CHECK(opaque[0] > 1000 && opaque[1] > 1000, "OSD font loaded (%d, %d opaque pixels)", opaque[0], opaque[1]);
     }
     for (int style = 0; style < 2; style++) {
         const fpv_draw_data *dd = fpv_osd_draw_data(&s.f, 1280, 720, (fpv_osd_style)style);
@@ -4156,6 +4306,45 @@ void testKamikazeImpact() {
     s.run(0.3f);
     s.arm();
     CHECK(s.armed(), "repaired drone arms (%s)", s.f.arming_disable_text);
+    fpv_kamikaze_config_defaults(&cfg);
+    fpv_kamikaze_set_config(&cfg);
+    s.destroy();
+}
+
+// On an HD canvas the warhead's aiming dot is where the crosshairs' dot is:
+// their centre cell (column 26, row 9 of 20), drawn half a row down as they
+// are, so it lands on the picture's very centre.
+void testKamikazeHdAimDot() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    Session s;
+    float p[3];
+    h.pos(0, 0, 0, p);
+    s.spawn(p, "freestyler-hd-5");
+    s.run(0.3f);
+    fpv_kamikaze_config cfg;
+    fpv_kamikaze_config_defaults(&cfg);
+    cfg.arming_delay = 1.0f;
+    CHECK(fpv_kamikaze_set_config(&cfg) == FPV_OK, "set config: %s", fpv_last_error());
+    takeOff(s, 0.4f);
+    s.rc.ch[kBomb] = 1;
+    s.run(1.3f);
+    CHECK(warhead(s.drone).warhead == FPV_WARHEAD_ARMED, "live after the 1 s delay");
+    CHECK(s.f.osd_canvas_cols == 53 && s.f.osd_canvas_rows == 20, "HD canvas (%u x %u)", s.f.osd_canvas_cols,
+          s.f.osd_canvas_rows);
+    CHECK(s.f.osd_canvas[9 * FPV_OSD_MAX_COLS + 26] == 0x09, "aiming dot in the crosshairs' centre cell (26, 9)");
+    std::vector<uint8_t> img(960 * 540 * 4);
+    CHECK(fpv_osd_render_rgba(&s.f, img.data(), 960, 540, 0, FPV_OSD_STYLE_ANALOG) == FPV_OK, "HD raster");
+    // the dot's centroid (its opaque pixels near the centre) on (480, 270),
+    // as the crosshairs' dot is (osd_hd_canvas)
+    double sx = 0, sy = 0, n = 0;
+    for (int y = 270 - 30; y < 270 + 30; y++)
+        for (int x = 480 - 20; x < 480 + 20; x++) {
+            double a = img[((size_t)y * 960 + x) * 4 + 3] / 255.0;
+            if (a < 0.5) continue;
+            sx += (x + 0.5) * a, sy += (y + 0.5) * a, n += a;
+        }
+    CHECK(n > 3 && std::abs(sx / n - 480) < 1.0 && std::abs(sy / n - 270) < 1.0,
+          "aiming dot at the centre (%.2f, %.2f): expected (480, 270)", n ? sx / n : 0.0, n ? sy / n : 0.0);
     fpv_kamikaze_config_defaults(&cfg);
     fpv_kamikaze_set_config(&cfg);
     s.destroy();
@@ -5913,6 +6102,7 @@ int main(int argc, char **argv) {
         {"gps_elements_after_reboot", testGpsElementsAfterReboot},
         {"osd_profiles", testOsdProfiles},
         {"osd_audio_overlay", testOsdAudioOverlay},
+        {"osd_hd_canvas", testOsdHdCanvas},
         {"boot_logo_on_spawn", testBootLogoOnSpawn},
         {"osd_refresh", testOsdRefresh},
         {"sim_options", testSimOptions},
@@ -5945,6 +6135,7 @@ int main(int argc, char **argv) {
         {"kamikaze_arming_block", testKamikazeArmingBlock},
         {"kamikaze_impact", testKamikazeImpact},
         {"kamikaze_explode_switch", testKamikazeExplodeSwitch},
+        {"kamikaze_hd_aim_dot", testKamikazeHdAimDot},
         {"kamikaze_ground_tap", testKamikazeGroundTap},
         {"kamikaze_payload", testKamikazePayload},
         {"kamikaze_install", testKamikazeInstall},

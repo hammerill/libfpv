@@ -88,6 +88,15 @@ void bfb_osd_set_host_message(int index, const char *text);
 void bfb_osd_set_aim_dot(int on);
 /* Shows the boot logo again for its few seconds, as after a power-up. */
 void bfb_osd_restart(void);
+/* The OSD as Betaflight drew it last: its canvas's cells, row major, `stride`
+ * cells a row, `cols` x `rows` of them used (30 x 16 analog, 53 x 20 on an
+ * HD video system). */
+void bfb_osd_canvas(const uint8_t **cells, int *cols, int *rows, int *stride);
+/* The HD canvas's size in Betaflight's OSD config, as an HD VTX sets it
+ * (MSP_SET_OSD_CANVAS; its CLI settings exist only in debug builds): the
+ * displayport takes it at the next boot on vcd_video_system = HD. */
+void bfb_osd_canvas_config(int *cols, int *rows);
+void bfb_osd_set_canvas_config(int cols, int rows);
 /* Calibration, RX recovery or boot grace still pending. */
 int bfb_settling(void);
 

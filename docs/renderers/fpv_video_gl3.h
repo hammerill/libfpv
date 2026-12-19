@@ -789,8 +789,7 @@ void fpv_video_gl3_draw(fpv_video_gl3 *v, fpv_gl3 *ui, const fpv_frame *f, unsig
 
     /* the OSD over the picture (digital: the goggles draw it; or effects off) */
     if (draw_osd && ui && !osd_in) {
-        int style = has_feed && flags ? (int)vf->osd_style : FPV_OSD_STYLE_ANALOG;
-        fpv_gl3_render(ui, fpv_osd_draw_data(f, (float)fb_w, (float)fb_h, (fpv_osd_style)style), fb_w, fb_h);
+        fpv_gl3_render(ui, fpv_osd_draw_data(f, (float)fb_w, (float)fb_h, FPV_OSD_STYLE_ANALOG), fb_w, fb_h);
     }
 
     /* restore state */

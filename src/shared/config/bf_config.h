@@ -14,19 +14,33 @@ namespace fpv {
 // DShot (the rpm for dynamic idle and the RPM filter), ARM on AUX1, no
 // power-on grace, MSP receiver, OSD.
 std::string betaflightBaseDefaults();
+// The OSD a quad's video shows, which sets Betaflight's video system and
+// which of libfpv's default OSD layouts it gets.
+struct OsdTarget {
+    bool ntsc = false;           // an analog NTSC camera: 13 rows (else PAL's 16)
+    bool wide = false;           // an analog picture shown at 3:2, as a tiny whoop's DVR shows it
+    int hdCols = 0, hdRows = 0;  // an HD system's canvas (the VTX preset's), 0 = analog
+    bool hd() const { return hdCols > 0; }
+};
+// Every target libfpv has a default OSD layout for (4:3 and 3:2 on PAL and
+// NTSC, and HD's 53 x 20).
+std::vector<OsdTarget> osdDefaultTargets();
+
 // The out-of-the-box tune for a fresh EEPROM: base defaults + modes on
-// AUX2-6 + a readable OSD layout (for an NTSC camera's 13 rows, or 16;
-// `wide`: for a picture shown at 3:2, as a tiny whoop's DVR shows it).
-std::string betaflightFirstRunScript(bool ntsc = false, bool wide = false);
-// libfpv's default OSD layout as `set` lines: for NTSC's 13 rows or PAL's
-// 16, made for a 4:3 picture or (`wide`) a 3:2 one. Every variant sets the
-// same elements.
-std::string betaflightOsdLayout(bool ntsc, bool wide = false);
+// AUX2-6 + Betaflight's video system and a readable OSD layout for `t`.
+std::string betaflightFirstRunScript(const OsdTarget &t = {});
+// Betaflight's video system for `t` as a `set` line: PAL, NTSC or HD (the
+// HD canvas's size is no CLI setting: SimServer sets it, as an HD VTX does).
+std::string betaflightVideoSystem(const OsdTarget &t);
+// libfpv's default OSD layout as `set` lines, for `t`: NTSC's 13 rows or
+// PAL's 16, made for a 4:3 picture or a 3:2 one, or the HD canvas. Every
+// variant sets the same elements.
+std::string betaflightOsdLayout(const OsdTarget &t);
 #if defined(LIBFPV_KAMIKAZE)
 // Where the warhead state goes: Betaflight's custom message 1 element, at
-// the bottom left on 4:3, centred on row 3 on 3:2 (a `set` line). Plain
-// builds leave the element hidden and draw nothing in it (Flight::step).
-std::string betaflightBombOsdLine(bool ntsc = false, bool wide = false);
+// the bottom left on 4:3 and HD, centred on row 3 on 3:2 (a `set` line).
+// Plain builds leave the element hidden and draw nothing in it (Flight::step).
+std::string betaflightBombOsdLine(const OsdTarget &t = {});
 #endif
 
 // A mode switch libfpv sets up: Betaflight box id (permanent id, as the
@@ -51,10 +65,9 @@ struct CliFilterResult {
 
 // Rewrites save/defaults/exit to their no-reboot forms and refuses
 // commands that make no sense in a simulator (bootloader, passthrough...).
-// ntsc: the quad's camera, for what a `defaults` turns into (libfpv's first-run
-// configuration keeps Betaflight's video system with the camera); wide: its
-// picture is shown at 3:2 (the OSD layout made for it).
-CliFilterResult filterCliCommands(const std::string &commands, bool ntsc = false, bool wide = false);
+// t: the quad's video, for what a `defaults` turns into (libfpv's first-run
+// configuration keeps Betaflight's video system and OSD layout with it).
+CliFilterResult filterCliCommands(const std::string &commands, const OsdTarget &t = {});
 
 struct DiffImport {
     std::string script;                // full script to execute
@@ -65,9 +78,9 @@ struct DiffImport {
 };
 
 // Builds the import script for a real quad's `diff all` / `dump`.
-// ntsc: the quad's camera: the import resets to defaults, then keeps
+// t: the quad's video: the import resets to defaults, then keeps
 // Betaflight's video system with it.
-DiffImport buildDiffImport(const std::string &diffText, bool ntsc = false);
+DiffImport buildDiffImport(const std::string &diffText, const OsdTarget &t = {});
 std::string formatImportReport(const DiffImport &imp, const std::string &cliOutput);
 
 // A quad's configuration as text, for a build whose EEPROMs it cannot read

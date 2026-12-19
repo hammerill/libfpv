@@ -911,8 +911,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
 
     /* the OSD over the picture (digital: the goggles draw it; or effects off) */
     if (draw_osd && !osd_in) {
-        fpv_osd_style style = fl ? (fpv_osd_style)vf->osd_style : FPV_OSD_STYLE_ANALOG;
-        const fpv_draw_data *dd = FPV_VIDEO_D3D9_OSD_DRAW_DATA(f, (float)fb_w, (float)fb_h, style);
+        const fpv_draw_data *dd = FPV_VIDEO_D3D9_OSD_DRAW_DATA(f, (float)fb_w, (float)fb_h, FPV_OSD_STYLE_ANALOG);
         if (dd) draw_osd(user, dev, dd, (float)fb_w, (float)fb_h);
     }
     return 1;

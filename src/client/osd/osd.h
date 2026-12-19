@@ -1,4 +1,4 @@
-// libfpv - Betaflight OSD rendering (font atlas, quads, CPU raster).
+// libfpv - Betaflight OSD rendering (font atlases, quads, CPU raster).
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #pragma once
 
@@ -9,53 +9,94 @@
 
 namespace fpv {
 
+// What to draw: Betaflight's canvas and how the goggles show it.
+struct OsdCanvas {
+    const uint8_t *cells = nullptr;  // cols x rows, rows of `stride` cells
+    int cols = FPV_OSD_COLS, rows = FPV_OSD_ROWS, stride = FPV_OSD_COLS;
+    // Analog (cols == 30): the rows the video shows (13 when Betaflight's
+    // video system is NTSC, else FPV_OSD_ROWS); ntscLines: an analog NTSC
+    // camera, whose 240 lines take all 16 rows scaled to fit; aspect: the
+    // grid's box, width / height, the aspect the goggles show the camera's
+    // signal at (4:3, or 3:2 for a 4:3 camera on a 720 x 480 DVR), so the
+    // OSD keeps the proportions it has drawn into the signal.
+    int visibleRows = FPV_OSD_ROWS;
+    bool ntscLines = false;
+    float aspect = 4.0f / 3.0f;
+    bool hd() const { return cols > FPV_OSD_COLS; }
+};
+
 class OsdRenderer {
 public:
+    // Betaflight's analog font (MAX7456 .mcm): FPV_TEXTURE_OSD_FONT
     static constexpr int kGlyphW = 12, kGlyphH = 18;
-    static constexpr int kFonts = 2;  // 0 analog (default), 1 HD (bold)
-    static constexpr int kAtlasW = kGlyphW * 16 * kFonts, kAtlasH = kGlyphH * 16;
+    static constexpr int kAtlasW = kGlyphW * 16, kAtlasH = kGlyphH * 16;
+    // libfpv's HD font (assets/fonts/libfpv-hd.osdfont): FPV_TEXTURE_OSD_FONT_HD,
+    // its sizes side by side, each a 16 x 16 grid of slots. A slot is its
+    // glyph with a one-texel border copying the glyph's edge texels, so a
+    // quad can cover its whole cell, filtered bilinear: a shape that runs
+    // on into the next cell (the crosshair's arms) meets it without a seam.
+    struct HdSize {
+        int glyphW, glyphH, x, y;  // x, y: where its grid starts in the atlas
+        int slotW() const { return glyphW + 2; }
+        int slotH() const { return glyphH + 2; }
+        // glyph g's top-left texel in the atlas
+        int glyphX(uint8_t g) const { return x + (g % 16) * slotW() + 1; }
+        int glyphY(uint8_t g) const { return y + (g / 16) * slotH() + 1; }
+    };
 
     OsdRenderer();
     bool ok() const { return m_ok; }
     const std::vector<uint8_t> &atlas() const { return m_atlas; }
+    bool hdOk() const { return !m_hdSizes.empty(); }
+    const std::vector<uint8_t> &hdAtlas() const { return m_hdAtlas; }
+    int hdAtlasW() const { return m_hdW; }
+    int hdAtlasH() const { return m_hdH; }
+    const std::vector<HdSize> &hdSizes() const { return m_hdSizes; }
+    // The host asked for FPV_TEXTURE_OSD_FONT_HD: draw HD canvases with it
+    // (until then with the analog font, which every renderer has).
+    void setHdTextureUsed() { m_hdTexture = true; }
+    bool hdTextureUsed() const { return m_hdTexture; }
+    // The HD size whose glyphs come closest to `cellH` pixels, without
+    // being much smaller.
+    const HdSize &hdSizeFor(float cellH) const;
 
-    // rows: the grid rows the video shows (13 when Betaflight's video system
-    // is NTSC, else FPV_OSD_ROWS); ntscLines: an analog NTSC camera, whose 240
-    // lines take all 16 rows scaled to fit; aspect: the analog grid's box,
-    // width / height, the aspect the goggles show the camera's signal at
-    // (4:3, or 3:2 for a 4:3 camera on a 720 x 480 DVR), so the OSD keeps the
-    // proportions it has drawn into the signal
-    // The result is kept while the grid, size and style stay the same:
-    // Betaflight redraws its OSD 12 times a second (osd_framerate_hz, as on
-    // the DVRs of real quads, D15), so a frame at the host's rate mostly
-    // gets the same thousands of quads back. (On the PS Vita one quad per
-    // glyph, sampling its whole cell of the atlas: the font pixel runs are
-    // more than the console has to draw.)
-    const fpv_draw_data *drawData(const uint8_t *osd, float width, float height, int style, int rows = FPV_OSD_ROWS,
-                                  bool ntscLines = false, float aspect = kAnalogAspect) {
-        return drawData(osd, width, height, style, rows, ntscLines, aspect, false);
+    // Quads for the canvas in a width x height target. The result is kept
+    // while the canvas, size and font stay the same: Betaflight redraws its
+    // OSD 12 times a second (osd_framerate_hz, as on the DVRs of real
+    // quads, D15), so a frame at the host's rate mostly gets the same
+    // thousands of quads back. (On the PS Vita, and always on an HD canvas,
+    // one quad per glyph, sampling its whole cell of the atlas: the font
+    // pixel runs are more than the console has to draw.)
+    const fpv_draw_data *drawData(const OsdCanvas &c, float width, float height) {
+        return drawData(c, width, height, false);
     }
-    void rasterize(const uint8_t *osd, uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride, int style,
-                   int rows = FPV_OSD_ROWS, bool ntscLines = false, float aspect = kAnalogAspect);
+    void rasterize(const OsdCanvas &c, uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride);
 
-    // Viewport of the OSD grid inside a width x height target: 16:9 for HD,
-    // else `aspect`.
-    static void viewport(float width, float height, int style, float aspect, float &x, float &y, float &w, float &h);
+    // The canvas's box inside a width x height target: 16:9 for an HD
+    // canvas (the goggles' screen), else the analog `aspect`.
+    static void viewport(float width, float height, bool hd, float aspect, float &x, float &y, float &w, float &h);
+    // An HD canvas's cells in that box: the grid's top left and cell size.
+    static void hdGrid(float vx, float vy, float vw, float vh, int cols, int rows, float &x0, float &y0, float &cw,
+                       float &ch);
     static constexpr float kAnalogAspect = 4.0f / 3.0f;
 
 private:
     // runs: the font pixel runs whatever the platform (rasterize reads them)
-    const fpv_draw_data *drawData(const uint8_t *osd, float width, float height, int style, int rows, bool ntscLines,
-                                  float aspect, bool runs);
+    const fpv_draw_data *drawData(const OsdCanvas &c, float width, float height, bool runs);
+    void loadHdFont();
 
     bool m_ok = false;
     std::vector<uint8_t> m_atlas;  // RGBA
+    std::vector<uint8_t> m_hdAtlas;  // RGBA, straight alpha
+    int m_hdW = 0, m_hdH = 0;
+    std::vector<HdSize> m_hdSizes;
+    bool m_hdTexture = false;
     DrawBuffer m_buffer;
     struct Key {
-        uint8_t osd[FPV_OSD_ROWS * FPV_OSD_COLS];
+        uint8_t cells[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
         float width, height, aspect;
-        int style, rows;
-        bool ntscLines, glyphs;
+        int cols, rows, visibleRows;
+        bool ntscLines, glyphs, hdTexture;
     } m_key{};
     const fpv_draw_data *m_data = nullptr;  // m_buffer holds it, built for m_key, while non-null
 };
@@ -63,5 +104,10 @@ private:
 // Parses a MAX7456 .mcm font into 256 glyphs of 12x18 2-bit pixels written
 // into an RGBA atlas region (16 x 16 glyphs) at column offset xOffset.
 bool parseMcmFont(const char *text, size_t size, std::vector<uint8_t> &rgba, int atlasW, int xOffset);
+
+// Parses libfpv's .osdfont (tools/osdfont-hd/build.py): its sizes, each a
+// 16 x 16 glyph grid, side by side into one RGBA atlas.
+bool parseOsdFont(const unsigned char *data, size_t size, std::vector<uint8_t> &rgba, int &width, int &height,
+                  std::vector<OsdRenderer::HdSize> &sizes);
 
 }  // namespace fpv

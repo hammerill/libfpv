@@ -3,7 +3,7 @@
     "name": "Digital HD vtx",
     "fileName": "digital-hd-vtx",
     "buildIn": true,
-    "description": "A modern digital HD video system (DJI O3/O4, Walksnail, HDZero class) at freestyle power levels.",
+    "description": "A modern digital HD video system at freestyle power levels.",
     "type": "digital",
     "powerMw": 700,
     "height": 1080,

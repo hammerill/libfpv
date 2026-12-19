@@ -17,5 +17,9 @@ extern const EmbeddedFile kEmbeddedPresets[];
 extern const size_t kEmbeddedPresetsCount;
 extern const EmbeddedFile kEmbeddedFonts[];
 extern const size_t kEmbeddedFontsCount;
+// libfpv's HD OSD font (assets/fonts/libfpv-hd.osdfont, SIL OFL 1.1): in
+// every build, split ones too
+extern const EmbeddedFile kEmbeddedHdFont[];
+extern const size_t kEmbeddedHdFontCount;
 
 }  // namespace fpv

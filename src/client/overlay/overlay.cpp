@@ -1471,7 +1471,11 @@ void Overlay::tabDrone() {
     ImGui::Text("Propellers      %.1f\" %d-blade", p.collision.propRadius * 2 / 0.0254f, (int)p.propBladeCount);
     ImGui::Text("Battery         %dS %.0f mAh", (int)s.quadBatCellCount, s.quadBatCapacity);
     ImGui::Text("Motor spacing   %.0f mm diagonal", arm * 2000);
-    ImGui::Text("Video           %s", p.vtx.digital ? "digital (HD)" : "analog");
+    // digital systems differ in how a weak link shows: most hold the frame
+    // and lose bitrate, a low-latency one (HDZero-like) breaks into blocks
+    ImGui::Text("Video           %s", !p.vtx.digital  ? "analog"
+                                      : p.vtx.freezes ? "digital HD"
+                                                      : "digital, low latency (HDZero-like)");
     ImGui::Spacing();
 #if defined(__EMSCRIPTEN__)
     ImGui::TextWrapped("Each drone keeps its own Betaflight configuration, saved in this browser.");
@@ -1726,14 +1730,16 @@ void Overlay::tabTuning() {
 void Overlay::tabOsd() {
     Lib &L = lib();
     m_bf.refresh(wallSeconds());
-    int style = L.settings.osdStyle;
-    if (ui::radioButton("Analog look", style == FPV_OSD_STYLE_ANALOG)) style = FPV_OSD_STYLE_ANALOG;
-    ImGui::SameLine();
-    if (ui::radioButton("HD look", style == FPV_OSD_STYLE_HD)) style = FPV_OSD_STYLE_HD;
-    if (style != L.settings.osdStyle) {
-        L.settings.osdStyle = style;
-        saveSettings();
-    }
+    // the canvas Betaflight draws: 30 x 16 analog, 53 x 20 on an HD system
+    const fpv_frame &lf = L.lastFrame;
+    const bool haveCanvas = L.lastFrameValid && lf.osd_canvas_cols >= FPV_OSD_COLS &&
+                            lf.osd_canvas_cols <= FPV_OSD_MAX_COLS && lf.osd_canvas_rows >= 1 &&
+                            lf.osd_canvas_rows <= FPV_OSD_MAX_ROWS;
+    const int cols = haveCanvas ? (int)lf.osd_canvas_cols : FPV_OSD_COLS;
+    const bool hd = cols > FPV_OSD_COLS;
+    if (hd)
+        ImGui::TextDisabled("HD canvas, %d x %d: the goggles draw the OSD in their own font.", cols,
+                            (int)lf.osd_canvas_rows);
     // Every element this Betaflight build has: the osd_*_pos settings its
     // CLI reports (the cache watches "osd_"), named and grouped by
     // osd_element_names.h; unknown ones fall back to "Other".
@@ -1800,7 +1806,7 @@ void Overlay::tabOsd() {
     // the preview beside the list while its cells get at least 0.6 em,
     // under it on a narrow window
     const bool stacked = ImGui::GetContentRegionAvail().x - listW - st.ItemSpacing.x <
-                         ImGui::GetFontSize() * 0.6f * FPV_OSD_COLS;
+                         ImGui::GetFontSize() * 0.6f * cols;
     ImGui::BeginGroup();
     char fbuf[64];
     std::snprintf(fbuf, sizeof fbuf, "%s", m_osdFilter.c_str());
@@ -1842,31 +1848,40 @@ void Overlay::tabOsd() {
     if (!stacked) ImGui::SameLine();
     ImGui::BeginGroup();
     ImGui::TextWrapped("Select an element, then click where it should go. Live preview:");
-    // preview grid drawn with the OSD font texture
+    // preview grid drawn with the OSD font texture: the HD font on an HD
+    // canvas once the host draws with it, else Betaflight's analog font
     // NTSC cameras show 13 rows: Betaflight keeps elements within them
-    const int rows = osdVisibleRows();
-    float cw = std::min(ImGui::GetFontSize() * 0.9f, ImGui::GetContentRegionAvail().x / FPV_OSD_COLS), chh = cw * 1.5f;
+    const int rows = hd ? (int)lf.osd_canvas_rows : std::min(osdVisibleRows(), (int)FPV_OSD_ROWS);
+    // both fonts' cells are 2:3
+    float cw = std::min(ImGui::GetFontSize() * 0.9f, ImGui::GetContentRegionAvail().x / cols), chh = cw * 1.5f;
     ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImVec2 size(cw * FPV_OSD_COLS, chh * rows);
+    ImVec2 size(cw * cols, chh * rows);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(60, 70, 60, 255));
-    const float aw = (float)OsdRenderer::kAtlasW, ah = (float)OsdRenderer::kAtlasH;
-    int fontOff = style == FPV_OSD_STYLE_HD ? OsdRenderer::kGlyphW * 16 : 0;
-    for (int r = 0; r < rows; r++) {
-        for (int c = 0; c < FPV_OSD_COLS; c++) {
-            uint8_t g = L.lastFrame.osd[r * FPV_OSD_COLS + c];
+    const OsdRenderer &font = osdRenderer();
+    const bool hdFont = hd && font.hdOk() && font.hdTextureUsed();
+    const OsdRenderer::HdSize *hz = hdFont ? &font.hdSizes().front() : nullptr;
+    const float aw = hz ? (float)font.hdAtlasW() : (float)OsdRenderer::kAtlasW;
+    const float ah = hz ? (float)font.hdAtlasH() : (float)OsdRenderer::kAtlasH;
+    const int gw = hz ? hz->glyphW : OsdRenderer::kGlyphW, gh = hz ? hz->glyphH : OsdRenderer::kGlyphH;
+    const ImTextureRef tex((ImTextureID)(hz ? FPV_TEXTURE_OSD_FONT_HD : FPV_TEXTURE_OSD_FONT));
+    for (int r = 0; r < rows && haveCanvas; r++) {
+        for (int c = 0; c < cols; c++) {
+            uint8_t g = lf.osd_canvas[r * FPV_OSD_MAX_COLS + c];
             if (g == 0 || g == ' ') continue;
             ImVec2 a(p0.x + c * cw, p0.y + r * chh), b(a.x + cw, a.y + chh);
-            ImVec2 uv0(((g % 16) * OsdRenderer::kGlyphW + fontOff) / aw, (g / 16) * OsdRenderer::kGlyphH / ah);
-            ImVec2 uv1(uv0.x + OsdRenderer::kGlyphW / aw, uv0.y + OsdRenderer::kGlyphH / ah);
-            dl->AddImage(ImTextureRef((ImTextureID)FPV_TEXTURE_OSD_FONT), a, b, uv0, uv1);
+            // an HD glyph's slot has a border of its own edge texels, so
+            // bilinear sampling of the whole glyph never reaches a neighbour
+            ImVec2 uv0((hz ? hz->glyphX(g) : (g % 16) * gw) / aw, (hz ? hz->glyphY(g) : (g / 16) * gh) / ah);
+            ImVec2 uv1(uv0.x + gw / aw, uv0.y + gh / ah);
+            dl->AddImage(tex, a, b, uv0, uv1);
         }
     }
     const bool haveSel = m_bf.has(m_osdSelected);
     if (haveSel) {
         // outline the selected element's cell
         int sp = m_bf.num(m_osdSelected, 0), sc = osdPosColumn(sp), sr = osdPosRow(sp);
-        if ((sp & profileFlag) && sc < FPV_OSD_COLS && sr < rows) {
+        if ((sp & profileFlag) && sc < cols && sr < rows) {
             ImVec2 a(p0.x + sc * cw, p0.y + sr * chh);
             dl->AddRect(a, ImVec2(a.x + cw, a.y + chh), IM_COL32(255, 220, 60, 255));
         }
@@ -1881,7 +1896,7 @@ void Overlay::tabOsd() {
 #endif
     if (place && haveSel) {
         ImVec2 m = ImGui::GetIO().MousePos;
-        int c = std::clamp((int)((m.x - p0.x) / cw), 0, FPV_OSD_COLS - 1);
+        int c = std::clamp((int)((m.x - p0.x) / cw), 0, cols - 1);
         int r = std::clamp((int)((m.y - p0.y) / chh), 0, rows - 1);
         m_bf.set(m_osdSelected, osdPosMoved(m_bf.num(m_osdSelected, 0), c, r, profileFlag), true);
     }
@@ -2041,7 +2056,8 @@ void Overlay::tabCamera() {
         ImGui::EndDisabled();
         ImGui::TextDisabled(analog ? "Snow, sparkles, torn and rolling lines, colour loss: with range, walls, "
                                      "flips, speed, crashes and motor noise."
-                                   : "Broken blocks and frozen frames when the link is weak.");
+                                   : p.vtx.freezes ? "A softer picture as the bitrate drops, then held frames, when the link is weak."
+                                                   : "Broken blocks and frozen frames when the link is weak.");
         bool vRes = true;
         ImGui::BeginDisabled(vLocked);
         if (ui::checkbox("Camera resolution and aspect", vLocked ? &vRes : &L.settings.videoResolution) && !vLocked)

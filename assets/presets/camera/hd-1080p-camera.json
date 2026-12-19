@@ -1,0 +1,14 @@
+{
+    "version": 0,
+    "name": "HD 1080p camera",
+    "fileName": "hd-1080p-camera",
+    "buildIn": true,
+    "description": "The camera of a current digital HD system: a large 1/1.3\" sensor, a wide 155 degree lens, streamed to the goggles in 16:9 at 1080p and 100 fps.",
+    "type": "digital",
+    "sensor": "1/1.3\" CMOS",
+    "aspect": "16:9",
+    "height": 1080,
+    "fps": 100,
+    "fovDeg": 155,
+    "sharpening": 0.3
+}

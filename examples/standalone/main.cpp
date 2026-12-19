@@ -1253,7 +1253,10 @@ int main(int argc, char **argv) {
         } else {
             glBindVertexArray(emptyVao);
             glDrawArrays(GL_TRIANGLES, 0, 3);
-            if (fpv) fpv_gl3_render(&ui, fpv_osd_draw_data(&frame, (float)ww, (float)wh, FPV_OSD_STYLE_ANALOG), fbw, fbh);
+            // in pixels, as fpv_video_gl3_draw does: the OSD picks its glyph size
+            // from the cell it gets, so window coordinates would blur it on a
+            // scaled (150 %) or Retina display
+            if (fpv) fpv_gl3_render(&ui, fpv_osd_draw_data(&frame, (float)fbw, (float)fbh, FPV_OSD_STYLE_ANALOG), fbw, fbh);
         }
 
         // OSD (FPV view only) and overlay, in window coordinates

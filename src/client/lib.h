@@ -47,7 +47,6 @@ struct Settings {
     float beepVolume = 0.1f;   // Betaflight's other beeps
     float windNoiseVolume = 0.1f;  // the air over the onboard camera's mic
     HearFrom hearFrom = HearFrom::Auto;
-    int osdStyle = FPV_OSD_STYLE_ANALOG;
     // camera overrides (< 0 = use the preset's value)
     float cameraUptilt = -1, cameraFov = -1;
     float cameraFisheye = 0.5f;  // lens strength 0..1, 0 = off (the preset's own k1/k2)
@@ -314,7 +313,7 @@ struct Lib {
     uint32_t kamikazeViewMask = 0x3, kamikazeThenMask = 0x7;
     uint32_t kamikazeDefaultView = 0, kamikazeDefaultThen = 0;  // SIGNAL_LOST, RESPAWN
     // warhead OSD (host thread): last composed OSD and its revision
-    uint8_t kamikazeOsd[FPV_OSD_ROWS * FPV_OSD_COLS] = {};
+    uint8_t kamikazeOsd[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS] = {};
     uint32_t kamikazeOsdRevision = 0;
 #endif
 
@@ -371,8 +370,11 @@ const DronePreset &currentPreset();
 // through the server). Saving suspends RX briefly: disarm first.
 void syncBetaflightCameraAngle();
 // The OSD rows the current quad's video shows (13 when its camera preset asks
-// for NTSC's 13 rows, else FPV_OSD_ROWS).
+// for NTSC's 13 rows, an HD canvas's rows, else FPV_OSD_ROWS).
 int osdVisibleRows();
+// The frame's OSD: the canvas's cells (cols x rows in rows of
+// FPV_OSD_MAX_COLS; nullptr: blank), its size, and `osd`, its top left.
+void setOsdCanvas(fpv_frame &f, const uint8_t *canvas, int cols, int rows);
 // The current quad has an analog NTSC camera: 240 lines a field.
 bool osdNtscLines();
 // The analog OSD's box, width / height: the aspect the goggles show an analog

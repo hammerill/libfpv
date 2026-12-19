@@ -136,16 +136,17 @@ std::string SimServer::cliRun(const std::string &script) {
 // libfpv's first-run configuration plus the preset's own tune and the
 // game's default diff, applied to the active EEPROM.
 void SimServer::applyFirstRunConfig(const DronePreset &p) {
-    std::string script = betaflightFirstRunScript(presetNtsc(p), presetOsdWide(p));
+    const OsdTarget osd = presetOsdTarget(p);
+    std::string script = betaflightFirstRunScript(osd);
     if (!p.betaflightDiff.empty()) {
-        DiffImport imp = buildDiffImport(p.betaflightDiff, presetNtsc(p));
+        DiffImport imp = buildDiffImport(p.betaflightDiff, osd);
         // the preset tune replaces Betaflight defaults; keep libfpv's OSD/modes
-        script = imp.script + betaflightFirstRunScript(presetNtsc(p), presetOsdWide(p));
+        script = imp.script + betaflightFirstRunScript(osd);
     }
     if (!m_cfg.defaultDiff.empty()) {
         // the game's setup goes on top: without the import's own reset to
         // defaults, which would drop the preset tune
-        std::string game = buildDiffImport(m_cfg.defaultDiff, presetNtsc(p)).script;
+        std::string game = buildDiffImport(m_cfg.defaultDiff, osd).script;
         const std::string reset = "defaults nosave\n";
         if (game.rfind(reset, 0) == 0) game.erase(0, reset.size());
         script += game;
@@ -182,7 +183,7 @@ bool SimServer::importDiffIfChanged(const DronePreset &p, bool fresh) {
         FPV_LOGI("importing %s (written by a %s build)", pathToUtf8(diffFile).c_str(), layout.c_str());
     } else {
         // a real quad's: as the CLI tab does
-        DiffImport imp = buildDiffImport(text, presetNtsc(p));
+        DiffImport imp = buildDiffImport(text, presetOsdTarget(p));
         if (!imp.applied.empty()) script = imp.script;
         FPV_LOGI("importing %s: %lu lines applied, %lu skipped", pathToUtf8(diffFile).c_str(),
                  (unsigned long)imp.applied.size(), (unsigned long)imp.skipped.size());
@@ -290,21 +291,32 @@ static std::map<std::string, std::string> settingValues(const std::string &text)
     return v;
 }
 
-// Betaflight's video system follows the quad's camera, as on a real flight
-// controller set up for it: NTSC shows 13 OSD rows (SimITL patch 0019), and
-// Betaflight moves elements below the last row up to it at boot. libfpv's
-// own default layout follows it too, and the aspect the camera is shown at
-// (4:3 or 3:2): a layout still exactly one of libfpv's defaults is swapped
-// for the camera's. True when anything changed: Betaflight must reboot.
+// Betaflight's video system follows the quad's camera and VTX, as on a real
+// flight controller set up for them: NTSC shows 13 OSD rows (SimITL patch
+// 0019), an HD system its canvas (0033), and Betaflight moves elements
+// beyond the last row or column in to it at boot. libfpv's own default
+// layout follows too, and the aspect the camera is shown at (4:3 or 3:2): a
+// layout still exactly one of libfpv's defaults is swapped for the quad's.
+// True when anything changed: Betaflight must reboot.
 bool SimServer::syncVideoSystem(const DronePreset &p) {
-    bool ntsc = presetNtsc(p), wide = presetOsdWide(p);
-    const char *want = ntsc ? "NTSC" : "PAL";
+    const OsdTarget target = presetOsdTarget(p);
     std::string script;
-    if (cliRun("get vcd_video_system").find(std::string("= ") + want) == std::string::npos)
-        script += std::string("set vcd_video_system = ") + want + "\n";
+    const std::string system = betaflightVideoSystem(target);
+    std::string systemGets;
+    for (const auto &kv : settingValues(system)) systemGets += "get " + kv.first + "\n";
+    {
+        std::map<std::string, std::string> now = settingValues(cliRun(systemGets));
+        for (const auto &kv : settingValues(system)) {
+            auto it = now.find(kv.first);
+            if (it == now.end() || it->second != kv.second) {
+                script = system;
+                break;
+            }
+        }
+    }
 
     // every default layout sets the same elements: one `get` reads them all
-    const std::string layout = betaflightOsdLayout(ntsc, wide);
+    const std::string layout = betaflightOsdLayout(target);
     std::string gets;
     for (const auto &kv : settingValues(layout)) gets += "get " + kv.first + "\n";
 #if defined(LIBFPV_KAMIKAZE)
@@ -318,22 +330,40 @@ bool SimServer::syncVideoSystem(const DronePreset &p) {
         }
         return true;
     };
-    // a default made for another camera: swapped (or, for the warhead's
-    // element, moved); the player's own layout is left alone
-    auto otherDefault = [&](std::string (*made)(bool, bool)) {
-        for (bool n : {false, true})
-            for (bool w : {false, true})
-                if ((n != ntsc || w != wide) && isCurrent(made(n, w))) return true;
+    // a default made for another camera or video system: swapped (or, for
+    // the warhead's element, moved); the player's own layout is left alone
+    auto otherDefault = [&](std::string (*made)(const OsdTarget &)) {
+        const std::string mine = made(target);
+        for (const OsdTarget &o : osdDefaultTargets()) {
+            const std::string theirs = made(o);
+            if (theirs != mine && isCurrent(theirs)) return true;
+        }
         return false;
     };
-    bool moved = !isCurrent(layout) && otherDefault([](bool n, bool w) { return betaflightOsdLayout(n, w); });
+    bool moved = !isCurrent(layout) && otherDefault([](const OsdTarget &o) { return betaflightOsdLayout(o); });
     if (moved) script += layout;
 #if defined(LIBFPV_KAMIKAZE)
-    const std::string bomb = betaflightBombOsdLine(ntsc, wide);
-    if (!isCurrent(bomb) && otherDefault([](bool n, bool w) { return betaflightBombOsdLine(n, w); })) script += bomb;
+    const std::string bomb = betaflightBombOsdLine(target);
+    if (!isCurrent(bomb) && otherDefault([](const OsdTarget &o) { return betaflightBombOsdLine(o); })) script += bomb;
 #endif
-    if (script.empty()) return false;
-    FPV_LOGI("Betaflight video system: %s, %s OSD (%s)", want, wide ? "3:2" : "4:3",
+    // an HD canvas's size, as the VTX tells Betaflight (no CLI setting)
+    bool canvas = false;
+    if (target.hd()) {
+        int cols = 0, rows = 0;
+        bfb_osd_canvas_config(&cols, &rows);
+        if (cols != target.hdCols || rows != target.hdRows) {
+            bfb_osd_set_canvas_config(target.hdCols, target.hdRows);
+            canvas = true;
+        }
+    }
+    if (script.empty()) {
+        if (canvas) cliRun("save noreboot");
+        return canvas;
+    }
+    FPV_LOGI("Betaflight video system: %s, %s OSD (%s)",
+             target.hd() ? "HD" : target.ntsc ? "NTSC" : "PAL",
+             target.hd() ? (std::to_string(target.hdCols) + "x" + std::to_string(target.hdRows)).c_str()
+                         : target.wide ? "3:2" : "4:3",
              moved ? "default OSD layout moved" : "OSD layout kept");
     cliRun(script + "save noreboot");
     return true;
@@ -403,7 +433,7 @@ void SimServer::ensureEssentials(const DronePreset &p, bool reboot) {
         // where the player put it if it is shown already
         std::string out = cliRun("get osd_custom_msg0_pos");
         size_t pos = out.find("osd_custom_msg0_pos = ");
-        if (pos == std::string::npos || !(std::atoi(out.c_str() + pos + 22) & 0x800)) script += betaflightBombOsdLine(presetNtsc(p), presetOsdWide(p));
+        if (pos == std::string::npos || !(std::atoi(out.c_str() + pos + 22) & 0x800)) script += betaflightBombOsdLine(presetOsdTarget(p));
     }
 #endif
     if (next <= upgradeIndex("crashflip-tune-5")) {

@@ -101,11 +101,24 @@ void put(Out &o, const OsdRec &r) {
     o.f64(r.simTime);
     o.u32(r.revision);
     o.raw(r.grid, sizeof(r.grid));
+    o.u32(r.cols), o.u32(r.rows);
+    for (uint32_t y = 0; y < r.rows; y++) o.raw(r.canvas + y * FPV_OSD_MAX_COLS, r.cols);
 }
 void get(In &i, OsdRec &r) {
     r.simTime = i.f64();
     r.revision = i.u32();
     i.raw(r.grid, sizeof(r.grid));
+    uint32_t cols = i.u32(), rows = i.u32();
+    std::memset(r.canvas, 0, sizeof(r.canvas));
+    if (cols >= FPV_OSD_COLS && cols <= FPV_OSD_MAX_COLS && rows >= 1 && rows <= FPV_OSD_MAX_ROWS) {
+        r.cols = cols, r.rows = rows;
+        for (uint32_t y = 0; y < rows; y++) i.raw(r.canvas + y * FPV_OSD_MAX_COLS, cols);
+    } else {
+        // an older file: the analog grid
+        r.cols = FPV_OSD_COLS, r.rows = FPV_OSD_ROWS;
+        for (int y = 0; y < FPV_OSD_ROWS; y++)
+            std::memcpy(r.canvas + y * FPV_OSD_MAX_COLS, r.grid + y * FPV_OSD_COLS, FPV_OSD_COLS);
+    }
 }
 
 void put(Out &o, const VideoRec &r) {

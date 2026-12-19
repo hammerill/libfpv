@@ -60,7 +60,7 @@ struct VideoSpec {
     float powerDbm = 14.0f;          // 25 mW
     float powerNoise = 0.15f;        // 0..1: motor/ESC noise on the VTX's power
     float minVoltage = 0;            // V, below it the VTX/camera browns out (0 = never)
-    bool freezes = false;            // digital: freezes (DJI, Walksnail) or breaks up (HDZero)
+    bool freezes = false;            // digital: freezes (most HD systems) or breaks up (HDZero)
     float sensitivityDbm = -95.0f;   // digital: where the picture starts to break up
 };
 VideoSpec videoSpec(const DronePreset &p);
@@ -102,7 +102,6 @@ struct VideoInputs {
     LinkState link;
     bool lost = false;          // no transmitter (destroyed)
     bool noise = false, resolution = false;
-    int osdStyle = FPV_OSD_STYLE_ANALOG;
     float cellVoltage = 4.0f;
     float throttle = 0;         // mean motor command 0..1
     float motorHz[4] = {0, 0, 0, 0};  // electrical frequency, Hz

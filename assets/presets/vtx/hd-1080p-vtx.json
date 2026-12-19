@@ -1,0 +1,17 @@
+{
+    "version": 0,
+    "name": "HD 1080p VTX",
+    "fileName": "hd-1080p-vtx",
+    "buildIn": true,
+    "description": "A current digital HD system for 5\" freestyle: a 1080p picture at 100 fps, about 1 W, holding the last picture when the link drops rather than breaking into blocks. Its goggles draw Betaflight's OSD themselves, on the 53 x 20 HD canvas in their own crisp font.",
+    "type": "digital",
+    "powerMw": 1000,
+    "height": 1080,
+    "fps": 100,
+    "freezes": true,
+    "sensitivityDbm": -100,
+    "noiseFloor": 0.01,
+    "noiseFactor": 1.0,
+    "range": 4000.0,
+    "osdCanvas": [53, 20]
+}
