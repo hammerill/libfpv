@@ -58,7 +58,7 @@
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
 #define LIBFPV_VERSION_MINOR 9
-#define LIBFPV_VERSION_PATCH 1
+#define LIBFPV_VERSION_PATCH 2
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -231,7 +231,7 @@ typedef struct fpv_global_config {
      * <data_dir>/recordings/<host_name>/, and the game each recording names
      * (fpv_recording_info.host_name). Keep it stable. */
     const char *host_name;
-    const char *host_build;  /* version and commit, e.g. "1.2.0 (3f2a9c1e, dirty)" */
+    const char *host_build;  /* CI build number and commit, e.g. "build-42 (3f2a9c1e, dirty)" */
     const char *host_url;    /* project page, shown as a link */
     /* The mod's full title as players know it, "libfpv for SkyDart", shown
      * as its name in the About tab (host_name there when this is empty).

@@ -97,6 +97,14 @@ private:
     // dt: the host's step (manual timing), or 0 to time it by the wall clock
     void pollHeld(double wall, float dt);
     bool shouldSimulate();
+    // Whether this step's sticks are not the drone's: a pause (a replay,
+    // the game's pause menu) still steps Betaflight for the Configurator
+    // with a disarmed drone on the ground, and with no drone at all. The
+    // sticks then fly a free camera or a character, or walk a menu, and
+    // the player sees no OSD: a stick command would open Betaflight's OSD
+    // menu, switch a profile or calibrate unseen. Then `ch` becomes the
+    // last flown throttle and switches, the sticks centred.
+    bool heldChannels(float ch[kChannelCount]);
 
     Flight &m_flight;
     ChannelSource &m_input;
@@ -127,6 +135,9 @@ private:
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_inputWhilePaused{false};
     double m_heldPollWall = -1;  // pollHeld's last read
+    // What Betaflight is given while nobody flies it (heldChannels): the
+    // throttle and switches of the last step that was flown, idle before one.
+    float m_flownChannels[kChannelCount];
     std::atomic<bool> m_autoPaused{false};
     std::atomic<float> m_timeScale{1.0f};
     std::atomic<double> m_lastHeartbeat{0.0};

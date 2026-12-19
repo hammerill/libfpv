@@ -602,6 +602,86 @@ void testArmDisarm() {
     s.destroy();
 }
 
+// A pause (a replay, the game's pause menu) still steps Betaflight with a
+// disarmed drone on the ground, but the sticks then fly a replay's free
+// camera or walk a menu: no stick command and no switch reaches the hidden
+// drone. Unpaused, the same sticks open Betaflight's OSD menu (the check
+// that the test sees it: Betaflight refuses to arm with "CMS").
+void testPausedSticksIgnored() {
+    Session s;
+    flyAndRecord(s);
+    s.run(3.0f);  // it settles
+    CHECK(!s.armed() && (s.f.flags & FPV_DRONE_ON_GROUND), "rests disarmed on the ground");
+    auto inMenu = [&] { return std::strstr(s.f.arming_disable_text, "CMS") != nullptr; };
+    auto menuSticks = [&] {  // throttle middle, yaw left, pitch up
+        s.rc.ch[2] = 0;
+        s.rc.ch[3] = -1;
+        s.rc.ch[1] = 1;
+    };
+    auto centre = [&] {
+        s.rc.ch[0] = s.rc.ch[1] = s.rc.ch[3] = 0;
+        s.rc.ch[2] = -1;
+    };
+    CHECK(!inMenu(), "no menu after the flight (\"%s\")", s.f.arming_disable_text);
+
+    // a replay in the free camera, flown with those sticks
+    fpv_replay_options o;
+    fpv_replay_options_defaults(&o);
+    o.camera = FPV_CAMERA_FREE;
+    fpv_replay_set_options(&o);
+    CHECK(fpv_replay_play(nullptr) == FPV_OK, "a replay: %s", fpv_last_error());
+    fpv_replay_set_paused(1);
+    s.run(0.01f);
+    fpv_camera c0 = s.f.camera;
+    menuSticks();
+    s.run(1.5f);
+    float side = 0;
+    for (int i = 0; i < 3; i++) side += (s.f.camera.position[i] - c0.position[i]) * c0.right[i];
+    CHECK(side < -3.0f, "the yaw stick flies the free camera left (%.2f m)", side);
+    centre();
+    s.run(0.3f);
+    fpv_replay_stop();
+    o.camera = FPV_CAMERA_FPV;  // the goggles again, for the tests after (a setting)
+    fpv_replay_set_options(&o);
+    s.run(0.3f);
+    CHECK(!(s.f.flags & FPV_DRONE_REPLAY) && !inMenu(), "replayed: the OSD menu stays shut (\"%s\")",
+          s.f.arming_disable_text);
+
+    // the game's pause: its menu walked with the sticks, the arm switch flipped
+    fpv_set_paused(1);
+    menuSticks();
+    s.run(1.5f);
+    CHECK(!inMenu(), "paused: the OSD menu stays shut (\"%s\")", s.f.arming_disable_text);
+    centre();
+    s.run(0.3f);
+    s.rc.ch[4] = 1;
+    s.run(0.5f);
+    CHECK(!s.armed(), "paused: the arm switch doesn't arm");
+    s.rc.ch[4] = -1;
+    s.run(0.3f);
+    fpv_set_paused(0);
+    s.run(0.3f);
+    CHECK(!s.armed() && !inMenu(), "unpaused: disarmed, no menu (\"%s\")", s.f.arming_disable_text);
+
+    // flown: the same sticks open the menu
+    menuSticks();
+    s.run(1.5f);
+    CHECK(inMenu(), "unpaused: the stick command opens the OSD menu (\"%s\")", s.f.arming_disable_text);
+    // shut again, Betaflight stays up for the next tests: yaw right opens
+    // SAVE/EXIT on its EXIT, roll right picks it
+    centre();
+    for (int i = 0; i < 3 && inMenu(); i++) {
+        for (int c : {3, 0}) {
+            s.rc.ch[c] = 1;
+            s.run(0.3f);
+            s.rc.ch[c] = 0;
+            s.run(0.3f);
+        }
+    }
+    CHECK(!inMenu(), "the OSD menu shut again (\"%s\")", s.f.arming_disable_text);
+    s.destroy();
+}
+
 // Upside down on the ground: it will not arm normally; in turtle mode
 // (AUX4) it arms, the props spin backwards and a roll stick flips it over.
 // libfpv's crashflip_rate (30) cuts the power once the quad has turned
@@ -5786,6 +5866,7 @@ int main(int argc, char **argv) {
 
     std::vector<Test> tests = {
         {"arm_disarm", testArmDisarm},
+        {"paused_sticks_ignored", testPausedSticksIgnored},
         {"turtle", testTurtle},
         {"turtle_disarmed", testTurtleDisarmed},
         {"camera_clearance", testCameraClearance},

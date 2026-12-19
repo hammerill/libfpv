@@ -55,7 +55,8 @@ has the same name, two links never change:
   accept the server: bundle it there as above, so players have nothing
   else to install. Such a mod is always built from a libfpv release's tag
   (see [The workflow](#the-workflow)). In the install guide, write "the
-  libfpv runtime X.Y.Z or newer" with the mod's version; on mod
+  libfpv runtime X.Y.Z or newer" with the libfpv version the mod was
+  built with; on mod
   repository pages it's the standard requirement line (see
   [Requirements and links](#mod-repositories-nexus-mods-steam-workshop-thunderstore-modio)).
   A mod that used to bundle the server also tells players to delete the
@@ -381,7 +382,7 @@ in this wording:
 
 > Requires [libfpv runtime](https://github.com/hammerill/libfpv/releases/latest) by Hammerill (not included)
 
-The link goes to the latest release, not the mod's version: the newest
+The link goes to the latest release, not the mod's libfpv version: the newest
 runtime holds every released version. Put the mod's libfpv.com
 page in the links or homepage field. Bug reports go wherever that page
 says, with the log and F8 > About > "Copy build info" attached.

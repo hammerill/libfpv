@@ -1538,7 +1538,7 @@ libfpv's commit but not the mod's can't be reproduced.
 ```c
 cfg.host_title = "libfpv for Grand Theft Auto IV";  /* the mod, as players know it */
 cfg.host_name  = "gtaiv-fpv";                       /* short name: the recordings folder */
-cfg.host_build = "1.4.0 (3f2a9c1e7b0d, dirty)";     /* version + full or short commit */
+cfg.host_build = "build-42 (3f2a9c1e7b0d, dirty)";  /* CI build number + full or short commit */
 cfg.host_url   = "https://libfpv.com/games/gtaiv";  /* ONLY the exact link the user gave; else leave empty */
 ```
 
@@ -1561,11 +1561,22 @@ cfg.host_url   = "https://libfpv.com/games/gtaiv";  /* ONLY the exact link the u
   link the user gave, checked to load. See the rule at the top of this
   section; until then it is empty.
 - `host_build` is free text, so put everything that tells your build
-  apart: the mod's version, its commit (`git rev-parse HEAD` at build time,
+  apart: the CI build number (`build-<n>`, from the CI's run number; `dev`
+  for a local build), the mod's commit (`git rev-parse HEAD` at build time,
   not at configure time, so a new commit shows without re-running the
   configure step), whether the tree was dirty and, if it matters, the game
-  version it targets. Generate it in the mod's build. Don't type it in by
-  hand: hand-typed versions go stale.
+  version it targets: `build-42 (3f2a9c1e7b0d) for BeamNG.drive 0.38`.
+  Generate it in the mod's build. Don't type it in by hand: hand-typed
+  versions go stale.
+- **No semantic version for an integration.** Don't give a mod a
+  `1.4.0`-style version: not in `host_build`, `VERSIONINFO`, the build
+  scripts, tags, release names or file names. Only libfpv itself is
+  versioned that way, because other code depends on its API and ABI.
+  Nothing depends on a mod, so a version number there is only something
+  to bump by hand on every release, and it is forgotten and goes stale.
+  The commit says exactly what was built, and the CI build number orders
+  the releases. Without CI, the commit alone is enough. If a mod already
+  has one, remove it.
 - The strings are UTF-8 and copied during `fpv_global_init`, so they can be
   temporaries. A NULL or empty field hides its line (without `host_title`
   the About tab names the mod by `host_name`), and with all four empty the

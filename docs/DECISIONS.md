@@ -2410,7 +2410,21 @@ the repository).
   pause, the server still polls the player's sticks
   (`Server::setInputWhilePaused`, the runner's `pollHeld`: from the
   host's step in manual timing, every 4 ms otherwise), so the free camera
-  moves on them.
+  moves on them. **Betaflight never gets them** (user, 2026-12-19: the
+  hidden live drone opened Betaflight's OSD menu, throttle middle, yaw
+  left, pitch up, while the free camera flew on the same sticks on a PS
+  Vita): a pause still steps Betaflight with a disarmed drone on the
+  ground, for the Configurator, and so does a world with no drone. Those
+  steps (`Runner::heldChannels`) give Betaflight the throttle and
+  switches of the last flown step, the sticks centred, so no stick
+  command (the OSD menu, a profile switch, a calibration, a save) and no
+  switch (arming, a mode, the kamikaze build's bomb) acts on a drone the
+  player doesn't see. That covers a replay (goggles or free camera), the
+  game's own pause (its menu walked with the sticks) and no drone (a
+  character walking on them). The snapshot still carries the player's
+  sticks for the free camera. The live views (FPV, chase, LOS, the pilot
+  view) and the F8 overlay (its rates graph follows the sticks) fly as
+  before: there the drone is the player's.
 - **The free camera** ("noclip", `FPV_CAMERA_FREE`): starts at the chase
   camera looking at the drone, and moves on the sticks (the throttle from
   where it was, yaw sideways, roll and pitch to look) and on the keyboard

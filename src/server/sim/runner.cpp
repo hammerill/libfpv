@@ -86,7 +86,9 @@ private:
 
 }  // namespace
 
-Runner::Runner(Flight &flight, ChannelSource &input) : m_flight(flight), m_input(input) {}
+Runner::Runner(Flight &flight, ChannelSource &input) : m_flight(flight), m_input(input) {
+    setIdleChannels(m_flownChannels);
+}
 
 Runner::~Runner() { stop(); }
 
@@ -193,6 +195,16 @@ void Runner::pollHeld(double wall, float dt) {
     std::copy(ch, ch + kChannelCount, m_cur.channels.begin());
 }
 
+bool Runner::heldChannels(float ch[kChannelCount]) {
+    if (!m_paused && !m_autoPaused && m_flight.active()) {
+        std::copy(ch, ch + kChannelCount, m_flownChannels);
+        return false;
+    }
+    std::copy(m_flownChannels, m_flownChannels + kChannelCount, ch);
+    ch[kRoll] = ch[kPitch] = ch[kYaw] = 0;
+    return true;
+}
+
 void Runner::stepOnce(double wall, int periods) {
     float dt = (float)periods / m_cfg.simRateHz;
     float ch[kChannelCount];
@@ -208,6 +220,10 @@ void Runner::stepOnce(double wall, int periods) {
         m_input.setHoverFeedback(hf);
     }
     m_input.update(wall, dt, ch, radioLost);
+    // the player's sticks, for the snapshot when Betaflight doesn't get them
+    float sticks[kChannelCount];
+    std::copy(ch, ch + kChannelCount, sticks);
+    const bool held = heldChannels(ch);
     auto t0 = std::chrono::steady_clock::now();
     m_flight.step(dt, ch, radioLost);
     if (m_debugStepCostUs > 0) {
@@ -235,6 +251,9 @@ void Runner::stepOnce(double wall, int periods) {
     m_prevWall = m_curWall;
     m_cur = s;
     m_curWall = wall;
+    // a pause that reads the sticks (setInputWhilePaused): a replay's free
+    // camera flies with them, as when the pause holds the drone (pollHeld)
+    if (held && m_paused && m_inputWhilePaused) std::copy(sticks, sticks + kChannelCount, m_cur.channels.begin());
     m_flight.takeImpacts(m_impacts);
     if (m_impacts.size() > 256) m_impacts.erase(m_impacts.begin(), m_impacts.end() - 256);
     // the recorder's samples: every step up to kPoseSampleHz, every n-th above
