@@ -32,38 +32,32 @@ constexpr float kReferenceDistance = 2.0f;
 // 70 % humidity: 4.7, 9.7, 33 and 117 dB/km at 1, 2, 4 and 8 kHz), so the
 // highs go first: a low-pass where the loss over the distance is 3 dB.
 constexpr float kAirAbsorption = 2.0e-9f;  // dB per metre per Hz^2
-// The pilot's head turns to follow the drone this far behind it (s), so a
-// fast pass is heard moving across, and the drone settles in the middle.
-constexpr float kHeadLag = 0.3f;
 // Closer than this to the ear the drone has no side (the game's listener at
 // the drone's own camera hears it centred).
 constexpr float kNoSideWithin = 1.0f;
 
-// The pilot's head (yaw, internal frame), when the game sets no listener.
-float g_headYaw = 0;
-bool g_headValid = false;
-
 // The drone's direction for the ear (unit, the ear's frame: x right, y up, z
-// forward): the game's listener, or the pilot's head turning after it over
-// the host's frames (like the chase camera).
-Vec3 earDirection(Vec3 d, float r, float frameDt) {
+// forward): the game's listener, or the pilot standing facing north.
+Vec3 earDirection(Vec3 u) {
     Lib &L = lib();
-    Vec3 u = d / r;
-    // the head keeps following while the game's listener is set, so the
-    // sound is where it should be when the game unsets it
-    if (d.x * d.x + d.z * d.z > 1e-4f) {
-        float want = std::atan2(d.x, d.z);
-        float diff = std::remainder(want - g_headYaw, 2 * kPi);
-        // the first frame faces it at once
-        g_headYaw += g_headValid ? diff * (1.0f - std::exp(-frameDt / kHeadLag)) : diff;
-        g_headYaw = std::remainder(g_headYaw, 2 * kPi);
-        g_headValid = true;
-    }
     if (L.listenerSet) return rotate(conj(L.listenerRot), u);
-    Vec3 fwd{std::sin(g_headYaw), 0, std::cos(g_headYaw)}, right{fwd.z, 0, -fwd.x};
-    return {dot(u, right), u.y, dot(u, fwd)};
+    Vec3 fwd, right;
+    pilotFacing(L.gravityUp(), fwd, right);
+    Vec3 up = cross(fwd, right);
+    return {dot(u, right), dot(u, up), dot(u, fwd)};
 }
 }  // namespace
+
+// The way the pilot faces when the game sets no listener: north (the host's
+// forward axis), level against gravity. A pilot doesn't turn their head to
+// keep the drone in the middle: one to their west is heard on the left.
+void pilotFacing(Vec3 up, Vec3 &fwd, Vec3 &right) {
+    Vec3 north{0, 0, 1};
+    fwd = north - up * dot(north, up);
+    if (length2(fwd) < 1e-6f) fwd = Vec3{0, 1, 0} - up * dot(Vec3{0, 1, 0}, up);  // gravity along north
+    fwd = normalize(fwd);
+    right = normalize(cross(up, fwd));
+}
 
 AudioSynth &audioSynth() {
     AudioSynth *a = g_audio.load();
@@ -95,7 +89,7 @@ bool hearsFromPilot() {
 
 // How the drone sounds at the ear (internal frame, metres). See
 // docs/DECISIONS.md "Hearing the drone from the pilot".
-static Hearing hearing(Vec3 dronePos, Vec3 droneVel, float frameDt) {
+static Hearing hearing(Vec3 dronePos, Vec3 droneVel) {
     Lib &L = lib();
     const Lib::HearingProbe &pr = L.hearingProbe;
     Hearing h;
@@ -121,10 +115,10 @@ static Hearing hearing(Vec3 dronePos, Vec3 droneVel, float frameDt) {
     h.gain = spread * std::pow(10.0f, -wallDb / 20.0f);
     h.wallCutoff = 20000.0f / (1.0f + 11.5f * std::pow(walls, 1.5f));
     h.airCutoff = std::min(20000.0f, std::sqrt(3.0f / (kAirAbsorption * rr)));
-    // where the drone is for the ear (the game's listener, or the pilot's
-    // head turning after it): left or right, ahead or behind
+    // where the drone is for the ear (the game's listener, or the pilot
+    // facing north): left or right, ahead or behind
     if (r > 1e-3f) {
-        Vec3 dir = earDirection(d, r, frameDt);
+        Vec3 dir = earDirection(d / r);
         float side = std::min(1.0f, r / kNoSideWithin);
         h.pan = std::clamp(dir.x * side, -1.0f, 1.0f);
         h.front = std::clamp(dir.z * side + (1 - side), -1.0f, 1.0f);
@@ -186,9 +180,41 @@ Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3 
 
 void silenceAudio() { audioSynth().silence(); }
 
+void knockForImpacts(const fpv_impact *impacts, uint32_t count, double simTime) {
+    Lib &L = lib();
+    if (!L.impactSound || !audioPulled() || count == 0) return;
+    // the strongest: one knock a frame, whatever touched (the frame's spheres
+    // and a prop can all report the same hit)
+    float speed = 0;
+    int motor = -1;
+    for (uint32_t i = 0; i < count; i++) {
+        float v = L.conv.lenToInternal(impacts[i].speed);
+        if (v > speed) {
+            speed = v;
+            motor = impacts[i].motor_index >= 0 ? impacts[i].motor_index : -1;
+        }
+    }
+    // a touch under 1 m/s is a scrape or a landing on the skids, no knock;
+    // full strength from about 7 m/s
+    constexpr float kMinSpeed = 1.0f, kFullSpeed = 7.0f;
+    if (speed < kMinSpeed) return;
+    float strength = std::pow(std::clamp((speed - 0.5f) / (kFullSpeed - 0.5f), 0.0f, 1.0f), 1.2f);
+    // a short cooldown, so contact frames don't rattle; a much harder hit
+    // right after a graze still knocks
+    double since = simTime - L.lastKnock;
+    if (since >= 0 && since < 0.08 && strength < 2 * L.lastKnockStrength) return;
+    L.lastKnock = simTime;
+    L.lastKnockStrength = strength;
+    // a lighter quad knocks higher: its lowest mode about 140 Hz for a 600 g
+    // 5", twice that for a 30 g whoop (the frame's modes go with its size)
+    float mass = currentPreset().physics.quadMass;
+    float pitch = mass > 0 ? std::clamp(std::pow(0.6f / mass, 0.25f), 0.7f, 2.5f) : 1.0f;
+    audioSynth().knock(strength, pitch, motor);
+}
+
 // Called by fpv_drone_tick with the API mutex held.
 void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
-                        float frameDt, AudioParams *out) {
+                        AudioParams *out) {
     Lib &L = lib();
     const DronePreset &p = currentPreset();
     AudioParams ap;
@@ -218,7 +244,7 @@ void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 w
     Vec3 air = droneVel - wind;
     ap.airflow = std::sqrt(dot(air, air) + wash2);
     ap.windNoise = {p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb};
-    ap.hearing = hearing(dronePos, droneVel, frameDt);
+    ap.hearing = hearing(dronePos, droneVel);
     audioSynth().setParams(ap);
     if (out) *out = ap;  // for the recorder
     audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
@@ -297,6 +323,11 @@ static OsdCanvas frameCanvas(const fpv_frame *frame) {
         // analog: `osd`, as before osd_canvas (a host may write into it)
         c.cells = frame->osd;
     }
+    // the goggles' link warning: only with the video noise effect on (it is
+    // 0 otherwise), from a host that knows the field
+    if (frame->struct_size >= offsetof(fpv_frame, video_link_warning) + sizeof(frame->video_link_warning) &&
+        (frame->video_feed.flags & FPV_VIDEO_FEED_NOISE))
+        c.linkWarning = std::min<uint32_t>(frame->video_link_warning, FPV_VIDEO_LINK_LOST);
     return c;
 }
 
@@ -355,6 +386,12 @@ FPV_API void fpv_audio_set_wind_noise_volume(float v) {
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     L.settings.windNoiseVolume = std::clamp(std::isfinite(v) ? v : 0.1f, 0.0f, 2.0f);
     audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
+}
+
+FPV_API void fpv_audio_set_impact_sound(int on) {
+    Lib &L = lib();
+    std::lock_guard<std::recursive_mutex> lock(L.mutex);
+    L.impactSound = on != 0;
 }
 
 FPV_API void fpv_audio_set_listener(const float position[3], const float rotation[4]) {

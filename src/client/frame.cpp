@@ -12,7 +12,7 @@
 namespace fpv {
 
 void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
-                        float frameDt, AudioParams *out);  // api_present.cpp
+                        AudioParams *out);  // api_present.cpp
 
 static_assert(FPV_CHANNEL_COUNT == kChannelCount, "fpv_frame.channels matches the input channels");
 
@@ -20,6 +20,11 @@ constexpr float kWallThickness = 0.5f;   // m: hits closer than this after one a
 constexpr float kEchoRange = 40.0f;      // m: surfaces farther away make no echo worth hearing
 constexpr float kRadioJitter = 0.05f;    // of the -1..1 range: a pot's or switch's noise
 constexpr double kRadioActiveSeconds = 3.0;
+// The ground hold after the overlay's Respawn: a ray down from this far above
+// the spawn point to this far below it must hit, for this long at most (s).
+constexpr float kGroundHoldAbove = 0.5f;
+constexpr float kGroundHoldBelow = 0.5f;
+constexpr double kGroundHoldMax = 10.0;
 
 #if defined(LIBFPV_KAMIKAZE)
 // After the explosion the camera and the transmitter are gone: the goggles
@@ -479,8 +484,8 @@ static bool radioActive(const FlightSnapshot &s) {
     return s.armed || now - L.radioMovedAt < kRadioActiveSeconds;
 }
 
-// A digital picture this far below its receiver's sensitivity, dB, is
-// frozen nearly all the time (or, without buffering, nothing but blocks).
+// A digital picture without buffering (HDZero) this far below its
+// receiver's sensitivity, dB, is nothing but blocks.
 constexpr float kDigitalGoneDb = 6.0f;
 // Lying on its back: the frame's up at least this far below level (cos).
 constexpr float kUpsideDownCos = -0.5f;
@@ -607,6 +612,33 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     Quat rot = prev.active ? slerp(prev.rot, cur.rot, alpha) : cur.rot;
     Vec3 vel = prev.active ? lerp(prev.vel, cur.vel, alpha) : cur.vel;
 
+    // The overlay's Respawn: held at the spawn point until the game's
+    // collision there shows ground (an open world streams it back in
+    // after a far flight), FPV_DRONE_WAITING_FOR_GROUND meanwhile. Credit:
+    // juricabi found the fall through the map and fixed it first, in a pull
+    // request to a game integration (docs/DECISIONS.md D56 links it).
+    bool waitingForGround = false;
+    if (L.groundHold.active) {
+        Lib::GroundHold &g = L.groundHold;
+        Vec3 up = L.gravityUp();
+        float t;
+        Vec3 n;
+        bool ground = worldRay(cur.simTime, g.pos + up * kGroundHoldAbove, -up, kGroundHoldAbove + kGroundHoldBelow, t, n);
+        double waited = wallSeconds() - g.since;
+        if (ground || waited > kGroundHoldMax || !cur.active) {
+            if (waited > 0.2)
+                logWrite(LogLevel::Info,
+                         ground ? "respawn: ground at the spawn point after %.1f s"
+                                : "respawn: no ground at the spawn point after %.1f s, let go",
+                         waited);
+            g.active = false;
+        } else {
+            waitingForGround = true;
+            // still where it was put: no fall, no drift, until the ground is there
+            if (cur.simTime != L.placedSnapTime) placeDrone(g.pos, g.rot);
+        }
+    }
+
     // Not before the server steps a newly placed drone: this snapshot is
     // still the old drone's or the old spot's. The planes cast at the new
     // spot (api.cpp) stay, and no ray starts where the drone was.
@@ -635,6 +667,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     if (cur.osdDisabled) flags |= FPV_DRONE_OSD_DISABLED;
     if (cur.active && radioActive(cur)) flags |= FPV_DRONE_RADIO_ACTIVE;
     if (hearsFromPilot()) flags |= FPV_DRONE_HEARD_FROM_PILOT;
+    if (waitingForGround) flags |= FPV_DRONE_WAITING_FOR_GROUND;
 #if defined(LIBFPV_KAMIKAZE)
     if (cur.active && cur.warhead.state == WarheadState::Detonated) flags |= FPV_DRONE_DETONATED;
 #endif
@@ -780,6 +813,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         o.object_id = e.objectId;
         o.motor_index = e.motorIndex;
     }
+    knockForImpacts(f.impacts, f.impact_count, cur.simTime);
 
     // --- the video feed (D34) --------------------------------------------------------
     {
@@ -804,33 +838,37 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         // The overlay's lost signal hint: Betaflight in failsafe because the
         // simulated RC link dropped, an analog picture gone to snow (sync
         // lost, no colour: signal_strength 0), or a digital one well past
-        // its sensitivity (frozen most of the time, or all blocks). Not a
-        // destroyed transmitter.
+        // its sensitivity (the goggles holding the picture until the link
+        // is back, or all blocks). Not a destroyed transmitter.
         bool rcLost = cur.failsafe && effRcLink();
-        bool pictureGone = vin.noise && !vin.lost &&
-                           (p.vtx.digital ? cur.videoRxDbm < p.vtx.sensitivityDbm - kDigitalGoneDb
-                                          : cur.videoSignal <= 0.0f);
+        bool digitalGone = p.vtx.freezes ? L.videoFeed.linkWarning() == FPV_VIDEO_LINK_LOST
+                                         : cur.videoRxDbm < p.vtx.sensitivityDbm - kDigitalGoneDb;
+        bool pictureGone = vin.noise && !vin.lost && (p.vtx.digital ? digitalGone : cur.videoSignal <= 0.0f);
         updateHintTimers(cur, f, rcLost || pictureGone, frameDt);
     }
 
-    f.osd_revision = cur.osdRevision;
-#if defined(LIBFPV_KAMIKAZE)
+    // --- the OSD: Betaflight's canvas, the warhead's on top, and on a digital
+    // link what the goggles receive of it
     {
         uint8_t canvas[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
         std::memcpy(canvas, cur.osd.data(), sizeof(canvas));
+#if defined(LIBFPV_KAMIKAZE)
         int rows = cur.osdCols > FPV_OSD_COLS ? cur.osdRows : std::min<int>(cur.osdRows, osdVisibleRows());
         if (cur.active && L.settings.kamikazeOsd) warheadOsd(canvas, cur.osdCols, rows, cur.warhead.state);
+#endif
+        f.video_link_warning = L.videoFeed.linkWarning();
+        if (!cur.active || !L.goggleOsd.apply(videoSpec(p), f.video_feed, f.video_link_warning, frameDt, canvas,
+                                              cur.osdCols, cur.osdRows))
+            L.goggleOsd.reset();
         setOsdCanvas(f, canvas, cur.osdCols, cur.osdRows);
     }
-    // Betaflight's revision cannot see the cleared grid: count changes here
-    if (memcmp(L.kamikazeOsd, f.osd_canvas, sizeof(f.osd_canvas)) != 0) {
-        memcpy(L.kamikazeOsd, f.osd_canvas, sizeof(f.osd_canvas));
-        L.kamikazeOsdRevision++;
+    // Betaflight's revision cannot see what changed here: count changes of
+    // the canvas shown
+    if (memcmp(L.shownOsd, f.osd_canvas, sizeof(f.osd_canvas)) != 0) {
+        memcpy(L.shownOsd, f.osd_canvas, sizeof(f.osd_canvas));
+        L.shownOsdRevision++;
     }
-    f.osd_revision = L.kamikazeOsdRevision;
-#else
-    setOsdCanvas(f, cur.osd.data(), cur.osdCols, cur.osdRows);
-#endif
+    f.osd_revision = L.shownOsdRevision;
     for (int i = 0; i < kChannelCount; i++) f.channels[i] = cur.channels[i];
     put3(f.wind, cv.dirToHost(cur.wind) * cv.unitsPerMeter());
     f.portal_passes = cur.portalPasses;
@@ -846,7 +884,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     }
 
     AudioParams audio;
-    updatePresentation(f, pos, vel, cur.wind, cur.beeperSwitch, frameDt, &audio);
+    updatePresentation(f, pos, vel, cur.wind, cur.beeperSwitch, &audio);
     recordLiveFrame(cur, f, audio, p.camera.offset, tilt);
     ghostTick(frameDt, f);
     L.lastFrame = f;

@@ -135,6 +135,7 @@ struct OsdRec {
 struct VideoRec {
     double simTime = 0;
     fpv_video_feed feed{};  // only the fields up to osd_rows, and line_count lines
+    uint32_t linkWarning = 0;  // fpv_frame.video_link_warning
 };
 
 struct MarkerRec {

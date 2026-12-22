@@ -68,12 +68,37 @@ public:
     void setVolume(float motors, float beeps, float wind);
     // Interleaved float samples; always writes `frames` frames.
     uint32_t read(float *out, uint32_t frames);
+    // A knock of the drone against something (the impact sound, D59):
+    // `strength` 0..1, `pitch` 1 for a 5" quad (higher for smaller ones),
+    // `motor` 0..3 for that propeller's strike (its blades chop at the
+    // motor's rpm), -1 for the frame. Heard where the drone is, like the
+    // motors, at the motors' volume.
+    void knock(float strength, float pitch, int motor);
 
 private:
     float delayTap(double delaySamples) const;
     float earTap(float delaySamples) const;
 
     std::mutex m_mutex;  // short critical sections only (parameter copy)
+    // the impact sound: a few voices of a thump, two damped modes, clatter
+    // and, for a prop, its chop
+    struct Knock {
+        bool on = false;
+        float amp = 0, size = 1;  // strength, the quad's pitch factor
+        int motor = -1;           // a prop strike's motor, -1 for the frame
+        uint32_t age = 0;         // samples since it started
+        uint32_t seed = 1;        // its noise
+        float detune = 1, contact = 0.0025f;
+        float rattle[2] = {0, 0};  // s: the loose parts' hits after it
+        float phase[2] = {0, 0};
+        float chopHz = 0, chop = 0;
+        float thumpLp = 0, noiseLp = 0, noiseHp = 0;
+    };
+    static constexpr int kKnocks = 4;
+    Knock m_knocks[kKnocks];
+    Knock m_pending[kKnocks];  // knock() hands them over under m_mutex
+    int m_pendingCount = 0;
+    uint32_t m_knockSeed = 0x2545f491u;
     AudioParams m_target, m_cur;
     uint32_t m_rate = 48000, m_channels = 2;
     float m_volume = 0.1f, m_beepVolume = 0.1f, m_windVolume = 0.1f;

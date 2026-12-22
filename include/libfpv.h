@@ -57,7 +57,7 @@
 
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
-#define LIBFPV_VERSION_MINOR 10
+#define LIBFPV_VERSION_MINOR 11
 #define LIBFPV_VERSION_PATCH 0
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
@@ -288,7 +288,14 @@ enum fpv_material_flags {
     /* Not collided with, but still occludes the video signal. */
     FPV_MATERIAL_NO_COLLISION = 1u << 1,
     /* Does not degrade the video signal (glass, foliage, nets). */
-    FPV_MATERIAL_TRANSPARENT_TO_VIDEO = 1u << 2
+    FPV_MATERIAL_TRANSPARENT_TO_VIDEO = 1u << 2,
+    /* A game's platform that carries what stands on it, as the game's own
+     * characters ride it whatever its speed or turn (a rotating ring, a
+     * fast lift). A drone resting on it grips it, `friction` aside: it no
+     * longer slides off a fast turntable or blows off a moving deck. Leave
+     * it off real things (cars, boats), where sliding off is right. See
+     * docs/INTEGRATION.md#moving-surfaces-cars-lifts-platforms. */
+    FPV_MATERIAL_CARRIES = 1u << 3
 };
 
 typedef struct fpv_material {
@@ -557,7 +564,15 @@ enum fpv_drone_flags {
     /* The frame comes from a flight recording (a replay: F8 > Replay,
      * fpv_replay_play, fpv_replay_sample), not from the simulation. See
      * docs/INTEGRATION.md#replays. */
-    FPV_DRONE_REPLAY = 1u << 13
+    FPV_DRONE_REPLAY = 1u << 13,
+    /* The player pressed Respawn in the overlay and there is no ground at
+     * the spawn point yet (the game's collision there hasn't loaded: an
+     * open world that streamed it out while the drone flew far away). The
+     * drone is held there, still, until a ray down finds the ground (static
+     * surfaces, objects or the raycast callback), for 10 s at most. A
+     * streaming game loads the area around frame.position meanwhile. See
+     * docs/INTEGRATION.md#spawning-flights-and-the-world-around-the-drone. */
+    FPV_DRONE_WAITING_FOR_GROUND = 1u << 14
 #if defined(LIBFPV_KAMIKAZE)
     ,
     /* Kamikaze builds: the warhead exploded. The drone is destroyed (frozen
@@ -631,6 +646,15 @@ typedef enum fpv_video_system {
     FPV_VIDEO_PAL = 1,      /* analog, 625 lines, 50 fields/s */
     FPV_VIDEO_DIGITAL = 2   /* digital HD systems */
 } fpv_video_system;
+
+/* fpv_frame.video_link_warning: the warning the goggles of a digital system
+ * show for a weak link (most HD systems, the ones that hold the frame; not
+ * HDZero, never analog), with the video noise effect on. */
+typedef enum fpv_video_link_warning {
+    FPV_VIDEO_LINK_OK = 0,
+    FPV_VIDEO_LINK_WEAK = 1,  /* the bitrate has dropped, the picture is soft: yellow */
+    FPV_VIDEO_LINK_LOST = 2   /* no link: the goggles hold the last picture until it is back: red */
+} fpv_video_link_warning;
 
 /* Rows of fpv_video_feed.lines: an analog field's lines with its blanking. */
 #define FPV_VIDEO_MAX_LINES 320
@@ -808,6 +832,16 @@ typedef struct fpv_frame {
     uint32_t osd_canvas_cols;
     uint32_t osd_canvas_rows;
     uint8_t osd_canvas[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
+
+    /* Since libfpv 1.10.0: check struct_size. The goggles' warning for a
+     * weak digital link (fpv_video_link_warning), with the video noise
+     * effect on; fpv_osd_draw_data and fpv_osd_render_rgba draw it as a
+     * line along the bottom of the goggles' screen. With that effect on, a
+     * digital system's osd_canvas (and `osd`) is what its goggles receive
+     * over the link: pieces of it lag, are held with a frozen picture and
+     * cleared when the link has been lost a while, or come out mangled on a
+     * system that breaks up (HDZero). */
+    uint32_t video_link_warning;
 } fpv_frame;
 
 typedef enum fpv_camera_kind {
@@ -1924,10 +1958,21 @@ FPV_API void fpv_audio_set_beep_volume(float volume);
  * quad's DVR records it. Heard onboard only; it follows the airspeed
  * through the wind (fpv_wind_set) and the props' downwash. 0..2. */
 FPV_API void fpv_audio_set_wind_noise_volume(float volume);
+/* The impact sound, off by default: a short crash sound each time the drone
+ * hits something (frame.impacts, from about 1 m/s, at most every 80 ms): a
+ * thump of the quad's mass with the clatter of its frame and parts, and
+ * the blades' chop for a prop strike, pitched by the quad's size,
+ * heard where the drone is (onboard or from the pilot, with the motors and
+ * at their volume), in replays too. For games with no fitting collision
+ * sound of their own to play at the impact point; a game that plays its own
+ * leaves it off. See docs/INTEGRATION.md#sound-effects-for-the-games-reactions. */
+FPV_API void fpv_audio_set_impact_sound(int on);
 /* The ear when the drone is heard from the pilot: host coords and rotation
  * (like a camera's); the drone is panned to where it is from there. The
  * game passes its camera in FPV_VIEW_PILOT; NULL position (the default) =
- * the pilot's head, turning to follow the drone a little behind it. */
+ * the pilot's head, facing north (the host's forward axis): a drone west of
+ * the pilot is heard on the left, one south of them behind. A game whose
+ * pilot is a character facing elsewhere passes its head here. */
 FPV_API void fpv_audio_set_listener(const float position[3], const float rotation[4]);
 
 /* ===========================================================================

@@ -2056,8 +2056,10 @@ void Overlay::tabCamera() {
         ImGui::EndDisabled();
         ImGui::TextDisabled(analog ? "Snow, sparkles, torn and rolling lines, colour loss: with range, walls, "
                                      "flips, speed, crashes and motor noise."
-                                   : p.vtx.freezes ? "A softer picture as the bitrate drops, then held frames, when the link is weak."
-                                                   : "Broken blocks and frozen frames when the link is weak.");
+                                   : p.vtx.freezes ? "A softer picture as the bitrate drops (a yellow line at the bottom), "
+                                                     "then a held picture until the link is back (red). The OSD lags, "
+                                                     "holds and goes with it."
+                                                   : "Broken blocks, frozen frames and a mangled OSD when the link is weak.");
         bool vRes = true;
         ImGui::BeginDisabled(vLocked);
         if (ui::checkbox("Camera resolution and aspect", vLocked ? &vRes : &L.settings.videoResolution) && !vLocked)
@@ -2982,6 +2984,13 @@ static void respawnDrone() {
     q[0] = hq.x, q[1] = hq.y, q[2] = hq.z, q[3] = hq.w;
     fpv_drone_repair(&L.drone);
     fpv_drone_reset(&L.drone, p, q);
+    // held there until the game's collision shows ground (frame.cpp): an
+    // open world may have streamed the take-off point out meanwhile (after
+    // juricabi's fix in an integration, see docs/DECISIONS.md D56)
+    L.groundHold.active = true;
+    L.groundHold.pos = L.spawnPos;
+    L.groundHold.rot = L.spawnRot;
+    L.groundHold.since = wallSeconds();
 }
 
 void Overlay::hintSection(int hint) {

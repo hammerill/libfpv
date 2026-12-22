@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "audio/synth.h"
@@ -219,7 +220,99 @@ static void testWindNoise() {
     CHECK(bright > dull * 1.5, "the mic's cutoff shapes it (%.3f vs %.3f)", bright, dull);
 }
 
+// The impact sound (D59): a knock is heard, dies away within a quarter of a
+// second, stays within full scale even when four come at once, a harder
+// knock is louder, and a whoop's is higher than a 5"'s. LIBFPV_KNOCK_WAV=path
+// writes a few to a WAV file to listen to.
+static void testKnock() {
+    const uint32_t rate = 48000, block = 480;
+    // `prop`: a strike of motor 0's prop, spinning at 15000 rpm
+    auto render = [&](float strength, float pitch, bool prop, int count, std::vector<float> &out) {
+        AudioSynth synth;
+        synth.configure(rate, 2);
+        synth.setVolume(1.0f, 1.0f, 1.0f);
+        AudioParams p;
+        p.hearing.gain = 1;
+        if (prop) p.rpm[0] = 15000;
+        synth.setParams(p);
+        std::vector<float> buf(block * 2);
+        synth.read(buf.data(), block);
+        for (int i = 0; i < count; i++) synth.knock(strength, pitch, prop ? 0 : -1);
+        out.clear();
+        for (int b = 0; b < 30; b++) {  // 0.3 s
+            synth.read(buf.data(), block);
+            out.insert(out.end(), buf.begin(), buf.end());
+        }
+    };
+    auto rmsIn = [&](const std::vector<float> &v, double t0, double t1) {
+        size_t a = (size_t)(t0 * rate) * 2, b = std::min(v.size(), (size_t)(t1 * rate) * 2);
+        double e = 0;
+        for (size_t i = a; i < b; i++) e += (double)v[i] * v[i];
+        return std::sqrt(e / std::max<size_t>(1, b - a));
+    };
+    auto peak = [](const std::vector<float> &v) {
+        float m = 0;
+        for (float x : v) m = std::fmax(m, std::fabs(x));
+        return m;
+    };
+    // the frequency of the strongest of the first 40 ms (zero crossings of
+    // the low-passed sound: the lowest mode)
+    auto lowHz = [&](const std::vector<float> &v) {
+        float lp = 0, prev = 0;
+        int crossings = 0;
+        for (size_t i = 0; i < (size_t)(0.04 * rate); i++) {
+            lp += (v[2 * i] - lp) * 0.15f;
+            if (i > 100 && prev < 0 && lp >= 0) crossings++;
+            prev = lp;
+        }
+        return crossings / 0.04;
+    };
+    std::vector<float> hard, soft, whoop, four;
+    render(1.0f, 1.0f, false, 1, hard);
+    render(0.2f, 1.0f, false, 1, soft);
+    render(1.0f, 2.2f, false, 1, whoop);
+    render(1.0f, 1.0f, false, 4, four);
+    double early = rmsIn(hard, 0, 0.05), late = rmsIn(hard, 0.26, 0.3);
+    std::printf("knock: rms %.3f in the first 50 ms, %.1e after 260 ms; soft %.3f; peak of four %.2f; "
+                "lowest mode %.0f Hz (5\") and %.0f Hz (whoop)\n",
+                early, late, rmsIn(soft, 0, 0.05), peak(four), lowHz(hard), lowHz(whoop));
+    CHECK(early > 0.02, "a knock is heard (rms %.3f)", early);
+    CHECK(late < 1e-4, "and is gone after a quarter of a second (rms %.1e)", late);
+    CHECK(rmsIn(soft, 0, 0.05) < early * 0.4, "a soft knock is quieter");
+    CHECK(peak(four) <= 1.0f, "four at once stay within full scale (%.2f)", peak(four));
+    CHECK(lowHz(whoop) > lowHz(hard) * 1.5, "a whoop knocks higher (%.0f vs %.0f Hz)", lowHz(whoop), lowHz(hard));
+    if (const char *path = std::getenv("LIBFPV_KNOCK_WAV")) {
+        // a soft, a medium and a hard knock of a 5", then of a whoop, then a prop strike
+        std::vector<float> all, one;
+        for (float pitch : {1.0f, 2.2f})
+            for (float st : {0.2f, 0.5f, 1.0f}) {
+                render(st, pitch, false, 1, one);
+                all.insert(all.end(), one.begin(), one.end());
+            }
+        render(0.6f, 1.0f, true, 1, one);
+        all.insert(all.end(), one.begin(), one.end());
+        if (FILE *f = std::fopen(path, "wb")) {
+            uint32_t n = (uint32_t)all.size(), bytes = n * 2;
+            auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+            auto u16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+            std::fwrite("RIFF", 1, 4, f);
+            u32(36 + bytes);
+            std::fwrite("WAVEfmt ", 1, 8, f);
+            u32(16), u16(1), u16(2), u32(rate), u32(rate * 4), u16(4), u16(16);
+            std::fwrite("data", 1, 4, f);
+            u32(bytes);
+            for (float x : all) {
+                int16_t v = (int16_t)std::lround(std::fmax(-1.0f, std::fmin(1.0f, x)) * 32767);
+                std::fwrite(&v, 2, 1, f);
+            }
+            std::fclose(f);
+            std::printf("knock: wrote %s\n", path);
+        }
+    }
+}
+
 int main() {
+    testKnock();
     testEars();
     testWindNoise();
     for (float fps : {25.0f, 30.0f, 60.0f}) {

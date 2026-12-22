@@ -49,7 +49,9 @@ Every game:
   does, including [the game's weapons](#the-games-weapons-against-the-drone)
   (bullets, explosions, fire).
 - [The drone model](#the-drone-model) in the chase and LOS views (and on
-  the ground when the drone is left behind).
+  the ground when the drone is left behind), and **in every other picture
+  the game draws of the world, in every view, FPV included**: mirrors,
+  reflections, shadows, security cameras, screens.
 - [Input](#input): keys on edges, focus only, a baseline first reading, and
   **letters by physical position (scancodes), not by the layout's label**.
 - [Spawning](#spawning-flights-and-the-world-around-the-drone): skip the
@@ -82,7 +84,8 @@ With a character:
 
 When the game has them: [portals](#portals), [pushes and cargo](#pushes-and-cargo)
 (launch pads, things to carry), [gravity](#gravity) other than Earth's,
-[moving surfaces](#moving-surfaces-cars-lifts-platforms),
+[moving surfaces](#moving-surfaces-cars-lifts-platforms) (platforms that
+carry characters: `FPV_MATERIAL_CARRIES`),
 [cheats](#cheats).
 
 ## Lens distortion
@@ -560,6 +563,31 @@ and in 16:9. The game does three things:
 top-left 30 × 16, as on an analog quad, where the canvas is 30 × 16. A game
 reading the OSD's characters itself (to find a word on it, say) reads
 `osd_canvas`. The renderers in `docs/renderers` already ask for the font.
+
+### A digital link's OSD and its warning
+
+On a digital VTX the goggles draw the OSD from data that comes over the
+video link, so with the video noise effect on (`FPV_VIDEO_FEED_NOISE`)
+the OSD suffers with the link, as on real HD goggles:
+
+- **`frame.osd_canvas` (and `frame.osd`) is what the goggles receive.**
+  On systems that hold the frame (DJI- and Walksnail-like presets), parts
+  of it lag as the bitrate drops, it holds with a frozen picture and it
+  clears once the link has been lost for a second. On one that breaks up
+  (HDZero-like) parts of it come out mangled. `osd_revision` follows the
+  canvas shown. With the effect off, or on analog, it is Betaflight's.
+- **`frame.video_link_warning`** (`fpv_video_link_warning`, since 1.10.0:
+  check `struct_size`) is the warning such goggles show: `FPV_VIDEO_LINK_WEAK`
+  when the bitrate has dropped, `FPV_VIDEO_LINK_LOST` while the picture
+  is held until the link is back. `fpv_osd_draw_data` (and
+  `fpv_osd_render_rgba`) draws it as a thin yellow or red line along the
+  bottom of the goggles' screen, in a draw list of its own: draw every
+  list of the draw data, with vertex colours (the line is the OSD font's
+  texture, id 2, tinted). A game that draws the OSD itself can read the
+  field instead.
+- **While `frozen` is set, draw the last picture again** (the renderers in
+  `docs/renderers` do): once the link is lost it stays set on every frame
+  until the goggles have synced again.
 
 ## Wind
 
@@ -2013,6 +2041,12 @@ finding it all out again.
 
 ### Coordinates and the camera
 
+- **Tick where the game draws.** `fpv_drone_tick` interpolates the drone
+  between simulation steps for the moment it is called, so call it once per
+  displayed frame with that frame's `frame_dt`, and place the camera from
+  that frame. A game whose logic runs slower than it draws (30 Hz logic,
+  60 fps or more on screen) that ticks from its logic step shows the drone
+  in 30 Hz steps however smooth the rest is.
 - **Z-up worlds** describe themselves with `coords`: GTA IV is
   `{FPV_AXIS_POS_X, FPV_AXIS_POS_Z, FPV_AXIS_POS_Y, 1.0f}` (east, up,
   north, metres).
@@ -2071,6 +2105,40 @@ finding it all out again.
   Otherwise the FOV is widened for a warp that never happens, and the view
   looks too wide. The lens and the OSD only belong to the FPV view, not to
   the chase or LOS cameras.
+
+### Handing the frame to another thread
+
+Where the drone ticks on one thread and the camera is set or the drone
+drawn on another (a script thread and the render thread, a mod's own
+thread and the game's), a stutter or a one-frame flash of a wrong camera
+usually comes from the hand-over, not from libfpv:
+
+- **Hand over whole frames.** The reader must never see half of one frame
+  and half of the next: the camera's position from one, its rotation from
+  the other. Copy the complete `fpv_frame` (or the few fields you use, all
+  together) under a mutex, or into a double buffer that the writer fills
+  and then publishes with one atomic index or a sequence counter (a
+  seqlock: the reader retries when the counter changed while it read). Never
+  read the fields straight from the struct the tick writes into.
+- **Keep the last good frame.** When a tick fails or a hand-over is missed
+  (the writer was late, a lock timed out, a respawn, a loading screen),
+  draw the last complete frame again instead of a zeroed or default one. A
+  camera at the origin for one frame is the flash players report.
+- **Pace with deadlines, not with sleeps after the work.** A thread that
+  does its work and then sleeps a fixed time drifts by the work's length
+  every frame and beats against the display. Keep the next deadline, add
+  one period to it each frame, sleep until it, and start afresh when more
+  than a period behind.
+- **When the two run at different rates, interpolate by time.** Publish
+  each frame with its `sim_time` (or your clock), keep the last two, and
+  have the faster side blend between them for its own moment (lerp the
+  position, slerp the rotation), one frame behind, the way libfpv's own
+  tick does between simulation steps. Better still, tick from the thread
+  that draws (see [Coordinates and the camera](#coordinates-and-the-camera)).
+
+`examples/standalone` keeps the last good frame and paces its scripted
+runs by deadline. (Suggested by a Reddit commenter on the standalone
+update, 2026-11-14.)
 
 ### World collision through `fpv_world_set_raycast_callback`
 
@@ -2146,6 +2214,16 @@ ship's deck) and ride along, as on the real thing.
 - **Give vehicles their friction.** A car's paint under a quad's frame is
   about 0.5. On a smooth one (0.3 or less) a quad slides about on a car
   that only speeds up a little.
+- **Game platforms carry: say so with `FPV_MATERIAL_CARRIES`.** Platforms
+  that carry the game's characters whatever their speed or turn (a rotating
+  ring, a spinning disc, a fast lift in a platformer) would throw a quad off
+  by plain friction: Super Mario 64's ring round the volcano in Lethal Lava
+  Land turns its rim at 7 to 13 m/s, 5.5 to 9.7 m/s² towards the centre,
+  more than any frame's grip holds. Give such objects a material with
+  `FPV_MATERIAL_CARRIES`: a drone set down on one stays where it was put,
+  as the game's character would. sm64ex-fpv gives it to every object
+  platform. Leave it off real things (cars, boats, trains), where a quad
+  sliding or blowing off is right.
 - **Expect the airspeed to win.** The quad feels the air it moves through:
   a 5" stays on a roof at 50 km/h and blows off at 130, a 30 g whoop goes
   at 40 km/h.
@@ -2195,6 +2273,7 @@ hit. What worked in GTA IV:
   when the device is lost.
 - The game's present hook runs on the render thread, and the drone ticks on
   the script thread. Copy the frame under a mutex and draw from the copy.
+  See [Handing the frame to another thread](#handing-the-frame-to-another-thread).
 - If the overlay lives inside a panel of your own (ReShade's add-on
   settings, for example), call `fpv_overlay_set_embedded(1)` and pass the
   panel's size to `fpv_overlay_set_display`. The overlay then fills the
@@ -2242,11 +2321,24 @@ hit. What worked in GTA IV:
   them, and new models go there too, so every game converts the same
   source. Its README covers converting for Blender, Source, RAGE and
   hand-drawn renderers.
-  Hand-drawn triangles (GTA SA) or debug markers (RDR2) are the fallback for
-  engines that can't load a mod's model. They cast no shadow. RDR2 under
-  ScriptHookRDR2 alone can't stream a model (that would need a loader for
-  streamed assets such as Lenny's Mod Loader), so rdr2-fpv draws markers
-  and darkens them at night.
+- **No model can be loaded? Build the quad from the game's own props.**
+  Where a mod can't add a model but can create the game's objects, put the
+  quad together from small objects the game already has, each posed every
+  frame as one part: a box for the body, sticks for the arms, short
+  cylinders for the motors, thin sticks for the props. They are still the
+  game's objects, so they keep the shadow, the light and the reflections.
+  Choose each part by the size the game reports for the object (its
+  bounding box), scaled to the flown quad (the motors' distance from the
+  centre), and turn it so its own axes match the part's. Keep the parts
+  without collision and out of the drone's own rays. RDR2 under
+  ScriptHookRDR2 can't stream a new model, so rdr2-fpv builds its quad from
+  a tin, cigars, coin stacks and pencils this way, and keeps a marker for a
+  part no object fits. The idea, and the details of posing the game's
+  objects every frame, come from Printathan's LarpFPV for GTA VI
+  ([PR #38](https://github.com/Printathan/LarpFPV/pull/38)), which flies
+  the game's own drone prop.
+  Hand-drawn triangles (GTA SA) or debug markers are the last resort for
+  engines that can't do either. They cast no shadow.
 - **Get the model's axes right, and check them in game.** libfpv's frame is
   X right, Y forward, Z up. Model formats and compilers have their own
   conventions, and a source file's axes don't predict the compiled model's.
@@ -2265,10 +2357,32 @@ hit. What worked in GTA IV:
   of the model shows in the FPV picture, the front props especially: place
   the camera at the lens, keep the near plane beyond the model's parts, or
   hide those parts from the FPV camera only, if the engine allows that.
-  Hide the whole model in FPV only if its shadow survives that.
+  Hide the whole model in FPV only if its shadow survives that. A model
+  the engine can't hide from one camera only can be moved back along the
+  lens, just behind it, for the FPV view: the shadow moves a few
+  centimetres, and reflections and shadows keep the drone (LarpFPV's
+  "setback"; rdr2-fpv does it too).
 - Show the props' state: spinning (a blur disc above about 1500 rpm), still
   (blades), or gone (`frame.motors[i].prop_damage >= 1`), through the
   model's body groups or submodels.
+- **Show the drone wherever the game shows the world from somewhere else.
+  Do this by default, in every integration.** Hiding the model from the
+  FPV camera hides it from that camera's direct view only. Every other
+  picture of the world the game draws must still have the drone in it,
+  in every view, FPV included: mirrors (seeing your own quad in a mirror
+  while flying FPV is one of the best moments a mod can give), water and
+  glass reflections, screen-space and cube-map reflections, shadows,
+  security cameras, TV screens, portals, and the game's own photo or replay
+  cameras. A game-rendered model ([above](#the-drone-model)) usually gets
+  them for free; for hand-drawn or culled models, find each such pass and
+  draw the drone there too. Where the engine makes a mirror by copying a
+  character's node (Super Mario 64's castle mirror copies Mario's,
+  reflected across the mirror's plane), add the drone the same way.
+  - **A reflection's matrix has a negative determinant** and turns the
+    model inside out (its triangles culled from the wrong side). A quad is
+    symmetric left to right, so reflect it across its own left-right plane
+    as well (negate the body's right axis): the same picture, a proper
+    rotation, nothing culled. sm64ex-fpv does this in the castle mirror.
 
 ### Input
 
@@ -2419,9 +2533,12 @@ own:
     Mario's height, 0.7 m ahead, and anywhere else dropped the drone from
     over his head, which went wrong on steep ground.
   - **Upright, yaw only**, even on a slope: `rotation` from the heading
-    alone. libfpv pushes the frame out of the ground and lets it rest or
-    slide on the slope as friction allows. None of them tilts it to the
-    slope's normal.
+    alone. libfpv lifts the frame until no part of it is inside the ground
+    (a slope's uphill side, a step, a valley's sides, bumps), then lets it
+    tip onto the ground and rest or slide as friction allows. None of the
+    integrations tilts it to the slope's normal. (Older libfpv versions
+    started the frame partly buried there: wedged in a step, or sunk under a
+    steep slope.)
   - **A miss starts it at the feet's height** in front (a drop, the void):
     it falls from there.
   - Use **the same function for the launch and every respawn** that puts
@@ -2472,6 +2589,18 @@ own:
   pelvis (about 1 m up in the GTAs). Pass the feet to
   `fpv_drone_set_pilot_position`, or the LOS camera and the ear end up at
   2.6 m instead of 1.6 m.
+- **The overlay's Respawn waits for the ground.** It puts the drone back at
+  the point it was created at. If the game's collision there is gone (an
+  open world streamed it out during a far flight), libfpv holds the drone
+  there until a ray down finds the ground again, up to 10 s, with
+  `FPV_DRONE_WAITING_FOR_GROUND` in `frame.flags`. While the flag is on,
+  load the area around `frame.position` (move the streaming focus there, or
+  back to the character if it is close) and show the player a short "waiting
+  for the ground" line if the game can. Your own respawn key does its own
+  ground ray, like the launch, so it needs nothing of this. (juricabi found
+  the problem in LarpFPV, where the drone fell through the map after Respawn
+  far from home, and fixed it there first:
+  [LarpFPV PR #35](https://github.com/Printathan/LarpFPV/pull/35).)
 - **Respawn where the pilot can see it.** By default, R and a respawn put
   the drone back at the launch point. After the player has used the pilot
   view (F), the character may have walked or driven away. gtasa-fpv then
@@ -2731,9 +2860,11 @@ output device. Stop and join it before deleting the drone.
   pilot, the drone is panned to its side, the far ear hears it a little
   later and duller, and behind the ear it is a little quieter and duller.
   With 1 channel you get a mono mix (no sides); with more than 2, channels
-  3 and up are silent. The pilot's head (no listener set) turns to follow
-  the drone a little behind it, so a hovering drone is centred and a fast
-  pass is heard crossing.
+  3 and up are silent. With no listener set the pilot faces north (the
+  host's forward axis, see [Which way is north](#which-way-is-north)) and
+  keeps facing it: a drone to the west is heard on the left, to the east on
+  the right, to the south behind. If the game's pilot is a character facing
+  elsewhere, pass its head with `fpv_audio_set_listener` in the LOS view too.
 - Call `fpv_set_view` whenever the view changes. The player chooses where
   the drone is heard from (F8 > Camera & sound): Auto (the default) hears it
   onboard in the FPV and chase views and from the pilot in the LOS and pilot
@@ -2807,9 +2938,20 @@ scrapes don't play a sound on every contact frame).
   it as loud as the hit. Keep one prop and move it for each bump, delete it
   half a second after the last one, and leave it out of the drone's own
   rays, or the drone bumps into it.
-- **Use only sounds the game already has.** libfpv will never ship its own
-  sounds for this. If the game has no fitting sound for a reaction, skip that
-  reaction.
+- **Use the sounds the game already has, and libfpv's knock where it has
+  none.** For the menu-like reactions (launch, recall, refused, camera
+  switch) use the game's own sounds, or skip the reaction. For the impact
+  bump, the game's own collision sound at the impact point is best (it picks
+  the surface, places it in the world, follows the game's volume). Where the
+  game has none that fits a 25 to 600 g quad, or scripts can't reach it, turn
+  on libfpv's own with `fpv_audio_set_impact_sound(1)`: a short knock of the
+  frame, synthesized (no sample is shipped), from about 1 m/s, with its own
+  cooldown: a dull thump of the quad's mass, the clatter of its frame and
+  parts (more of it the harder the hit) and, for a prop strike, the blades
+  chopping the surface while the motor stalls. It is pitched by the quad's
+  size (a whoop's is about twice as high as a 5"'s). It is heard where the drone is, through the same
+  onboard and from-the-pilot hearing as the motors and at their volume, and
+  in replays. Don't turn it on and play a game sound too: one per hit.
 - Play them through the game's sound system, so they follow its volume and
   positioning: the menu sounds for actions, and the game's collision sound
   at the impact point (with the surface that was hit, if the engine picks the
@@ -2817,7 +2959,8 @@ scrapes don't play a sound on every contact frame).
 - Super Mario 64 uses `SOUND_MENU_CLICK_FILE_SELECT`, `SOUND_MENU_CAMERA_BUZZ`,
   `SOUND_MENU_CHANGE_SELECT` and `SOUND_ACTION_BONK`. GTA San Andreas uses the
   frontend events 1 to 4 (select, back, highlight, error) and
-  `CAudioEngine::ReportCollision` with the drone as plastic.
+  `CAudioEngine::ReportCollision` with the drone as plastic. rdr2-fpv and
+  beamng-fpv use libfpv's knock (`fpv_audio_set_impact_sound`).
 
 ### Testing without a human
 
@@ -2916,7 +3059,7 @@ scrapes don't play a sound on every contact frame).
 | Collision | `START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE` (map, vehicles, peds, objects; not river water or foliage). |
 | Water | Several queries in turn ([Damage](#damage)). |
 | Effects | Ragdoll and `APPLY_DAMAGE_TO_PED` with Arthur as the attacker; forces on wagons and props. The bump is an invisible light prop dropped onto the surface at the impact point, so the game's physics plays that surface's collision sound. |
-| Drawing | D3D11On12 on the game's DX12 queue, or a D3D11 device sharing textures and a fence with Vulkan. The drone is `_DRAW_MARKER` boxes and cylinders (no model streaming). |
+| Drawing | D3D11On12 on the game's DX12 queue, or a D3D11 device sharing textures and a fence with Vulkan. The drone is built from the game's own small props, posed every frame (no model streaming); markers for a part no prop fits. |
 | Streaming | Arthur himself at the drone (invisible, frozen, without collision), a clone at home in the pose or in the saddle. On a mission only the focus moves (`SET_FOCUS_POS_AND_VEL`). |
 
 ### Case study: Super Mario 64 on the PS Vita (sm64ex-fpv)

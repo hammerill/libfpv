@@ -43,6 +43,19 @@ constexpr float kClickCells = 360.0f;
 // IF bandwidth for Rice's click rate
 constexpr double kIfBandwidthHz = 18e6;
 
+// A digital system that holds the frame (D34): its link margin over the
+// receiver's sensitivity, averaged over the fast fades (s), is lost below
+// kDigitalLoseDb and found again once it has stayed above kDigitalRegainDb
+// for kDigitalResyncS (the goggles sync to the transmitter again). The
+// goggles' warning goes yellow under kDigitalWarnOnDb (the bitrate visibly
+// down, the picture soft) and back off over kDigitalWarnOffDb.
+constexpr float kDigitalMarginTau = 0.15f;
+constexpr float kDigitalLoseDb = -3.0f;
+constexpr float kDigitalRegainDb = 1.0f;
+constexpr float kDigitalResyncS = 0.6f;
+constexpr float kDigitalWarnOnDb = 5.0f;
+constexpr float kDigitalWarnOffDb = 7.0f;
+
 }  // namespace
 
 VideoSpec videoSpec(const DronePreset &p) {
@@ -222,10 +235,12 @@ void VideoFeed::update(float dt, const VideoSpec &s, const VideoInputs &in, fpv_
         m_shadowDb = m_shadowDb * a + std::sqrt(1 - a * a) * 2.5f * gauss();
         m_field = field;
         m_haveField = true;
-        if (s.digital)
-            digitalFrame(s, in, fieldDt, o);
-        else
+        if (s.digital) {
+            digitalFrame(s, in, fieldDt * (float)elapsed, o);
+        } else {
+            m_warning = FPV_VIDEO_LINK_OK;
             analogField(s, in, fieldDt, o);
+        }
         m_last = o;
     } else {
         // same field: same lines, same noise
@@ -431,11 +446,14 @@ void VideoFeed::analogField(const VideoSpec &s, const VideoInputs &in, float fie
 }
 
 void VideoFeed::digitalFrame(const VideoSpec &s, const VideoInputs &in, float frameDt, fpv_video_feed &o) {
-    (void)frameDt;
     o.field_parity = 0;
     o.seed = (float)(m_field % 4096) * 0.618034f + uniform();
     o.line_count = 0;
-    if (!in.noise) return;
+    m_warning = FPV_VIDEO_LINK_OK;
+    if (!in.noise) {
+        m_linkLost = m_marginKnown = false;
+        return;
+    }
     float k = std::max(in.link.kFactor, 0.0f);
     float fade = std::max(branchFadeDb(0, 0, k), branchFadeDb(1, 0, k));  // diversity
     float margin = in.lost ? -60.0f : in.link.rxDbm + m_shadowDb + fade - s.sensitivityDbm;
@@ -444,24 +462,137 @@ void VideoFeed::digitalFrame(const VideoSpec &s, const VideoInputs &in, float fr
     float errors = 1.0f / (1.0f + std::exp(margin / 1.2f));
     if (m_impact > 0.3f) errors = std::max(errors, 0.05f * m_impact);
     if (s.freezes) {
-        // an HD system that holds the frame: the bitrate drops first (mush),
-        // then the frame stutters and holds. Its decoder never shows a lost
+        // An HD system that holds the frame: the bitrate drops first (mush),
+        // then frames drop now and then. Its decoder never shows a lost
         // block: a frame with one is dropped, so no corrupted chunks. A hard
-        // hit smears it for a moment.
+        // hit smears it for a moment. Once the link itself is lost the
+        // goggles hold the last picture, and hold it, until they have synced
+        // to the transmitter again: no frame trickles through meanwhile.
+        float a = std::exp(-frameDt / kDigitalMarginTau);
+        m_margin = m_marginKnown ? m_margin * a + margin * (1 - a) : margin;
+        m_marginKnown = true;
+        if (in.lost || m_margin < kDigitalLoseDb) {
+            m_linkLost = true;
+            m_resync = 0;
+        } else if (m_linkLost) {
+            m_resync = m_margin > kDigitalRegainDb ? m_resync + frameDt : 0.0f;
+            if (m_resync >= kDigitalResyncS) m_linkLost = false;
+        }
         o.softness = std::max(smoothstep(10.0f, 0.0f, margin), m_impact > 0.3f ? 0.6f * m_impact : 0.0f);
         o.block_errors = 0;
-        if (m_freezeFrames > 0) {
-            m_freezeFrames--;
-        } else if (uniform() < smoothstep(1.0f, -4.0f, margin)) {
-            m_freezeFrames = 2 + (int)(uniform() * 10);
+        if (m_linkLost) {
+            m_freezeFrames = 0;
+            o.frozen = 1;
+            o.softness = 1;
+        } else {
+            if (m_freezeFrames > 0) {
+                m_freezeFrames--;
+            } else if (uniform() < 0.5f * smoothstep(2.0f, kDigitalLoseDb, margin)) {
+                m_freezeFrames = 1 + (int)(uniform() * 4);
+            }
+            o.frozen = m_freezeFrames > 0 ? 1u : 0u;
         }
-        o.frozen = m_freezeFrames > 0 ? 1u : 0u;
+        // the goggles' warning: yellow once the bitrate is visibly down, red when lost
+        if (m_linkLost) m_warning = FPV_VIDEO_LINK_LOST;
+        else if (m_warning != FPV_VIDEO_LINK_OK ? m_margin < kDigitalWarnOffDb : m_margin < kDigitalWarnOnDb)
+            m_warning = FPV_VIDEO_LINK_WEAK;
+        else m_warning = FPV_VIDEO_LINK_OK;
     } else {
         // HDZero: no buffering, the picture breaks into blocks, then holds
         o.softness = 0;
         o.block_errors = errors;
         o.frozen = margin < -8.0f ? 1u : 0u;
     }
+}
+
+// --- the goggles' OSD --------------------------------------------------------------
+
+void GoggleOsd::reset() { *this = GoggleOsd(); }
+
+uint8_t GoggleOsd::garbage() {
+    // xorshift32: any glyph but a blank
+    uint32_t x = m_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    m_rng = x ? x : 0x9e3779b9u;
+    uint8_t g = (uint8_t)(0x21 + (m_rng >> 8) % (0xFF - 0x21));
+    return g;
+}
+
+float GoggleOsd::chance() {
+    garbage();
+    return (m_rng >> 8) * (1.0f / 16777216.0f);
+}
+
+bool GoggleOsd::apply(const VideoSpec &s, const fpv_video_feed &feed, uint32_t warning, float dt, uint8_t *canvas,
+                      int cols, int rows) {
+    cols = std::clamp(cols, 1, (int)FPV_OSD_MAX_COLS);
+    rows = std::clamp(rows, 1, (int)FPV_OSD_MAX_ROWS);
+    const size_t size = (size_t)FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS;
+    // analog: the OSD chip writes it into the picture, the renderers draw
+    // that; effects off: the canvas as it is
+    if (!s.digital || !(feed.flags & FPV_VIDEO_FEED_NOISE)) {
+        m_have = false;
+        return false;
+    }
+    if (!m_have || cols != m_cols || rows != m_rows) {
+        std::memcpy(m_shown, canvas, size);
+        m_have = true;
+        m_cols = cols, m_rows = rows;
+        m_field = feed.field;
+        m_lostFor = 0;
+    }
+    bool lost = s.freezes ? warning == FPV_VIDEO_LINK_LOST : feed.frozen != 0;
+    m_lostFor = lost ? m_lostFor + std::max(dt, 0.0f) : 0.0f;
+    // Betaflight's canvas reaches the goggles with the video, a frame at a
+    // time: a frame that does not arrive brings no OSD either
+    bool arrived = feed.field != m_field && !feed.frozen;
+    m_field = feed.field;
+    if (arrived) {
+        // the canvas goes over the link in pieces (Betaflight's displayport
+        // writes a string at a time): kChunk cells of a row, each lost or not
+        float stale, mangle;
+        if (s.freezes) {
+            // a lost packet is a dropped update: that piece keeps its last
+            // value (stale numbers) until a later frame brings it, never garbage
+            stale = 0.85f * smoothstep(0.3f, 1.0f, feed.softness);
+            mangle = 0;
+        } else {
+            // no retransmission: what arrives broken is drawn broken
+            float e = std::clamp(feed.block_errors, 0.0f, 1.0f);
+            stale = std::min(0.8f, 1.5f * e);
+            mangle = std::min(0.6f, 0.8f * e);
+        }
+        for (int r = 0; r < rows; r++) {
+            for (int c0 = 0; c0 < cols; c0 += kChunk) {
+                if (stale > 0 && chance() < stale) continue;
+                int c1 = std::min(cols, c0 + kChunk);
+                const uint8_t *src = canvas + r * FPV_OSD_MAX_COLS;
+                uint8_t *dst = m_shown + r * FPV_OSD_MAX_COLS;
+                bool broken = mangle > 0 && chance() < mangle;
+                for (int c = c0; c < c1; c++) {
+                    uint8_t g = src[c];
+                    // a broken piece: some of its glyphs wrong, a few
+                    // dropped, some garbage where there was none
+                    if (broken) {
+                        float u = chance();
+                        bool blank = g == 0 || g == ' ';
+                        if (!blank && u < 0.45f) g = garbage();
+                        else if (!blank && u < 0.6f) g = ' ';
+                        else if (blank && u < 0.08f) g = garbage();
+                    }
+                    dst[c] = g;
+                }
+            }
+        }
+    }
+    std::memcpy(canvas, m_shown, size);
+    // the link gone a while: goggles that hold the frame drop its OSD
+    if (s.freezes && m_lostFor > kHideAfterS) {
+        for (int r = 0; r < rows; r++) std::memset(canvas + r * FPV_OSD_MAX_COLS, ' ', cols);
+    }
+    return true;
 }
 
 }  // namespace fpv

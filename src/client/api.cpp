@@ -964,6 +964,28 @@ static void notePlaced(Vec3 at, Quat rot) {
     L.placedSnapTime = cur.simTime;
 }
 
+}  // extern "C"
+
+namespace fpv {
+void placeDrone(Vec3 pos, Quat rot) {
+    Lib &L = lib();
+    // the host's hits around the old spot are gone: the planes around the
+    // new one, before the drone steps there
+    if (L.hasHostRaycast()) {
+        proxiesAt(pos, rot);
+    } else {
+        L.world.setProxyPlanes({});
+        L.server->worldSetProxyPlanes({}, {});
+    }
+    L.server->reset(pos, rot);
+    notePlaced(pos, rot);
+    L.chaseValid = false;
+    L.windProbe.reset();
+}
+}  // namespace fpv
+
+extern "C" {
+
 static void setRaycast(fpv_raycast_fn cb, fpv_raycast_ex_fn cbEx, void *user) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
@@ -1037,6 +1059,7 @@ FPV_API fpv_result fpv_drone_create(const fpv_drone_desc *descIn, fpv_drone **ou
     L.pilotPos = pilot;
     L.spawnPos = pos;
     L.spawnRot = rot;
+    L.groundHold.active = false;
     L.windProbe.reset();  // the air around the last drone is not this one's
     L.drone.magic = 0xF9D0u;
     L.chaseValid = false;
@@ -1052,6 +1075,7 @@ FPV_API fpv_result fpv_drone_delete(fpv_drone *d) {
     L.recorder.endFlight();
     L.server->despawn();
     L.droneExists = false;
+    L.groundHold.active = false;
     // the synth would otherwise keep the last frame's sound (a beeper on, the motors) for good
     silenceAudio();
     L.drone.magic = 0;
@@ -1074,23 +1098,15 @@ FPV_API fpv_result fpv_drone_reset(fpv_drone *d, const float position[3], const 
         fwd.y = 0;
         rot = lookRotation(length2(fwd) > 1e-6f ? fwd : Vec3{0, 0, 1}, {0, 1, 0});
     }
-    // the host's hits around the old spot are gone: the planes around the
-    // new one, before the drone steps there
-    if (L.hasHostRaycast()) {
-        proxiesAt(pos, rot);
-    } else {
-        L.world.setProxyPlanes({});
-        L.server->worldSetProxyPlanes({}, {});
-    }
-    L.server->reset(pos, rot);
+    // a reset by the game (or a second Respawn) ends a ground hold; the
+    // overlay's Respawn starts one right after
+    L.groundHold.active = false;
+    placeDrone(pos, rot);
     L.recorder.marker(FPV_MARKER_RESPAWN, 0);
     if (L.replay.playing && L.replay.ghost) {
         L.replay.time = 0;  // a new attempt: the ghost starts again with it
         L.replay.paused = false;
     }
-    notePlaced(pos, rot);
-    L.chaseValid = false;
-    L.windProbe.reset();
     return FPV_OK;
 }
 

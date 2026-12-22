@@ -117,6 +117,10 @@ public:
 
     // for tests: the fade of each diversity branch at time t of the current field, dB
     float branchFadeDb(int branch, double t, float kFactor) const;
+    // The goggles' warning for a digital link that holds the frame
+    // (fpv_video_link_warning), as of the last frame; always OK on analog,
+    // on a link that breaks up and with the noise effect off.
+    uint32_t linkWarning() const { return m_warning; }
 
 private:
     struct Branch {
@@ -153,7 +157,43 @@ private:
     float m_brownout = 0;        // seconds left of a VTX reset
     float m_pwmPhase = 0, m_humPhase[4] = {0, 0, 0, 0};
     int m_freezeFrames = 0;
+    float m_margin = 0;          // digital: the margin over the fades, dB
+    bool m_marginKnown = false;
+    bool m_linkLost = false;     // digital: holding the frame until it syncs again
+    float m_resync = 0;          // seconds the margin has been good enough to sync
+    uint32_t m_warning = FPV_VIDEO_LINK_OK;
     float m_hue = 0;             // NTSC phase drift
+};
+
+// The OSD the goggles of a digital system show (D34). Betaflight's canvas
+// travels over the video link with the picture and the goggles draw it, so
+// it suffers with the link, unlike an analog OSD chip's, which is part of
+// the signal. Systems that hold the frame drop updates as the bitrate falls
+// (pieces of the OSD lag behind), hold it with the frozen picture and clear
+// it once the link has been gone kHideAfterS; one that breaks up (HDZero)
+// draws pieces mangled, with glyphs wrong or missing.
+class GoggleOsd {
+public:
+    static constexpr int kChunk = 6;            // cells of a row sent together
+    static constexpr float kHideAfterS = 1.0f;  // link lost this long: no OSD
+    void reset();
+    // Turns Betaflight's canvas (cols x rows, rows of FPV_OSD_MAX_COLS) into
+    // what the goggles show, after the feed `feed` of this frame and the
+    // link's warning (VideoFeed::linkWarning); dt: host seconds since the
+    // last call. Leaves it as it is on analog and with the noise effect off
+    // (returns false).
+    bool apply(const VideoSpec &s, const fpv_video_feed &feed, uint32_t warning, float dt, uint8_t *canvas, int cols,
+               int rows);
+
+private:
+    uint8_t garbage();
+    float chance();
+    uint8_t m_shown[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS] = {};
+    bool m_have = false;
+    int m_cols = 0, m_rows = 0;
+    uint32_t m_field = 0;
+    float m_lostFor = 0;
+    uint32_t m_rng = 0x2545f491u;
 };
 
 }  // namespace fpv

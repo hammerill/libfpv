@@ -1532,7 +1532,7 @@ before. The two are always both computed and cross-faded over 150 ms, so
 switching views does not click.
 
 **From the pilot.** The ear is the pilot's head (1.6 m above
-`pilot_position`, turning to follow the drone) or the game's listener
+`pilot_position`, facing north) or the game's listener
 (`fpv_audio_set_listener`, its camera in the pilot view). The model, from
 the literature on outdoor sound propagation:
 
@@ -1597,11 +1597,14 @@ the literature on outdoor sound propagation:
 - *The two ears.* The output is stereo (`fpv_audio_configure(rate, 2)`).
   The drone's direction in the ear's frame (the listener's rotation, or
   the pilot's head) gives its side and whether it is ahead or behind.
-  The pilot's head, with no listener, turns after the drone with a 0.3 s
-  lag (a first-order follow of its yaw, in simulated time), as a real
-  pilot's head does: a hovering drone is in the middle, a fast pass is
-  heard crossing from one side to the other before the head catches up,
-  and when it flies straight overhead the head turns round. Three cues,
+  With no listener the pilot stands facing north (the host's forward axis,
+  level against gravity) and keeps facing it, so the side is the drone's
+  real side of the pilot: west is left, east right, south behind. (It was a
+  head turning after the drone with a 0.3 s lag; a hovering drone was then
+  always centred and a moving one was heard on the side it flew towards,
+  which players heard as the pan following the drone's heading, not its
+  place. A game whose pilot faces elsewhere passes its head as the
+  listener.) Three cues,
   all on the direct sound (with its ground reflection and echo):
   - an equal-power pan, narrowed to 80 % so the far ear keeps -13 dB, as a
     real head lets the lows round to it;
@@ -1823,6 +1826,42 @@ macroblocks around 0 dB and holds below -8 dB. DJI and Walksnail
 (`freezes`) lose bitrate first (mush), then stutter and hold frames; they
 never show a lost block (`block_errors` stays 0: their decoder drops a
 frame with one), and a hard hit only smears the picture for a moment.
+
+Lost means lost (2026-12). The systems that hold the frame used to pick a
+2 to 12 frame hold at random with a chance that only reached 1 at 4 dB
+under, and released it for a frame between holds, so with the RC link
+long in failsafe the goggles still showed a soft picture at a few frames
+a second. Real HD goggles do not: once the link is gone they hold the
+last picture, unchanged, until they have synced to the transmitter again.
+Now the margin averaged over the fast fades (0.15 s) latches the link
+lost below -3 dB (or with no transmitter) and lets go only after it has
+stayed above +1 dB for 0.6 s; while lost, `frozen` is set on every frame.
+Above that, short drops (1 to 4 frames) still come near the edge. The
+goggles' warning (`fpv_frame.video_link_warning`, at the end of the frame
+so the 1.10.0 layout keeps every field where it was) goes yellow under
+5 dB (off over 7: the bitrate visibly down) and red while lost; libfpv's
+OSD draw data puts it as a thin line along the bottom of the goggles'
+16:9 screen, a separate draw list so the CPU raster's glyph list stays
+glyphs only, a solid quad sampling one fully white texel of the analog
+font, tinted. HDZero-like goggles show no such warning.
+
+The OSD over a digital link (`GoggleOsd`). The flight controller sends
+its canvas to the goggles over the link (displayport), and the goggles
+draw it, so unlike an analog OSD chip's it does not tear with the picture,
+but it is not immune either: Walksnail drops this side data even before
+the video, DJI's canvas holds with a frozen picture and goes once the link
+is gone. With the noise effect on, a digital canvas reaches the frame as
+the goggles have it: a frame that does not arrive brings no OSD; one that
+does brings it in pieces of six cells of a row (a displayport string),
+each of which can be lost. Systems that hold the frame keep a lost
+piece's old content (stale numbers, never garbage), at up to 85 % of the
+pieces as the bitrate falls (`softness` 0.3 to 1), hold the OSD while the
+link is lost and clear it after 1 s. HDZero-like links lose pieces with
+`block_errors` and draw some of the rest broken: glyphs wrong, dropped,
+or garbage on blanks, as their goggles do when the link breaks up. It is
+applied in the frame (`osd_canvas`, counted in `osd_revision`), not only
+in `fpv_osd_draw_data`, so hosts drawing the canvas themselves and flight
+recordings show the same OSD.
 
 **Rendering (`fpv_video_gl3.h`).** Two passes (three on analog with the
 resolution effect: the camera's sensor first, below). The signal is drawn at the
@@ -2625,6 +2664,126 @@ own HUD (their link bars, recording dot) are not drawn.
 the 30×16 canvas again and the HD font is never used.
 
 ## Platforms
+
+### D56. Respawn waits for the ground at the spawn point
+
+The overlay's Respawn puts the drone back where it was created, at once. In
+an open world that streams its collision around the player or a focus the
+mod moved with the drone, the take-off point may have no collision any more
+after a far flight, and the drone fell through the map until Respawn was
+pressed again. juricabi found it in LarpFPV and fixed it there first:
+[LarpFPV PR #35](https://github.com/Printathan/LarpFPV/pull/35), "Respawn:
+hold the drone until the world at the take-off point has loaded", holds the
+drone after a jump home until the map's floor at the launch height is back.
+This is that fix moved upstream; thanks to juricabi for it.
+
+libfpv does it for every game now. After the overlay's Respawn the drone is
+held at the spawn point, still (put there again every frame, without a
+replay marker), until one ray down from 0.5 m above the spawn point to
+0.5 m below it hits the drone's collision (static surfaces, objects) or the
+game's raycast; `frame.flags` has `FPV_DRONE_WAITING_FOR_GROUND` meanwhile,
+so a game can stream the area in (it is where `frame.position` is) and say
+why the drone waits. After 10 s it is let go (a spawn point over the void,
+which a launch with no ground under it is, falls as before). A game's own
+`fpv_drone_reset` ends the hold: the game put the drone where it found
+ground itself. Only the overlay's Respawn holds, because only there libfpv
+picks the spot; a game's resets come with its own ground ray.
+
+### D57. Platforms that carry: `FPV_MATERIAL_CARRIES`
+
+A quad resting on a surface object holds on by friction (D39), as a real
+one does. Platformer games move their characters with a platform
+kinematically, whatever its speed: Super Mario 64's hexagonal ring round
+the volcano turns at 0.74 rad/s with its rim 10 to 18 m out, 5.5 to
+9.7 m/s² towards the centre and 7 to 13 m/s of airspeed. Friction 0.55
+holds 5.4 m/s², so a quad set on it slid off (the `perch_carried` test: 32
+m off a plain ring in 8 s), where Mario stays.
+
+A material flag says the surface carries: its contacts use a friction of
+1000 (`Material::grip()`), for the sliding and the torsional friction
+alike, and for the cargo. Friction stays an impulse bounded by the normal
+impulse, so it holds only what rests on the surface: a quad lifting off
+leaves freely, one flying into it stops dead against it, as a game's
+character would. On the same ring with the flag the quad slips 0.15 m in
+8 s (a logic frame of the ring's motion at 30 Hz, as the platform is
+moved). A flag and not just a high friction, so the integration says what
+it means, and so libfpv can change how it carries without games retuning
+numbers.
+
+### D58. Spawns lifted clear of uneven ground
+
+`fpv_drone_create` and `fpv_drone_reset` put the frame's bottom at the
+given point, upright (docs/INTEGRATION.md: one ray down, yaw only). On
+uneven ground part of the frame then started inside it. The contact solver
+pushes a shallow overlap out, but deep ones went wrong: the quad stayed
+wedged in an 8 cm step 5 cm ahead or in a valley's sides, and sank 8.5 cm
+under a 35 degree slope at a 45 degree heading. Sloped spawns in sm64ex-fpv
+were "horrible" for that.
+
+`Flight::clearOfGround` now lifts the centre against gravity until no
+sphere of the shape has a contact with a ground-like normal (within about
+70 degrees of up), a few rounds, 1 m at most. A sphere whose centre is
+already under the surface has a two-sided contact pointing down; it is
+lifted by its distance below the surface plus its radius. Walls beside the
+frame do not lift it. The quad then tips onto the ground from there: about
+10 rad/s for a moment and up to 1.5 m/s on a 35 degree slope, then rests
+(`spawn_on_slope`: slopes, a step, a valley and bumps, spawned and reset,
+three headings).
+
+### D59. The impact sound: a synthesized knock
+
+libfpv used to say it would never ship its own sounds, and each game played
+the bump from its own collision sounds. That works where the engine has a
+light collision sound a script can reach (SA's `ReportCollision` with
+plastic, SM64's bonk). RDR2 has no script call for collision sounds: its
+smallest mission sound was a barrel on wet ground for a whoop touching grass,
+and the workaround (an invisible prop dropped into the surface so the
+physics plays the sound) needs game objects for every bump. BeamNG's
+sounds are a car's. So libfpv synthesizes one, opt in
+(`fpv_audio_set_impact_sound`), the way it synthesizes the motors: no
+sample ships.
+
+The model is a quad crashing, not a part tapped. The first version was a
+frame's three thin-plate modes from 520 Hz with a little of SM64's "bonk"
+pitch drop at their start, and it sounded like a small plastic stick:
+a 600 g quad with a dense battery hitting the ground is mostly a dull
+thump with a clack on top. It has four parts, all synthesized, every hit a
+little different (its modes detuned within 8 %, its rattles at random
+times):
+
+- *The thump:* the contact force, a raised-cosine pulse about 2 ms long on
+  hard ground for a 5" (shorter for a harder hit, as Hertz contact goes
+  with v^-1/5, and for a smaller quad), high-passed at 40 Hz. Its spectrum
+  falls off above 1/contact, so a soft hit is dull and a hard one
+  brighter (Avanzini and Rocchesso's contact time to spectral centroid).
+- *The frame's two lowest modes:* an arm bending with its motor at the tip
+  (a 5"'s 5 mm carbon arm with a 35 g motor: about 140 Hz) and 2.6 times
+  that, decaying over 35 and 16 ms (carbon's loss factor of a few percent,
+  more with the screwed and TPU joints), each scaled down by how much
+  quicker than the contact it is.
+- *The clatter:* noise band-passed between 500 Hz and 3.5 kHz, decaying
+  over 12 ms, more of it the harder the hit (the plates', battery's and
+  camera's own hits), and two rattles of loose parts (antenna, strap) 12
+  to 100 ms later.
+- *A prop strike:* the blades chopping the surface, a click per blade at
+  the motor's blade-pass rate, which falls over 40 ms as the motor stalls,
+  over a weaker thump; a prop standing still only ticks.
+
+For a 5" the first 50 ms have their spectral centroid at about 200 Hz for
+a soft hit and 400 Hz for a hard one. All its frequencies go with the
+quad's size factor, its mass to the -1/4 power (a 30 g whoop's about
+2.1 times higher), and its decays with the inverse square root of it.
+Strength grows from 1 m/s (no knock below:
+scrapes and landings on the skids) to full at about 7 m/s. One knock per
+frame, the strongest impact, and none within 80 ms of the last unless it is
+twice as strong (a graze then the real hit). It is mixed into the drone's
+own signal before the hearing, so it is placed, delayed, filtered and
+echoed like the motors, onboard or from the pilot, and follows the motor
+volume. Replays knock for the recorded impacts as they play forward.
+
+Left out: the surface (libfpv's materials carry no sound), and the hit
+object's own sound (a can, a car's panel): a game that has those plays
+them and leaves this off.
 
 ### Adding a platform: the player's data folder
 

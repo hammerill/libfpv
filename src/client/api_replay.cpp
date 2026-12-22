@@ -178,6 +178,7 @@ void recordLiveFrame(const FlightSnapshot &cur, const fpv_frame &f, const AudioP
     rf.osdRows = f.osd_canvas_rows;
     rf.osdRevision = f.osd_revision;
     rf.video = f.video_feed.flags ? &f.video_feed : nullptr;
+    rf.videoLinkWarning = f.video_link_warning;
     rf.impacts = &L.impactScratch;
     rf.audio = &audio;
     rf.portalPasses = cur.portalPasses;
@@ -392,6 +393,7 @@ static void sampleReplay(Recording &rec, double t, int camera, bool live, float 
             });
         }
         L.replay.lastSim = st;
+        if (!L.replay.paused) knockForImpacts(f.impacts, f.impact_count, st);
     }
 
     // --- the OSD and the video feed: the goggles' only ---
@@ -406,7 +408,10 @@ static void sampleReplay(Recording &rec, double t, int camera, bool live, float 
         setOsdCanvas(f, nullptr, any ? (int)any->cols : FPV_OSD_COLS, any ? (int)any->rows : FPV_OSD_ROWS);
     }
     rec::VideoRec vr;
-    if (!clean && (L.config.flags & FPV_INIT_VIDEO_FEED) && rec.videoAt(st, vr)) f.video_feed = vr.feed;
+    if (!clean && (L.config.flags & FPV_INIT_VIDEO_FEED) && rec.videoAt(st, vr)) {
+        f.video_feed = vr.feed;
+        f.video_link_warning = vr.linkWarning;
+    }
     f.flags = flags;
 
     size_t nch = std::min<size_t>(fr.channels.size(), FPV_CHANNEL_COUNT);
@@ -427,14 +432,19 @@ static void sampleReplay(Recording &rec, double t, int camera, bool live, float 
             ap.paused = ap.paused || L.replay.paused;
             // heard as the view now says, not as it was heard in the flight:
             // the free camera's ear; the game's listener (its pilot view) or
-            // the recorded pilot's head, facing the drone; else onboard
+            // the recorded pilot, facing north; else onboard
             if (freeEar && L.replay.freeValid) {
                 ap.hearing = hearingAt(L.replay.freePos, L.replay.freeForward, L.replay.freeRight, pose.pos, pose.vel,
                                        a->p.hearing);
             } else if (hearsFromPilot()) {
                 Vec3 ear = L.listenerSet ? L.listenerPos : fr.pilotPos + up * kPilotEarHeight;
-                Vec3 fwd = L.listenerSet ? rotate(L.listenerRot, Vec3{0, 0, 1}) : normalize(pos - ear, {0, 0, 1});
-                Vec3 right = L.listenerSet ? rotate(L.listenerRot, Vec3{1, 0, 0}) : normalize(cross(up, fwd), {1, 0, 0});
+                Vec3 fwd, right;
+                if (L.listenerSet) {
+                    fwd = rotate(L.listenerRot, Vec3{0, 0, 1});
+                    right = rotate(L.listenerRot, Vec3{1, 0, 0});
+                } else {
+                    pilotFacing(up, fwd, right);
+                }
                 ap.hearing = hearingAt(ear, fwd, right, pose.pos, pose.vel, a->p.hearing);
             } else {
                 Hearing onboard;

@@ -163,6 +163,14 @@ OsdRenderer::OsdRenderer() {
             m_ok = parseMcmFont((const char *)kEmbeddedFonts[i].data, kEmbeddedFonts[i].size, m_atlas, kAtlasW, 0);
     if (!m_ok) FPV_LOGE("OSD font missing or corrupt");
 #endif
+    for (int i = 0; m_ok && i < kAtlasW * kAtlasH && !m_solid; i++) {
+        const uint8_t *t = &m_atlas[(size_t)i * 4];
+        if (t[0] == 255 && t[1] == 255 && t[2] == 255 && t[3] == 255) {
+            m_solid = true;
+            m_solidU = (i % kAtlasW + 0.5f) / kAtlasW;
+            m_solidV = (i / kAtlasW + 0.5f) / kAtlasH;
+        }
+    }
     loadHdFont();
 }
 
@@ -226,11 +234,26 @@ void OsdRenderer::hdGrid(float vx, float vy, float vw, float vh, int cols, int r
     y0 = vy + marginY;
 }
 
+void OsdRenderer::linkBar(float vx, float vy, float vw, float vh, float &x0, float &y0, float &x1, float &y1) {
+    // a thin line right along the bottom edge of the goggles' screen, at
+    // least two pixels, whole pixels so it stays crisp
+    float t = std::max(2.0f, std::round(vh * 0.008f));
+    x0 = std::round(vx);
+    x1 = std::round(vx + vw);
+    y1 = std::round(vy + vh);
+    y0 = y1 - t;
+}
+
+uint32_t OsdRenderer::linkBarColor(uint32_t warning) {
+    if (warning == FPV_VIDEO_LINK_WEAK) return 0xEB00CCFFu;  // yellow
+    if (warning == FPV_VIDEO_LINK_LOST) return 0xEB2828EBu;  // red
+    return 0;
+}
+
 static bool blank(uint8_t c) { return c == 0 || c == ' '; }
 
 static void pushQuad(DrawListStorage &l, float x0, float y0, float x1, float y1, float u0, float v0, float u1,
-                     float v1) {
-    const uint32_t white = 0xFFFFFFFFu;
+                     float v1, uint32_t white = 0xFFFFFFFFu) {
     uint32_t base = (uint32_t)l.vertices.size();
     l.vertices.push_back({{x0, y0}, {u0, v0}, white});
     l.vertices.push_back({{x1, y0}, {u1, v0}, white});
@@ -256,6 +279,7 @@ const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, floa
     for (int r = 0; r < visible; r++) std::memcpy(cells + r * FPV_OSD_MAX_COLS, c.cells + r * c.stride, cols);
     if (m_data && m_key.width == width && m_key.height == height && m_key.aspect == c.aspect && m_key.cols == cols &&
         m_key.rows == rows && m_key.visibleRows == visible && m_key.ntscLines == c.ntscLines &&
+        m_key.linkWarning == c.linkWarning &&
         m_key.glyphs == glyphs && m_key.hdTexture == hdTexture && std::memcmp(m_key.cells, cells, sizeof(cells)) == 0)
         return m_data;
     m_data = nullptr;
@@ -335,6 +359,23 @@ const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, floa
         cmd.index_count = (uint32_t)l.indices.size();
         l.commands.push_back(cmd);
     }
+    // the goggles' link warning, in a list of its own (the CPU raster reads
+    // only the glyphs' list), one solid quad of the analog atlas's white
+    uint32_t barColor = linkBarColor(c.linkWarning);
+    if (barColor && m_solid) {
+        DrawListStorage &b = m_buffer.newList();
+        float x0, y0, x1, y1;
+        linkBar(vx, vy, vw, vh, x0, y0, x1, y1);
+        pushQuad(b, x0, y0, x1, y1, m_solidU, m_solidV, m_solidU, m_solidV, barColor);
+        fpv_draw_cmd cmd{};
+        cmd.clip_rect[0] = vx;
+        cmd.clip_rect[1] = vy;
+        cmd.clip_rect[2] = vx + vw;
+        cmd.clip_rect[3] = vy + vh;
+        cmd.texture_id = FPV_TEXTURE_OSD_FONT;
+        cmd.index_count = (uint32_t)b.indices.size();
+        b.commands.push_back(cmd);
+    }
     const fpv_draw_data *dd = m_buffer.finish(width, height);
     std::memcpy(m_key.cells, cells, sizeof(cells));
     m_key.width = width;
@@ -343,6 +384,7 @@ const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, floa
     m_key.cols = cols;
     m_key.rows = rows;
     m_key.visibleRows = visible;
+    m_key.linkWarning = c.linkWarning;
     m_key.ntscLines = c.ntscLines;
     m_key.glyphs = glyphs;
     m_key.hdTexture = hdTexture;
@@ -395,9 +437,11 @@ void OsdRenderer::rasterize(const OsdCanvas &c, uint8_t *rgba, uint32_t width, u
                 }
             }
         }
+        rasterizeLinkBar(c, rgba, width, height, stride);
         return;
     }
     const fpv_draw_data *dd = drawData(c, (float)width, (float)height, true);
+    rasterizeLinkBar(c, rgba, width, height, stride);
     if (!dd->list_count) return;
     const fpv_draw_list &l = dd->lists[0];
     // every run of font pixels (and, on an HD canvas without the HD font,
@@ -415,6 +459,20 @@ void OsdRenderer::rasterize(const OsdCanvas &c, uint8_t *rgba, uint32_t width, u
             for (int x = std::max(0, x0); x < std::min((int)width, x1); x++)
                 std::memcpy(rgba + (size_t)y * stride + (size_t)x * 4, s, 4);
     }
+}
+
+void OsdRenderer::rasterizeLinkBar(const OsdCanvas &c, uint8_t *rgba, uint32_t width, uint32_t height,
+                                   uint32_t stride) {
+    uint32_t color = linkBarColor(c.linkWarning);
+    if (!color) return;
+    float vx, vy, vw, vh, x0, y0, x1, y1;
+    viewport((float)width, (float)height, c.hd(), c.aspect, vx, vy, vw, vh);
+    linkBar(vx, vy, vw, vh, x0, y0, x1, y1);
+    const uint8_t px[4] = {(uint8_t)(color & 255), (uint8_t)(color >> 8 & 255), (uint8_t)(color >> 16 & 255),
+                           (uint8_t)(color >> 24)};
+    for (int y = std::max(0, (int)y0); y < std::min((int)height, (int)y1); y++)
+        for (int x = std::max(0, (int)x0); x < std::min((int)width, (int)x1); x++)
+            std::memcpy(rgba + (size_t)y * stride + (size_t)x * 4, px, 4);
 }
 
 }  // namespace fpv

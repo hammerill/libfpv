@@ -21,7 +21,8 @@
 //      fpv_overlay_render drawn by fpv_render_gl3.h
 //   5. forward keyboard/mouse to fpv_input_key / fpv_overlay_*,
 //      and stop game input while fpv_overlay_wants_input()
-//   6. audio: fpv_audio_read from the audio callback
+//   6. audio: fpv_audio_read from the audio callback, and libfpv's own
+//      knock for the drone's bumps (fpv_audio_set_impact_sound)
 //   7. fpv_global_terminate on exit
 //
 // Keys: F8 overlay (its Replay tab plays the flights libfpv records), V
@@ -875,6 +876,9 @@ int main(int argc, char **argv) {
     SDL_AudioStream *audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audioCb, nullptr);
     if (audio) {
         fpv_audio_configure(48000, 2);
+        // This world has no impact sounds of its own, so libfpv's knock
+        // plays when the drone bumps into something.
+        fpv_audio_set_impact_sound(1);
         SDL_ResumeAudioStreamDevice(audio);
     }
     if (openOverlay) fpv_overlay_set_open(1);
@@ -882,6 +886,19 @@ int main(int argc, char **argv) {
     double propAngle[4] = {0, 0, 0, 0};
     double ghostProp[4] = {0, 0, 0, 0};  // a ghost's props (F8 > Replay > Fly with it)
     Uint64 last = SDL_GetPerformanceCounter();
+    // Without vsync (the --screenshot runs) the frames are paced to 60 Hz by
+    // deadline: each frame's deadline is one period after the last one's, not
+    // a fixed sleep after the work, so the work's own time doesn't add up.
+    struct Pacer {
+        Uint64 period = SDL_GetPerformanceFrequency() / 60, next = 0;
+        void wait() {
+            Uint64 now = SDL_GetPerformanceCounter();
+            if (next == 0 || now > next + period) next = now;  // first frame, or a period behind: afresh
+            next += period;
+            Uint64 left = next > now ? next - now : 0;
+            if (left) SDL_DelayPrecise(left * 1000000000ull / SDL_GetPerformanceFrequency());
+        }
+    } pace;
     double time = 0;
     bool running = true;
     int frameNo = 0;
@@ -978,7 +995,7 @@ int main(int argc, char **argv) {
                 ch[3] = 0.12f;
             }
             fpv_input_set_channels(ch, 8);
-            if (!screenshot.empty()) SDL_Delay(16);  // real-time pacing for the sim thread
+            if (!screenshot.empty()) pace.wait();  // real-time pacing for the sim thread
         }
 
 #if defined(LIBFPV_KAMIKAZE)
@@ -989,7 +1006,7 @@ int main(int argc, char **argv) {
             float ch[FPV_CHANNEL_COUNT];
             if (!demo.update(time, frame, ks, ch)) running = false;
             fpv_input_set_channels(ch, FPV_CHANNEL_COUNT);
-            SDL_Delay(screenshot.empty() ? 0 : 16);
+            if (!screenshot.empty()) pace.wait();
         }
 #endif
 
@@ -1010,7 +1027,17 @@ int main(int argc, char **argv) {
         // 4. tick
         // the view decides where the drone is heard from (F8 > Camera & sound)
         fpv_set_view(camMode == 1 ? FPV_VIEW_CHASE : camMode == 2 ? FPV_VIEW_LOS : FPV_VIEW_FPV);
-        fpv_drone_tick(drone, dt, &frame);
+        // Into a fresh frame, kept only when the tick succeeds: a failed
+        // tick (the drone gone for a moment) leaves the last complete frame
+        // on screen, never a half-written or zeroed one (a camera at the
+        // origin for a frame). A game that hands the frame to another
+        // thread copies it whole the same way (docs/INTEGRATION.md,
+        // "Handing the frame to another thread").
+        {
+            fpv_frame next;
+            next.struct_size = sizeof next;
+            if (fpv_drone_tick(drone, dt, &next) == FPV_OK) frame = next;
+        }
         // the replay's free camera takes the mouse (hidden, relative) while
         // it is on screen and the overlay is closed
         bool look = camMode == 0 && frame.camera_kind == FPV_CAMERA_FREE && !fpv_overlay_wants_input();

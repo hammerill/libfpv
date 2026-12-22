@@ -15,16 +15,22 @@
 
 namespace fpv {
 
-struct Material {
-    float restitution = 0.2f;
-    float friction = 0.55f;  // a frame on concrete or asphalt; per surface in D43
-    uint32_t flags = 0;
-};
-
 enum : uint32_t {
     kMatKillsProps = 1u << 0,
     kMatNoCollision = 1u << 1,
     kMatTransparentToVideo = 1u << 2,
+    kMatCarries = 1u << 3,  // a game's platform: grips what rests on it (D57)
+};
+
+struct Material {
+    float restitution = 0.2f;
+    float friction = 0.55f;  // a frame on concrete or asphalt; per surface in D43
+    uint32_t flags = 0;
+    // The friction the contacts use: a carrying surface grips whatever
+    // pushes the drone along it (the deck's turn, the air), as a game's
+    // platform carries its characters, so its friction is as good as
+    // unlimited there (D57).
+    float grip() const { return (flags & kMatCarries) ? 1000.0f : friction; }
 };
 
 struct Triangle {

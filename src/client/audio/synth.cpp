@@ -14,6 +14,12 @@ constexpr int kHarmonics = 6;
 constexpr float kPolePairs = 7.0f;  // typical 12N14P FPV motor
 constexpr float kBuzzerHz = 2700;   // Betaflight's piezo buzzer
 constexpr float kBeaconHz = 1760;   // the ESCs' beacon tone through the motor windings
+// The impact sound (D59): a 5" quad's arm bending with its motor at the tip
+// (its lowest mode), the contact's length on hard ground, and the level at
+// full strength (the motors at full throttle are about 0.5)
+constexpr float kKnockHz = 140.0f;
+constexpr float kContactS = 0.0025f;
+constexpr float kKnockGain = 0.9f;
 // 2 s of travel (690 m) at up to 192 kHz; farther away the drone is inaudible
 constexpr uint32_t kLineSize = 1u << 19;
 constexpr float kMaxDelay = 2.0f;
@@ -98,6 +104,27 @@ void AudioSynth::silence() {
     m_target.airflow = 0;
 }
 
+void AudioSynth::knock(float strength, float pitch, int motor) {
+    if (!(strength > 0)) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_pendingCount >= kKnocks) return;
+    Knock &k = m_pending[m_pendingCount++];
+    k = Knock{};
+    k.on = true;
+    k.amp = std::clamp(strength, 0.0f, 1.0f);
+    k.size = std::clamp(std::isfinite(pitch) ? pitch : 1.0f, 0.5f, 3.0f);
+    k.motor = motor >= 0 && motor < 4 ? motor : -1;
+    // every hit a little different: the modes' tuning, the rattles' times
+    m_knockSeed = m_knockSeed * 1664525u + 1013904223u;
+    k.seed = m_knockSeed | 1u;
+    float r0 = (float)(k.seed >> 8) / 16777216.0f, r1 = (float)((k.seed * 2654435761u) >> 8) / 16777216.0f;
+    k.detune = 0.92f + 0.16f * r0;
+    // a harder hit is a shorter contact (Hertz: about v^-1/5), so brighter
+    k.contact = kContactS / k.size * std::pow(std::max(k.amp, 0.05f), -0.2f) * 0.8f;
+    k.rattle[0] = 0.012f + 0.03f * r1;
+    k.rattle[1] = k.rattle[0] + 0.015f + 0.04f * r0;
+}
+
 void AudioSynth::setVolume(float motors, float beeps, float wind) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_volume = std::clamp(motors, 0.0f, 2.0f);
@@ -137,6 +164,19 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
         volume = m_volume;
         beepVolume = m_beepVolume;
         windVolume = m_windVolume;
+        // new knocks take the free voices, else the quietest
+        for (int i = 0; i < m_pendingCount; i++) {
+            int slot = 0;
+            for (int v = 0; v < kKnocks; v++) {
+                if (!m_knocks[v].on) {
+                    slot = v;
+                    break;
+                }
+                if (m_knocks[v].amp < m_knocks[slot].amp) slot = v;
+            }
+            m_knocks[slot] = m_pending[i];
+        }
+        m_pendingCount = 0;
     }
     const double dt = 1.0 / rate;
     const float dtf = (float)dt;
@@ -271,6 +311,75 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
             float pan = std::clamp(cur.pan[m], -1.0f, 1.0f);
             left += s * (0.5f - 0.15f * pan);
             right += s * (0.5f + 0.15f * pan);
+        }
+        // the impact sound (D59): a thump of the quad's mass against the
+        // surface, the frame's two lowest modes rung by it (heavily damped:
+        // carbon and its screwed joints), the clatter of plates and parts,
+        // a couple of rattles after it, and for a prop strike the blades
+        // chopping the surface while the motor stalls
+        for (Knock &k : m_knocks) {
+            if (!k.on) continue;
+            float age = k.age * dtf;
+            if (age > 0.24f) {
+                k.on = false;
+                continue;
+            }
+            float sz = k.size, tc = k.contact;
+            bool prop = k.motor >= 0;
+            if (k.age == 0 && prop) {
+                k.chopHz = cur.blades * cur.rpm[k.motor] / 60.0f;
+            }
+            auto noise = [&]() {
+                k.seed = k.seed * 1664525u + 1013904223u;
+                return (float)(int32_t)k.seed / 2147483648.0f;
+            };
+            float s = 0;
+            // the thump: the contact force, a raised-cosine pulse, less its
+            // slow part (what an ear hears of a pressure step)
+            float pulse = age < tc ? 0.5f - 0.5f * std::cos(kTwoPiF * age / tc) : 0.0f;
+            k.thumpLp += (pulse - k.thumpLp) * std::min(1.0f, kTwoPiF * 40.0f * dtf);
+            s += (prop ? 0.5f : 1.1f) * (pulse - k.thumpLp);
+            // the frame's modes, filtered by the contact's length (a long
+            // contact can't ring what is quicker than it)
+            static constexpr float kRatio[2] = {1.0f, 2.6f}, kGain[2] = {0.75f, 0.35f}, kDecay[2] = {0.035f, 0.016f};
+            float attack = 1.0f - std::exp(-age / (0.3f * tc));
+            for (int i = 0; i < 2; i++) {
+                float hz = kKnockHz * sz * kRatio[i] * k.detune;
+                if (hz >= harmonicLimit) continue;
+                advancePhase(k.phase[i], hz * dtf);
+                float ft = hz * tc;
+                float decay = kDecay[i] / std::sqrt(sz);
+                s += (prop ? 0.4f : 1.0f) * kGain[i] / (1.0f + ft * ft) * attack * std::exp(-age / decay) *
+                     std::sin(kTwoPiF * k.phase[i]);
+            }
+            // the clatter: band-passed noise (the plates', the battery's and
+            // the camera's own hits), more of it the harder the hit, and two
+            // rattles of loose parts after it
+            float crunch = (0.4f + 1.0f * k.amp) * std::exp(-age / 0.012f);
+            for (float at : k.rattle) {
+                if (age >= at) crunch += 0.6f * k.amp * std::exp(-(age - at) / 0.006f);
+            }
+            // the blades chopping the surface: a click per blade, the motor
+            // stalling within tens of ms
+            if (prop && k.chopHz > 20.0f) {
+                float hz = k.chopHz * std::exp(-age / 0.04f);
+                if (hz > 15.0f) {
+                    advancePhase(k.chop, hz * dtf);
+                    crunch += 0.7f * std::exp(-age / 0.08f) * std::exp(-k.chop * 10.0f);
+                }
+            } else if (prop) {
+                crunch += 0.3f * std::exp(-age / 0.004f);  // a prop standing still: a tick
+            }
+            float n = noise();
+            float lpA = std::min(1.0f, kTwoPiF * 3500.0f * sz * dtf);
+            float hpA = std::min(1.0f, kTwoPiF * (prop ? 900.0f : 500.0f) * sz * dtf);
+            k.noiseLp += (n - k.noiseLp) * lpA;
+            k.noiseHp += (k.noiseLp - k.noiseHp) * hpA;
+            s += crunch * (k.noiseLp - k.noiseHp);
+            s *= kKnockGain * k.amp;
+            left += s * 0.5f;
+            right += s * 0.5f;
+            k.age++;
         }
         // the beeper switch: the ESCs beep through the windings, so it is
         // part of the motor sound (and its volume)

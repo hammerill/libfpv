@@ -263,6 +263,40 @@ void Flight::movePos(Vec3 d) {
     m_pos = next;
 }
 
+Vec3 Flight::clearOfGround(Vec3 centre, Quat rot) {
+    if (!m_world || m_shape.empty()) return centre;
+    // up against gravity, not the frame's: a quad put down on its back
+    // (turtle) is lifted out of the ground too, not pushed into it
+    Vec3 up = this->up();
+    std::vector<Contact> contacts;
+    // a few rounds: lifting off one surface can reach another (a step)
+    for (int round = 0; round < 4; round++) {
+        float lift = 0;
+        for (const Sphere &s : m_shape) {
+            contacts.clear();
+            m_world->sphereContacts(centre + rotate(rot, s.local), s.radius, m_simTime, contacts);
+            for (const Contact &c : contacts) {
+                if (c.depth <= 0) continue;
+                // ground (a slope up to about 70 degrees), not a wall beside it
+                float along = dot(c.normal, up);
+                if (along > 0.35f) {
+                    lift = std::max(lift, c.depth / along);
+                } else if (along < -0.35f) {
+                    // the sphere's centre is already under the slope (the
+                    // contacts are two-sided, so the normal points down):
+                    // out through the surface, the distance below it plus
+                    // the radius. Something that low over a sphere is no
+                    // ceiling the drone could fit under anyway.
+                    lift = std::max(lift, (2 * s.radius - c.depth) / -along);
+                }
+            }
+        }
+        if (lift <= 1e-4f) break;
+        centre += up * std::min(lift + kSpawnClearance, 1.0f);
+    }
+    return centre;
+}
+
 void Flight::teleport(Vec3 pos, Quat rot) {
     m_teleports++;
     if (hanging()) {
@@ -489,7 +523,7 @@ void Flight::stepCargo(float dt) {
             // Coulomb friction from the normal impulse just taken
             Vec3 vt = v - c.normal * dot(v, c.normal);
             float vtLen = length(vt);
-            if (vtLen > 1e-5f) v -= vt * std::min(1.0f, mat.friction * -vn / vtLen);
+            if (vtLen > 1e-5f) v -= vt * std::min(1.0f, mat.grip() * -vn / vtLen);
             m_cargoVel = v + c.surfaceVel;
         }
         m_cargoPos += push;
@@ -716,7 +750,7 @@ void Flight::resolveContacts(float dt) {
                 float kT = invM + dot(t, cross(invI * rt, r));
                 Vec3 want = it.accF - t * (vtLen / kT);
                 want -= c.normal * dot(want, c.normal);
-                float maxF = mat.friction * it.accN, wl = length(want);
+                float maxF = mat.grip() * it.accN, wl = length(want);
                 if (wl > maxF) want *= maxF / wl;
                 Vec3 jt = want - it.accF;
                 it.accF = want;
@@ -729,7 +763,7 @@ void Flight::resolveContacts(float dt) {
             float spin = dot(m_angVel - c.surfaceAngVel, c.normal);
             float kS = dot(c.normal, invI * c.normal);
             if (std::fabs(spin) > 1e-6f && kS > 0) {
-                float limit = mat.friction * it.accN * kContactPatchRatio * it.radius;
+                float limit = mat.grip() * it.accN * kContactPatchRatio * it.radius;
                 float newS = std::clamp(it.accS - spin / kS, -limit, limit);
                 float js = newS - it.accS;
                 it.accS = newS;

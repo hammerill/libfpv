@@ -141,6 +141,7 @@ void put(Out &o, const VideoRec &r) {
     o.f32(v.chroma_boost), o.f32(v.chroma_tint[0]), o.f32(v.chroma_tint[1]), o.f32(v.hue_sweep);
     o.f32(v.display_aspect);
     o.u32(v.osd_rows);
+    o.u32(r.linkWarning);
 }
 void get(In &i, VideoRec &r) {
     fpv_video_feed &v = r.feed;
@@ -162,6 +163,7 @@ void get(In &i, VideoRec &r) {
     v.chroma_boost = i.f32(), v.chroma_tint[0] = i.f32(), v.chroma_tint[1] = i.f32(), v.hue_sweep = i.f32();
     v.display_aspect = i.f32();
     v.osd_rows = i.u32();
+    r.linkWarning = std::min<uint32_t>(i.u32(), FPV_VIDEO_LINK_LOST);  // 0 from an older file
 }
 
 void put(Out &o, double simTime, const ImpactEvent &e) {

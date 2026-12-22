@@ -22,6 +22,9 @@ struct OsdCanvas {
     int visibleRows = FPV_OSD_ROWS;
     bool ntscLines = false;
     float aspect = 4.0f / 3.0f;
+    // The goggles' warning for a weak digital link (fpv_video_link_warning):
+    // a yellow or red line along the bottom of their screen, 0 = none.
+    uint32_t linkWarning = 0;
     bool hd() const { return cols > FPV_OSD_COLS; }
 };
 
@@ -79,11 +82,16 @@ public:
     static void hdGrid(float vx, float vy, float vw, float vh, int cols, int rows, float &x0, float &y0, float &cw,
                        float &ch);
     static constexpr float kAnalogAspect = 4.0f / 3.0f;
+    // The link warning's line in that box, and its colour (RGBA8, R in the
+    // lowest byte), 0 for no warning.
+    static void linkBar(float vx, float vy, float vw, float vh, float &x0, float &y0, float &x1, float &y1);
+    static uint32_t linkBarColor(uint32_t warning);
 
 private:
     // runs: the font pixel runs whatever the platform (rasterize reads them)
     const fpv_draw_data *drawData(const OsdCanvas &c, float width, float height, bool runs);
     void loadHdFont();
+    void rasterizeLinkBar(const OsdCanvas &c, uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride);
 
     bool m_ok = false;
     std::vector<uint8_t> m_atlas;  // RGBA
@@ -91,11 +99,16 @@ private:
     int m_hdW = 0, m_hdH = 0;
     std::vector<HdSize> m_hdSizes;
     bool m_hdTexture = false;
+    // a fully opaque white texel of the analog atlas: solid quads in any
+    // colour (the link warning's line), sampled at its centre
+    bool m_solid = false;
+    float m_solidU = 0, m_solidV = 0;
     DrawBuffer m_buffer;
     struct Key {
         uint8_t cells[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
         float width, height, aspect;
         int cols, rows, visibleRows;
+        uint32_t linkWarning;
         bool ntscLines, glyphs, hdTexture;
     } m_key{};
     const fpv_draw_data *m_data = nullptr;  // m_buffer holds it, built for m_key, while non-null

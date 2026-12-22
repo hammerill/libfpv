@@ -42,6 +42,11 @@ public:
     void despawn();
     bool active() const { return m_active; }
     void teleport(Vec3 pos, Quat rot);
+    // Where to put the centre for a spawn at `centre` (the frame's bottom on
+    // the ground point, upright): lifted along the frame's up until no part
+    // of the shape is inside the ground, so on a slope or uneven ground the
+    // uphill side doesn't start buried and get thrown out.
+    Vec3 clearOfGround(Vec3 centre, Quat rot);
     // Velocity change (simulation thread): added, or set with `replace`.
     void push(Vec3 velocity, bool replace);
     // Gravity, internal frame, m/s^2 (default 9.81 down -Y); up() is against it.

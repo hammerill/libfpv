@@ -161,8 +161,19 @@ struct Lib {
     Settings settings;
 
     fpv_drone drone{0};
+    bool impactSound = false;   // fpv_audio_set_impact_sound
+    double lastKnock = -1e9;    // sim time of the last knock
+    float lastKnockStrength = 0;
     Vec3 spawnPos;  // internal frame, for "Respawn"
     Quat spawnRot;
+    // After the overlay's Respawn: the drone is held at the spawn point until
+    // the game's collision shows ground there (FPV_DRONE_WAITING_FOR_GROUND)
+    struct GroundHold {
+        bool active = false;
+        Vec3 pos;  // the frame's bottom, internal frame
+        Quat rot;
+        double since = 0;  // wallSeconds()
+    } groundHold;
     Vec3 pilotPos;  // where the pilot stands (spawn, fpv_drone_set_pilot_position)
     bool droneExists = false;
 
@@ -237,6 +248,7 @@ struct Lib {
 
     // the goggles' feed: fading, sync, the per-line table (host thread)
     VideoFeed videoFeed;
+    GoggleOsd goggleOsd;  // a digital system's OSD as its goggles receive it
 
     // presentation state (host thread)
     Vec3 chasePos;
@@ -312,10 +324,11 @@ struct Lib {
     // the endings the host can do and its defaults (fpv_kamikaze_set_ending_support)
     uint32_t kamikazeViewMask = 0x3, kamikazeThenMask = 0x7;
     uint32_t kamikazeDefaultView = 0, kamikazeDefaultThen = 0;  // SIGNAL_LOST, RESPAWN
-    // warhead OSD (host thread): last composed OSD and its revision
-    uint8_t kamikazeOsd[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS] = {};
-    uint32_t kamikazeOsdRevision = 0;
 #endif
+    // the OSD the frame shows (host thread): last composed canvas (the
+    // warhead's, the goggles' over a digital link) and its revision
+    uint8_t shownOsd[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS] = {};
+    uint32_t shownOsdRevision = 0;
 
     // last frame for the overlay/audio (host thread)
     fpv_frame lastFrame{};
@@ -467,10 +480,20 @@ constexpr float kPilotEarHeight = 1.6f;  // m above the pilot's feet: the LOS ey
 // pulls any sound at all (no probes otherwise).
 bool hearsFromPilot();
 Vec3 earPosition();
+// The pilot's facing when the game sets no listener (internal frame): north,
+// level against `up`. The ear's forward and right.
+void pilotFacing(Vec3 up, Vec3 &fwd, Vec3 &right);
+// The impact sound (fpv_audio_set_impact_sound, D59): a knock for the
+// strongest of this frame's impacts (internal m/s), at most every 80 ms
+// (api_present.cpp). `simTime` paces it.
+void knockForImpacts(const fpv_impact *impacts, uint32_t count, double simTime);
 bool audioPulled();
 
 // The host's raycast hits around the drone as collision planes (frame.cpp).
 void refreshRaycastProxies(const FlightSnapshot &s);
+// Puts the drone at the frame's bottom `pos` again, still, as fpv_drone_reset
+// does, without a replay marker (api.cpp). For the ground hold.
+void placeDrone(Vec3 pos, Quat rot);
 
 // Pushes the simulation options (battery drain, damage) to the flight model.
 void applySimOptions();

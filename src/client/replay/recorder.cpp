@@ -146,6 +146,7 @@ void Recorder::frame(const RecorderFrame &f) {
         rec::VideoRec v;
         v.simTime = t;
         v.feed = *f.video;
+        v.linkWarning = f.videoLinkWarning;
         rec::record(m_video, rec::Type::Video, v);
         if (m_flightStart >= 0) m_flightVideo = true;
     }

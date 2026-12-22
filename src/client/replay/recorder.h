@@ -38,6 +38,7 @@ struct RecorderFrame {
     uint32_t osdCols = FPV_OSD_COLS, osdRows = FPV_OSD_ROWS;
     uint32_t osdRevision = 0;
     const fpv_video_feed *video = nullptr;  // nullptr: the game does not draw the feed
+    uint32_t videoLinkWarning = 0;          // fpv_frame.video_link_warning
     const std::vector<ImpactEvent> *impacts = nullptr;
     const AudioParams *audio = nullptr;
     uint32_t portalPasses = 0;

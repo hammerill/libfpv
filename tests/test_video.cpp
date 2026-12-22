@@ -306,6 +306,130 @@ static void testDigital() {
     CHECK(zErr > 0.1f, "breaking-up link near sensitivity: lost blocks (%.3f)", zErr);
 }
 
+static bool blankCanvas(const uint8_t *c, int cols, int rows) {
+    for (int r = 0; r < rows; r++)
+        for (int x = 0; x < cols; x++)
+            if (c[r * FPV_OSD_MAX_COLS + x] != ' ' && c[r * FPV_OSD_MAX_COLS + x] != 0) return false;
+    return true;
+}
+
+// A canvas full of text: row r holds "0123456789..." shifted by `phase`.
+static void fillCanvas(uint8_t *c, int cols, int rows, int phase) {
+    std::memset(c, ' ', (size_t)FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS);
+    for (int r = 0; r < rows; r++)
+        for (int x = 0; x < cols; x++) c[r * FPV_OSD_MAX_COLS + x] = (uint8_t)('0' + (x + r + phase) % 10);
+}
+
+static void testDigitalLinkLoss() {
+    std::printf("digital link loss\n");
+    DronePreset p;
+    p.vtx.digital = true;
+    p.vtx.freezes = true;
+    p.vtx.sensitivityDbm = -95;
+    VideoSpec s = videoSpec(p);
+    VideoFeed feed;
+    GoggleOsd osd;
+    const int cols = 53, rows = 20;
+    static uint8_t canvas[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS], held[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
+    int frame = 0;
+    auto step = [&](float rx, int phase) {
+        feed.update(1.0f / 60, s, link(rx), g_feed);
+        fillCanvas(canvas, cols, rows, phase);
+        osd.apply(s, g_feed, feed.linkWarning(), 1.0f / 60, canvas, cols, rows);
+        frame++;
+    };
+    // a good link: the picture runs, the OSD is Betaflight's, no warning
+    int frozen = 0;
+    for (int i = 0; i < 60; i++) {
+        step(-70, i);
+        frozen += g_feed.frozen != 0;
+    }
+    uint8_t expect[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
+    fillCanvas(expect, cols, rows, 59);
+    CHECK(frozen == 0, "good link: %d frozen frames", frozen);
+    CHECK(feed.linkWarning() == FPV_VIDEO_LINK_OK, "good link: no warning (%u)", feed.linkWarning());
+    CHECK(std::memcmp(canvas, expect, sizeof canvas) == 0, "good link: the OSD as Betaflight draws it");
+    // 8 dB under: once lost the picture holds on every frame, no frame
+    // trickles through, the warning goes red; the OSD holds with it, then goes
+    int through = 0, red = 0, osdChanged = 0;
+    bool hiddenLate = true, heldEarly = true;
+    for (int i = 0; i < 180; i++) {
+        step(-103, 1000 + i);
+        if (i >= 30) {
+            through += g_feed.frozen == 0;
+            red += feed.linkWarning() == FPV_VIDEO_LINK_LOST;
+        }
+        if (i == 30) std::memcpy(held, canvas, sizeof held);  // lost by now (the warning red)
+        if (i >= 30 && i < 60) heldEarly = heldEarly && std::memcmp(canvas, held, sizeof canvas) == 0;
+        if (i >= 30 && i < 60) osdChanged += std::memcmp(canvas, held, sizeof canvas) != 0;
+        if (i >= 150) hiddenLate = hiddenLate && blankCanvas(canvas, cols, rows);
+    }
+    CHECK(through == 0, "lost link: %d of 150 frames got through", through);
+    CHECK(red == 150, "lost link: the warning red on %d of 150 frames", red);
+    CHECK(heldEarly, "lost link: the OSD held with the picture (%d frames changed)", osdChanged);
+    CHECK(hiddenLate, "lost link for over %.1f s: the OSD cleared", GoggleOsd::kHideAfterS);
+    // back in range: it syncs again after a moment, and the OSD comes back
+    int recovered = -1;
+    for (int i = 0; i < 120; i++) {
+        step(-70, 2000 + i);
+        if (recovered < 0 && !g_feed.frozen) recovered = i;
+    }
+    CHECK(recovered >= 20 && recovered < 90, "back in range: the picture runs again after %d frames", recovered);
+    fillCanvas(expect, cols, rows, 2119);
+    CHECK(feed.linkWarning() == FPV_VIDEO_LINK_OK, "back in range: no warning (%u)", feed.linkWarning());
+    CHECK(std::memcmp(canvas, expect, sizeof canvas) == 0, "back in range: the OSD as Betaflight draws it");
+    // near the edge, 3 dB over: the bitrate down, the warning yellow, pieces
+    // of the OSD late but never garbage
+    int yellow = 0, stale = 0, garbage = 0;
+    for (int i = 0; i < 240; i++) {
+        step(-92, 3000 + i);
+        if (i < 60) continue;
+        yellow += feed.linkWarning() == FPV_VIDEO_LINK_WEAK;
+        fillCanvas(expect, cols, rows, 3000 + i);
+        for (int r = 0; r < rows; r++)
+            for (int x = 0; x < cols; x++) {
+                uint8_t g = canvas[r * FPV_OSD_MAX_COLS + x];
+                stale += g != expect[r * FPV_OSD_MAX_COLS + x];
+                garbage += g != ' ' && (g < '0' || g > '9');
+            }
+    }
+    CHECK(yellow > 120, "3 dB over: the warning yellow on %d of 180 frames", yellow);
+    CHECK(stale > 0, "3 dB over: some of the OSD late");
+    CHECK(garbage == 0, "3 dB over: no garbage in the OSD (%d cells)", garbage);
+    // the noise effect off: no warning, the OSD untouched
+    VideoInputs clean = link(-103);
+    clean.noise = clean.resolution = false;
+    feed.update(1.0f / 60, s, clean, g_feed);
+    fillCanvas(canvas, cols, rows, 7);
+    std::memcpy(expect, canvas, sizeof canvas);
+    bool applied = osd.apply(s, g_feed, feed.linkWarning(), 1.0f / 60, canvas, cols, rows);
+    CHECK(!applied && feed.linkWarning() == FPV_VIDEO_LINK_OK && std::memcmp(canvas, expect, sizeof canvas) == 0,
+          "noise effect off: no warning, the OSD as it is");
+
+    // a link that breaks up (HDZero-like): no warning, a mangled OSD near
+    // its sensitivity
+    p.vtx.freezes = false;
+    VideoSpec z = videoSpec(p);
+    VideoFeed hz;
+    GoggleOsd zosd;
+    int wrong = 0;
+    uint32_t warned = 0;
+    for (int i = 0; i < 120; i++) {
+        hz.update(1.0f / 60, z, link(-96), g_feed);
+        fillCanvas(canvas, cols, rows, 5);
+        zosd.apply(z, g_feed, hz.linkWarning(), 1.0f / 60, canvas, cols, rows);
+        warned |= hz.linkWarning();
+        for (int r = 0; r < rows; r++)
+            for (int x = 0; x < cols; x++) {
+                uint8_t g = canvas[r * FPV_OSD_MAX_COLS + x];
+                wrong += g != ' ' && (g < '0' || g > '9');
+            }
+    }
+    CHECK(warned == 0, "breaking-up link: its goggles show no warning");
+    CHECK(wrong > 50, "breaking-up link near sensitivity: mangled OSD glyphs (%d)", wrong);
+    (void)frame;
+}
+
 int main() {
     testBudget();
     testSpec();
@@ -314,6 +438,7 @@ int main() {
     testMultipath();
     testFading();
     testDigital();
+    testDigitalLinkLoss();
     if (g_failures) {
         std::printf("%d FAILED\n", g_failures);
         return 1;

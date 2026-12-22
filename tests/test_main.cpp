@@ -3544,6 +3544,162 @@ void testPerchLogicRate() {
 }
 
 
+// A game's platform that carries its characters whatever its turn
+// (FPV_MATERIAL_CARRIES, D57): a ring 10 to 18 m round a centre, turning at
+// 42 deg/s, needs 5.5 to 9.7 m/s^2 of grip at its rim. On a plain surface
+// (friction 0.55, about 5.4 m/s^2) a resting quad 12 m out slides off, as a
+// real one would; on a carrying one it stays where it was put.
+void testPerchCarried() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    World deck;
+    float a[3], b[3], c[3], d[3];
+    h.pos(-16, 0, -16, a);
+    h.pos(16, 0, -16, b);
+    h.pos(16, 0, 16, c);
+    h.pos(-16, 0, 16, d);
+    deck.quad(a, b, c, d);
+    const uint8_t kCarrying = 7;
+    fpv_material carries{0.2f, 0.55f, FPV_MATERIAL_CARRIES};
+    CHECK(fpv_material_set(kCarrying, &carries) == FPV_OK, "material: %s", fpv_last_error());
+    const float kDeckUp = 1.5f, kRate = 0.736f, kSit = 12.0f;
+    for (int carry = 0; carry < 2; carry++) {
+        fpv_mesh m = deck.mesh();
+        m.material = carry ? kCarrying : 0;
+        auto pose = [&](double t, fpv_transform &x) {
+            x = fpv_transform{};
+            float sp = t < 2 ? (float)(t * t / 4) : (float)(t - 1);  // speeds up over 2 s
+            hq(h.U, kRate * sp, x.rotation);
+            h.pos(0, kDeckUp, 0, x.position);
+        };
+        fpv_transform t{};
+        t.rotation[3] = 1;
+        h.pos(0, -1000, 0, t.position);  // placed by the first move
+        uint32_t id = 0;
+        CHECK(fpv_surface_object_create(&m, &t, &id) == FPV_OK, "deck: %s", fpv_last_error());
+        Session s;
+        float p[3];
+        h.pos(kSit, kDeckUp + 0.05f, 0, p);
+        s.spawn(p, "freestyler-5");
+        const float frame = 1.0f / 60;
+        double game = -1.0;
+        int frames = 0;
+        float worst = 0;
+        bool offDeck = false;
+        while (game < 8.0) {
+            if (frames++ % 2 == 0) {  // the game's logic at 30 Hz
+                pose(std::max(0.0, game), t);
+                fpv_surface_object_move(id, &t);
+            }
+            s.rc.send();
+            fpv_step(frame);
+            fpv_drone_tick(s.drone, frame, &s.f);
+            game += frame;
+            if (game < 0) continue;
+            float rel[3] = {s.f.position[0] - t.position[0], s.f.position[1] - t.position[1],
+                            s.f.position[2] - t.position[2]};
+            float inv[4] = {-t.rotation[0], -t.rotation[1], -t.rotation[2], t.rotation[3]}, l[3];
+            hqrot(inv, rel, l);
+            float dr = h.right(l) - kSit, df = h.fwd(l);
+            worst = std::max(worst, std::sqrt(dr * dr + df * df));
+            if (h.up(l) < -0.3f) offDeck = true;
+        }
+        const char *name = carry ? "carrying ring" : "plain ring";
+        std::printf("    %-16s 12 m out at 42 deg/s: worst slip %.2f m%s\n", name, worst, offDeck ? ", fell" : "");
+        if (carry) {
+            CHECK(!offDeck && worst < 0.3f, "carrying: the quad rides the ring (slipped %.2f m)", worst);
+        } else {
+            CHECK(offDeck || worst > 1.0f, "plain friction: the quad slides (slipped %.2f m)", worst);
+        }
+        s.destroy();
+        fpv_surface_object_delete(id);
+    }
+}
+
+
+// A spawn on uneven ground: the game puts the frame's bottom on the ground
+// point, upright, as docs/INTEGRATION.md says. Part of the frame would then
+// start inside a slope, a step or a valley's side; it is lifted clear
+// (Flight::clearOfGround), so the quad tips onto the ground and rests there.
+// Without it the quad stayed wedged in a step or a valley's side, and sank
+// 8 cm under a 35 degree slope. Spawned and reset, three headings.
+void testSpawnOnSlope() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    struct Ground {
+        const char *name;
+        // height (up) of the ground at (right, forward); the mesh samples it
+        std::function<float(float, float)> height;
+    } grounds[] = {
+        {"20 deg slope", [](float, float f) { return f * std::tan(20 * 3.14159265f / 180); }},
+        {"35 deg slope", [](float, float f) { return f * std::tan(35 * 3.14159265f / 180); }},
+        {"8 cm step 5 cm ahead", [](float, float f) { return f > 0.05f ? 0.08f : 0.0f; }},
+        {"40 deg valley", [](float r, float) { return std::fabs(r) * std::tan(40 * 3.14159265f / 180); }},
+        {"bumps", [](float r, float f) { return 0.06f * std::sin(r * 25) * std::cos(f * 25); }},
+    };
+    for (const Ground &g : grounds) {
+        World w;
+        // a 20 m patch, 2 cm cells near the spawn, then coarse
+        const float cell = 0.02f, nearR = 1.0f;
+        for (float r0 = -nearR; r0 < nearR - 1e-4f; r0 += cell)
+            for (float f0 = -nearR; f0 < nearR - 1e-4f; f0 += cell) {
+                float r1 = r0 + cell, f1 = f0 + cell, a[3], b[3], c[3], d[3];
+                h.pos(r0, g.height(r0, f0), f0, a);
+                h.pos(r1, g.height(r1, f0), f0, b);
+                h.pos(r1, g.height(r1, f1), f1, c);
+                h.pos(r0, g.height(r0, f1), f1, d);
+                w.quad(a, b, c, d);
+            }
+        loadWorld(w);
+        for (float yawDeg : {0.0f, 45.0f, 90.0f}) {
+            for (int reset = 0; reset < 2; reset++) {
+                Session s;
+                float p[3], q[4];
+                h.pos(0, g.height(0, 0), 0, p);  // the game's ray down hits here
+                hq(h.U, yawDeg * 3.14159265f / 180, q);
+                fpv_drone_desc dd;
+                fpv_drone_desc_defaults(&dd);
+                std::memcpy(dd.position, p, sizeof p);
+                std::memcpy(dd.rotation, q, sizeof q);
+                dd.preset = "freestyler-5";
+                CHECK(fpv_drone_create(&dd, &s.drone) == FPV_OK, "create: %s", fpv_last_error());
+                if (reset) {
+                    s.run(1.0f);
+                    fpv_drone_reset(s.drone, p, q);
+                }
+                float topSpeed = 0, topSpin = 0;
+                s.run(0.5f, [&](float) {
+                    if (s.f.sim_time <= 0) return;
+                    float v = std::sqrt(s.f.velocity[0] * s.f.velocity[0] + s.f.velocity[1] * s.f.velocity[1] +
+                                        s.f.velocity[2] * s.f.velocity[2]);
+                    float wv = std::sqrt(s.f.angular_velocity[0] * s.f.angular_velocity[0] +
+                                         s.f.angular_velocity[1] * s.f.angular_velocity[1] +
+                                         s.f.angular_velocity[2] * s.f.angular_velocity[2]);
+                    topSpeed = std::max(topSpeed, v);
+                    topSpin = std::max(topSpin, wv);
+                });
+                float rel = h.up(s.f.position) - g.height(h.right(s.f.position), h.fwd(s.f.position));
+                float upY = 0;  // the frame's up against the world's
+                {
+                    float body[3], world[3];
+                    h.pos(0, 1, 0, body);
+                    hqrot(s.f.rotation, body, world);
+                    upY = h.up(world);
+                }
+                std::printf("    %-22s yaw %2.0f, %s: top speed %.2f m/s, spin %.1f rad/s, centre %.3f m over the ground, up %.2f\n",
+                            g.name, yawDeg, reset ? "reset" : "spawn", topSpeed, topSpin, rel, upY);
+                CHECK(rel > 0.01f && upY > 0.5f, "%s, yaw %.0f, %s: resting on the ground, upright (%.3f m, up %.2f)",
+                      g.name, yawDeg, reset ? "reset" : "spawn", rel, upY);
+                // tipping onto a slope from upright: about 10 rad/s for a moment
+                CHECK(topSpeed < 2.0f, "%s, yaw %.0f, %s: not thrown (%.2f m/s)", g.name, yawDeg,
+                      reset ? "reset" : "spawn", topSpeed);
+                CHECK(topSpin < 15.0f, "%s, yaw %.0f, %s: not thrown over (%.1f rad/s)", g.name, yawDeg,
+                      reset ? "reset" : "spawn", topSpin);
+                s.destroy();
+            }
+        }
+    }
+}
+
+
 // The GPS elements after Betaflight reboots: switching quads and importing a
 // diff reboot it in-process, and the GPS satellites element went missing
 // until the next reboot from the overlay.
@@ -3910,6 +4066,39 @@ void testOsdHdCanvas() {
             partial += a > 0 && a < 200;
         }
     CHECK(rightPx > 200 && partial > 200, "HD raster: right side %zu, anti-aliased %zu pixels", rightPx, partial);
+    // the goggles' link warning: a yellow (weak) or red (lost) line along the
+    // bottom of their 16:9 screen, only with the video noise effect on
+    {
+        fpv_frame w = s.f;
+        w.video_feed.flags |= FPV_VIDEO_FEED_NOISE;
+        const uint32_t colors[3] = {0, 0xEB00CCFFu, 0xEB2828EBu};
+        for (uint32_t warning : {(uint32_t)FPV_VIDEO_LINK_WEAK, (uint32_t)FPV_VIDEO_LINK_LOST}) {
+            w.video_link_warning = warning;
+            const fpv_draw_data *b = fpv_osd_draw_data(&w, 1920, 1080, FPV_OSD_STYLE_ANALOG);
+            bool bar = b && b->list_count == 2 && b->lists[1].vertex_count == 4 &&
+                       b->lists[1].commands[0].texture_id == FPV_TEXTURE_OSD_FONT;
+            CHECK(bar, "link warning %u: a line of its own", warning);
+            if (bar) {
+                const fpv_draw_vertex *v = b->lists[1].vertices;
+                CHECK(v[0].color == colors[warning], "link warning %u: colour %08x", warning, v[0].color);
+                CHECK(v[0].pos[0] <= 1 && v[2].pos[0] >= 1919 && v[2].pos[1] == 1080 && v[0].pos[1] >= 1070,
+                      "link warning %u: along the bottom (%.0f,%.0f)-(%.0f,%.0f)", warning, v[0].pos[0], v[0].pos[1],
+                      v[2].pos[0], v[2].pos[1]);
+            }
+            std::vector<uint8_t> px(320 * 180 * 4);
+            fpv_osd_render_rgba(&w, px.data(), 320, 180, 0, FPV_OSD_STYLE_ANALOG);
+            const uint8_t *bottom = &px[((size_t)179 * 320 + 160) * 4];
+            CHECK(bottom[0] > 200 && bottom[3] > 200 && (warning == FPV_VIDEO_LINK_LOST ? bottom[1] < 80 : bottom[1] > 150),
+                  "link warning %u in the raster: %u,%u,%u,%u", warning, bottom[0], bottom[1], bottom[2], bottom[3]);
+        }
+        w.video_feed.flags &= ~(uint32_t)FPV_VIDEO_FEED_NOISE;
+        const fpv_draw_data *off = fpv_osd_draw_data(&w, 1920, 1080, FPV_OSD_STYLE_ANALOG);
+        CHECK(off && off->list_count == 1, "no link warning with the noise effect off");
+        w.video_feed.flags |= FPV_VIDEO_FEED_NOISE;
+        w.struct_size = (uint32_t)offsetof(fpv_frame, video_link_warning);
+        const fpv_draw_data *older = fpv_osd_draw_data(&w, 1920, 1080, FPV_OSD_STYLE_ANALOG);
+        CHECK(older && older->list_count == 1, "no link warning for a host built before it");
+    }
     // the crosshairs at their default place (row 9 of 20, columns 25 to 27)
     // are at the picture's very centre: their dot the most opaque pixel
     // around it, the vertical arm's gap at the dot's height
@@ -5622,6 +5811,75 @@ void testHints() {
     fpv_set_view(FPV_VIEW_FPV);
 }
 
+// The ears, heard from the pilot with no listener: the pilot faces north
+// (the host's forward axis) and keeps facing it, so the side is the drone's
+// real side of the pilot, whichever way the drone points or flies. Checked
+// in two conventions (north and east are different host axes in each).
+void testPilotEars(fpv_coords_preset_id preset, float upm) {
+    Host h(fpv_coords_preset(preset, upm));
+    fpv_global_terminate();
+    init(h.cs);
+    loadWorld(makeLevel(h, 300, 0));
+    Session s;
+    float p[3];
+    h.pos(0, 0, 0, p);
+    s.spawn(p);
+    CHECK(fpv_audio_configure(48000, 2) == FPV_OK, "audio configure");
+    fpv_audio_set_volume(1.0f);
+    fpv_audio_set_beep_volume(0.0f);
+    fpv_audio_set_wind_noise_volume(0.0f);
+    fpv_audio_set_listener(nullptr, nullptr);
+    fpv_set_view(FPV_VIEW_LOS);
+    s.arm();
+    s.rc.ch[2] = -0.5f;  // about a hover: the drone stays near the spawn
+    std::vector<float> buf(2400 * 2);
+    // left and right energy, once the pan and the travel time have glided to
+    // the new pilot (moving the pilot 15 m glides the delay line, not a jump)
+    auto ears = [&](double &l, double &r) {
+        for (int i = 0; i < 10; i++) {
+            s.run(0.05f);
+            fpv_audio_read(buf.data(), 2400);
+        }
+        l = r = 0;
+        for (int i = 0; i < 2400; i++) {
+            l += buf[2 * i] * buf[2 * i];
+            r += buf[2 * i + 1] * buf[2 * i + 1];
+        }
+    };
+    struct Case {
+        float right, fwd;  // the pilot, metres east and north of the drone
+        float yaw;         // the drone's heading, degrees (it must not matter)
+        int side;          // the ear expected louder: -1 left, 1 right
+        const char *what;
+    } cases[] = {
+        {15, 0, 0, -1, "drone west of the pilot: left"},
+        {15, 0, 90, -1, "drone west of the pilot, turned east: left"},
+        {-15, 0, 0, 1, "drone east of the pilot: right"},
+        {-15, 0, 180, 1, "drone east of the pilot, turned south: right"},
+    };
+    for (const Case &c : cases) {
+        float pilot[3];
+        h.pos(c.right, 0, c.fwd, pilot);
+        fpv_drone_set_pilot_position(s.drone, pilot);
+        s.rc.ch[3] = 0;
+        // turn the drone to the heading (yaw rate in acro and angle: about
+        // the time it takes is enough, the exact angle doesn't matter)
+        if (c.yaw > 0) {
+            s.rc.ch[3] = 0.5f;
+            s.run(c.yaw / 180.0f);
+            s.rc.ch[3] = 0;
+        }
+        double l, r;
+        ears(l, r);
+        double db = 10 * std::log10((r + 1e-12) / (l + 1e-12));
+        std::printf("    %s: right - left %.1f dB\n", c.what, db);
+        CHECK(l + r > 1e-6, "%s: the motors are heard (%.2e)", c.what, l + r);
+        CHECK(c.side < 0 ? db < -3 : db > 3, "%s (%.1f dB)", c.what, db);
+    }
+    s.destroy();
+    fpv_set_view(FPV_VIEW_FPV);
+}
+
 // The RC link (D36): on by default (1 W, dynamic power); on, Betaflight's OSD shows ELRS's
 // link statistics, and out of range the packets stop: RXLOSS, failsafe.
 void testRcLink() {
@@ -6094,6 +6352,8 @@ int main(int argc, char **argv) {
         {"resting_yaw", testRestingYaw},
         {"slow_far_from_origin", testSlowFarFromOrigin},
         {"perch_logic_rate", testPerchLogicRate},
+        {"perch_carried", testPerchCarried},
+        {"spawn_on_slope", testSpawnOnSlope},
         {"perch_moving", testPerchMoving},
         {"perch_moving_threaded", testPerchMovingThreaded},
         {"perch_moving_raycast", testPerchMovingRaycast},
@@ -6110,6 +6370,8 @@ int main(int argc, char **argv) {
         {"pilot_config", testPilotConfig},
         {"video_host_raycast", testVideoHostRaycast},
         {"rc_link", testRcLink},
+        {"pilot_ears_y_up_right", [] { testPilotEars(FPV_COORDS_Y_UP_RIGHT_HANDED, 1); }},
+        {"pilot_ears_z_up_right_in", [] { testPilotEars(FPV_COORDS_Z_UP_RIGHT_HANDED, 39.37f); }},
         {"hints", testHints},
         {"replace_props", testReplaceProps},
         {"camera_fov", testCameraFov},
