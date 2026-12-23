@@ -87,6 +87,9 @@ Every game:
   [the `libfpv` label](#label-the-mod-libfpv-inside-the-game).
 - [Testing without a human](#testing-without-a-human), with the scripted
   test's cleanup timeout.
+- [A deploy script](#the-deploy-script) that builds what it deploys,
+  checks libfpv's kind and version, replaces the files the running game
+  holds and fails when the game folder doesn't end up with the new build.
 
 With a character:
 - [The pilot](#the-pilot): the F key, the RC and video links from the
@@ -1069,7 +1072,7 @@ is fixed when the game is compiled. Instead:
 
 - **Check the pair when deploying**, too. A deploy script can grep the DLL
   for `fpv_kamikaze_poll_detonation` and compare it with the game's build
-  option, as gtaiv-fpv's and gtasa-fpv's `deploy.sh` do.
+  option ([The deploy script](#the-deploy-script)).
 
 ### Split builds and the libfpv runtime
 
@@ -2023,6 +2026,163 @@ explains what libfpv does differently there and why.
    `-Wl,--defsym=__sce_headroom=0x4000`, or the game may stop packaging
    when its code grows ([VITA.md](VITA.md)).
 
+## Tools & scripts
+
+Every integration ends up with a few scripts next to its code: a deploy
+script for the dev loop, a packaging script for releases, and small tools
+that let an agent drive the running game. They decide whether "I built and
+deployed it" means the game runs the new code. An rdr2-fpv session lost
+time to this: its `deploy.sh` copied `libfpv.dll` from a libfpv build last
+built four days and three versions earlier (1.9.2, the checkout was 1.12.1),
+and on the next try the old DLL was still held by a game that hadn't quite
+closed, so the script printed "libfpv.dll in use, kept the running one" and
+finished as if it had worked. Both times the mod refused the DLL ("too
+old"), so F7 and F8 did nothing and nothing on screen said why.
+
+### The deploy script
+
+A `deploy.sh` (or `tools/deploy.sh`) at the root of the game's repository,
+run from Linux or WSL. What it does, in order:
+
+1. **Build what it deploys.** Run `cmake --build` on the libfpv build
+   folder (`--target fpv` is enough) and on the mod's own build, then copy.
+   An up-to-date build takes a second. Never deploy whatever an earlier
+   build left behind: a build folder that nobody rebuilt is how a stale
+   `libfpv.dll` gets in. When a build fails, show its errors and deploy
+   nothing, so the previous binaries are never copied as if they were new.
+2. **Pick libfpv's build by kind.** The default folder follows
+   `LIBFPV_KAMIKAZE_DEV` (`build/win32-kamikaze` or `build/win32`,
+   `build/win-split-kamikaze` or `build/win-split`...). `LIBFPV_DIR` (the
+   checkout, default `~/Projects/libfpv`), `LIBFPV_BUILD` or `LIBFPV_DLL`
+   (another build) and `GAME` (another install) override the defaults. Put
+   the variables in the comment at the top of the script.
+3. **Check the pair before copying anything.** Refuse, with the command
+   that fixes it, when:
+   - the DLL is of the other kind than the mod: grep it for
+     `fpv_kamikaze_poll_detonation` and compare with the mod's
+     `<GAME>_FPV_KAMIKAZE` in its `CMakeCache.txt`
+     ([Build the game for the same kind of libfpv](#build-the-game-for-the-same-kind-of-libfpv));
+   - the DLL isn't the checkout's version, which the mod is compiled
+     against: `strings -a libfpv.dll | grep -qx "$VERSION"`, with
+     `$VERSION` read from `LIBFPV_VERSION_MAJOR/MINOR/PATCH` in
+     `include/libfpv.h`;
+   - the build is split when the mod ships a whole one, or the other way
+     round (`LIBFPV_SPLIT_PROCESS` in the build's `CMakeCache.txt`);
+   - for a split build that relies on the runtime: the runtime for that
+     exact version isn't installed (`%LOCALAPPDATA%\Programs\libfpv\<version>\`
+     with `libfpv-server.exe`, or `libfpv-server-k.exe` for kamikaze, and the
+     fonts and presets folders). Name the installer to get.
+4. **Replace files the running game holds.** A loaded DLL (the loader,
+   `libfpv.dll`, any other library the mod loads once) can't be
+   overwritten, but Windows lets it be renamed, also from WSL. So when the
+   copy fails, move the old file into an `old/` folder (or rename it
+   `*.old-<time>`) and copy the new one in its place. The game keeps the
+   old one mapped until it exits, and the next start loads the new one.
+   Delete what is in `old/` at the start of the next deploy: what is still
+   loaded fails to delete and stays. Never print "in use, kept the running
+   one" and carry on: that leaves the old file there for the next start
+   too, and the message scrolls past. A game that is closing still holds
+   its DLLs for a few seconds, so this happens even when the deploy is run
+   "after closing the game". Use a name the game's loader doesn't pick up:
+   an ASI loader loads every `*.asi`, not `libfpv.asi.old-1`.
+5. **Copy `libfpv.dll` before the core.** A hot-reloaded core picks up its
+   new copy within a second, and it must find the libfpv it was built for.
+6. **Check the result.** After the copies, `cmp` each deployed file with
+   the build. A deploy that ends without an error means the game folder
+   holds exactly what was built.
+7. **Remove what would win over the new files**: names from before the
+   mod took libfpv's name (two loaders load two mods), and for a split
+   build that moved to the runtime, `libfpv-server.exe`, `libfpv-fonts/`
+   and `libfpv-presets/` left next to the library
+   ([Split builds and the libfpv runtime](#split-builds-and-the-libfpv-runtime)).
+   When one of these can't be deleted, fail.
+8. **End with one line saying what is where**: the folder, libfpv's
+   version, kind and build folder, the runtime's server. When the game is
+   running (`tasklist.exe /FI "IMAGENAME eq <game>.exe"`), say which files
+   it reloads by itself and which need a restart, in capitals if a restart
+   is needed.
+
+Settings for one machine (a flavour, another install) go in a file the
+script sources and git ignores (portal-2-fpv's `tools/deploy.local.sh`),
+not in the script.
+
+**Better still: swap libfpv in the running game.** portal-2-fpv's deploy
+copies each new `libfpv.dll` into `libfpv-live/libfpv-<time>.dll` too,
+and the core, on every load including a hot reload, loads the newest build
+on disk. When that isn't the one running, it shuts the running one down
+(its threads and Configurator server stop; it stays mapped, since
+`fpv_global_init` pins it) and starts the new copy fresh
+(`src/fpvapi.cpp`, "which libfpv"). vodka-fpv does the same from the
+renamed files, and rdr2-fpv from `libfpv-live/` as Portal 2 does. Then a
+libfpv change needs no restart either. It costs some code in the core:
+the function table is loaded again, and all libfpv state (the drone,
+Betaflight) starts over. Load and check the new build (its kind, every
+function the mod needs) before terminating the running one, and keep the
+running one when the check fails (rdr2-fpv's `src/core/fpvapi.cpp`): a
+build that's too old then costs a log line, not the drone. The live copy
+needs its own file name: `LoadLibrary` of the path a loaded module came
+from returns that module, even after its file was renamed away and a new
+one put in its place. Make the copy only when the game runs and libfpv
+changed, and reload the core with it (copy the core again, so its time
+changes).
+
+### Driving the running game
+
+For agents testing without a human
+([Testing without a human](#testing-without-a-human)), one script that
+talks to the running mod beats a set of one-off commands:
+
+- **A bridge script** with subcommands: portal-2-fpv's `tools/p2.sh` runs
+  console commands, prints the mod's status file and the last lines of
+  its log and of the game's console, takes a screenshot of the next frame
+  as the player sees it, dumps an entity class's fields and hands the mod a
+  scripted flight. The mod polls a folder for request files (`cmd.txt`,
+  `shot.txt`, `autotest.txt`) and answers with files.
+- **Write request files atomically**: write `name.tmp`, then `mv` it to
+  `name` (rdr2-fpv's `tools/at.sh`), so the mod never reads half a file.
+- **Use the game's own tooling when it has some**: beamng-fpv's
+  `tools/bng.py` calls BeamNG's built-in MCP server (Lua, screenshots).
+- **Start programs in the desktop session from WSL.** A program WSL or an
+  SSH shell starts can't open a window or read the keyboard. beamng-fpv's
+  `tools/win_tasks.ps1` registers scheduled tasks that start the game and
+  its host in the interactive session (`schtasks /Run /TN ...`), and starts
+  the game's exe directly, past a launcher that may wait for a click.
+
+### Other scripts worth having
+
+- **Packaging** (`tools/package.sh`): builds the release ZIP from a libfpv
+  release's tag, as CI does ([PUBLISHING.md](PUBLISHING.md)).
+- **A libfpv check without the game**: reVC-mac-fpv's
+  `tools/check_libfpv.cpp` loads a libfpv build the way the mod does and
+  fails if a function the mod needs is missing or the ABI differs from the
+  header it was built with. It catches a "too old" libfpv before release,
+  or before a deploy, instead of in game.
+- **The game's own dependencies**: rdr2-fpv's `tools/update-scripthook.sh`
+  compares the installed ScriptHookRDR2 with the newest one, refuses while
+  the game runs, and installs both of its files or neither. A game update
+  breaks script hooks, and a stale one stops the mod before it logs
+  anything.
+- **The game version the mod is made for**: beamng-fpv's
+  `tools/set_beamng_version.sh` changes it in one place (`BEAMNG_VERSION`),
+  which the build line in the About tab then reads.
+- **Generated bindings**: generate tables that follow a header or a
+  database from it, never by hand: beamng-fpv's `tools/gen_cdef.py` (the
+  LuaJIT FFI declarations from `libfpv.h`), rdr2-fpv's and vodka-fpv's
+  `tools/gen_natives.py` (the game's natives).
+
+### Who does it best
+
+| Integration | Deploy | Other tools |
+|---|---|---|
+| portal-2-fpv | **The model.** Builds libfpv and the mod, deploys nothing on a failed build, checks the kind, renames held files, swaps libfpv in the running game, local settings file, removes the old layout. | `tools/p2.sh`, the most complete bridge |
+| vodka-fpv | Renames held files and swaps libfpv in the running game, copies only what changed, libfpv before the core, checks split or whole and the kind, cleans up leftovers. Doesn't build. | `tools/gen_natives.py` |
+| rdr2-fpv | Builds libfpv and the mod, checks the kind, the version and the runtime, renames held files, `cmp`s the result, swaps libfpv in the running game (the new build is checked before the running one is terminated; a failed check keeps the running one). | `tools/at.sh`, `tools/update-scripthook.sh`, `tools/package.sh` |
+| reVC-mac-fpv | `deploy-win.sh` builds the mod and refuses a libfpv build that isn't the checkout's version. Keeps the old DLL when it's held. | `tools/check_libfpv.cpp`, the release check of every function the mod needs |
+| beamng-fpv | `tools/build.sh` builds libfpv and the host; `tools/deploy.sh` copies the mod and the host. | `tools/bng.py`, `tools/win_tasks.ps1`, `tools/set_beamng_version.sh` |
+| gtaiv-fpv, gtasa-fpv, codmw2-fpv | Build libfpv and the mod, check the kind and the version, rename held files, `cmp` the result. No live libfpv swap. gtaiv-fpv removes the names from before the libfpv label. | |
+
+When you write or fix a deploy script, start from portal-2-fpv's.
+
 ## Lessons from real integrations
 
 These notes come from integrating libfpv into GTA IV
@@ -2151,6 +2311,41 @@ finding it all out again.
   Otherwise the FOV is widened for a warp that never happens, and the view
   looks too wide. The lens and the OSD only belong to the FPV view, not to
   the chase or LOS cameras.
+- **Keep the game's temporal anti-aliasing working while the drone moves.**
+  TAA (and DLSS, FSR) builds each frame from the last ones, and engines
+  reset that history when the camera seems to jump. If the way you move
+  the camera looks like a jump, every frame in flight comes out raw:
+  jagged edges, thin lines (rigging, wires, power lines) broken into dots,
+  dithered foliage and hair. The picture is smooth again only while the
+  drone hangs dead still. Players report it as "pixelation", and it is
+  easy to blame on the video feed's noise or resolution. Turn the feed
+  effects off and compare a still hover with slow flight first.
+  - In RDR2 (RAGE), TAA resets whenever a script camera's
+    `SET_CAM_COORD` step differs from the step the frame before. A
+    camera that is still, or moves by exactly the same step every frame,
+    keeps its history. A drone never moves by an even step, so the
+    flight was aliased from start to finish. What kept the history,
+    measured with a test camera: `SET_CAM_ROT` however uneven, near plane
+    and FOV changing each frame, random shake, and the same uneven
+    position given through an entity. rdr2-fpv now attaches the camera
+    (`ATTACH_CAM_TO_ENTITY`) to an invisible prop with no collision and
+    moves the prop (`SET_ENTITY_COORDS_NO_OFFSET`) each frame. Rotation,
+    FOV and near plane are still set on the camera. Its raycasts skip the
+    prop. This adds no lag: `GET_FINAL_RENDERED_CAM_COORD` matched the
+    pose set the frame before either way. GTA V's script cameras come from
+    the same engine, so check this first there (not measured).
+  - Find out which of your camera writes the engine treats as a cut
+    before you build on one. Put a test camera, with no libfpv, in front of
+    thin detail, and move it in controlled ways: still, steady slide,
+    steady turn, the same slide moved only on every other frame, uneven
+    turns. Compare nearest-neighbour crops of screenshots of the same
+    spot. Then move what breaks onto whatever path the game's own cameras
+    use: an attached entity, or a hook in the camera update itself
+    ("Better: set the camera inside the game's own camera update", above).
+  - Rule libfpv out too: log the step of `frame.camera.position` and
+    the angle between successive `forward` vectors for each displayed
+    frame. Ticked once per drawn frame with that frame's time, the steps
+    are even, with no repeated poses.
 
 ### Handing the frame to another thread
 
@@ -3071,6 +3266,24 @@ scrapes don't play a sound on every contact frame).
 - Make test targets stay put. Traffic that follows the road network moves
   itself back onto the road, so the autotest marks its target car as
   abandoned. When the test needs a car that isn't there, it spawns one.
+- **Replay the player's flights for anything that needs real motion.** A
+  saved flight replays the same way every run, which a scripted flight
+  can't match for acro moves or a crash into a particular spot. Let the
+  autotest list them (`fpv_recording_count`, `fpv_recording_path`, newest
+  first), play one (`fpv_replay_play`), and seek, pause and stop it
+  (`fpv_replay_seek`, `fpv_replay_set_paused`, `fpv_replay_stop`).
+  rdr2-fpv has `recordings`, `replay <index> [seek]`, `rseek`, `rpause`
+  and `rstop`. For an A/B test, give the autotest a switch for the change
+  (rdr2-fpv's `carrier 0|1`), then run the same replay and seek point
+  with the switch off and on, taking screenshots at the same moments. Ask
+  the player which flights suit the test (flight mode, place, what
+  happens), or check the mode and place from a screenshot of the OSD.
+  Pausing a replay holds the camera still, which is a "still camera"
+  case to compare against.
+- Keep the scene the same between A/B shots. Set the time of day and the
+  weather from the autotest (RDR2: `SET_CLOCK_TIME`, `SET_WEATHER_TYPE`).
+  Fog, dusk or the sun in the lens can hide the difference, or look like
+  one.
 
 ### Case study: GTA IV (1.2.0.59)
 
@@ -3132,7 +3345,7 @@ scrapes don't play a sound on every contact frame).
 | Loader | ScriptHookRDR2's ASI loader. A small `.asi` owns the log, the script fiber and the DX12/Vulkan present hooks, and hot-reloads the core DLL. |
 | Script access | ScriptHookRDR2's natives, resolved by mangled name with `GetProcAddress`. Wrappers are generated from alloc8or's rdr3-nativedb-data. |
 | Coordinates | X east, Y north, Z up, metres. Heading 0 = north, counter-clockwise. |
-| Camera | A scripted camera. `SET_CAM_ROT(pitch, roll, yaw, order 2)` = Rz(yaw) Rx(pitch) Ry(roll), vertical FOV. |
+| Camera | A scripted camera. `SET_CAM_ROT(pitch, roll, yaw, order 2)` = Rz(yaw) Rx(pitch) Ry(roll), vertical FOV. Its position comes from an invisible prop it is attached to, not from `SET_CAM_COORD`, which resets TAA on every uneven step ([Coordinates and the camera](#coordinates-and-the-camera)). |
 | Collision | `START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE` (map, vehicles, peds, objects; not river water or foliage). |
 | Water | Several queries in turn ([Damage](#damage)). |
 | Effects | Ragdoll and `APPLY_DAMAGE_TO_PED` with Arthur as the attacker; forces on wagons and props. The bump is an invisible light prop dropped onto the surface at the impact point, so the game's physics plays that surface's collision sound. |
