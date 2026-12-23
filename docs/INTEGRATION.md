@@ -40,6 +40,14 @@ Every game:
   draw it with linear filtering, so an HD VTX's OSD comes in its font.
 - [World collision](#world-collision-through-fpv_world_set_raycast_callback),
   checked with [Seeing the collision](#seeing-the-collision) (x-ray).
+- **No "pixelation" in flight: the game's anti-aliasing and motion blur
+  work on the drone's camera**
+  ([Coordinates and the camera](#coordinates-and-the-camera)). With the
+  video feed's effects off, compare thin detail (wires, rigging, foliage)
+  in a still hover, in slow uneven flight and in fast acro turns, against
+  the game's own camera turned at the same rates. Jagged edges, dotted
+  wires and dithered foliage mean TAA or DLSS is resetting its history, or
+  motion blur is missing (a script camera may start with none).
 - [No game UI in FPV](#no-game-ui-in-fpv), every source of it (HUD,
   subtitles, hints, objectives, notifications), and the
   [OSD disable switch](#osd-disable-switch).
@@ -2342,6 +2350,19 @@ finding it all out again.
     spot. Then move what breaks onto whatever path the game's own cameras
     use: an attached entity, or a hook in the camera update itself
     ("Better: set the camera inside the game's own camera update", above).
+  - Fast turns look aliased in any TAA, and the game's own camera hides
+    that with motion blur. A script camera may start without it: in RDR2
+    a scripted camera's motion blur is 0 until `SET_CAM_MOTION_BLUR_STRENGTH`
+    sets it, so every acro turn showed raw, dotted wires and dithered
+    trees, while turning on foot with the mouse looked fine. rdr2-fpv sets
+    0.5 every frame. To tell this from a reset, turn the game's own camera
+    at the drone's rates (30-120°/s) and compare: if it looks just as bad,
+    it is motion blur you're missing, not history thrown away. Engines that
+    work motion blur out from the camera's motion by themselves (Portal 2)
+    need nothing.
+  - An attached camera may follow only the entity's position. RDR2's
+    `ATTACH_CAM_TO_ENTITY` doesn't turn the camera with the prop, so
+    rotation stays on `SET_CAM_ROT`.
   - Rule libfpv out too: log the step of `frame.camera.position` and
     the angle between successive `forward` vectors for each displayed
     frame. Ticked once per drawn frame with that frame's time, the steps
@@ -3345,7 +3366,7 @@ scrapes don't play a sound on every contact frame).
 | Loader | ScriptHookRDR2's ASI loader. A small `.asi` owns the log, the script fiber and the DX12/Vulkan present hooks, and hot-reloads the core DLL. |
 | Script access | ScriptHookRDR2's natives, resolved by mangled name with `GetProcAddress`. Wrappers are generated from alloc8or's rdr3-nativedb-data. |
 | Coordinates | X east, Y north, Z up, metres. Heading 0 = north, counter-clockwise. |
-| Camera | A scripted camera. `SET_CAM_ROT(pitch, roll, yaw, order 2)` = Rz(yaw) Rx(pitch) Ry(roll), vertical FOV. Its position comes from an invisible prop it is attached to, not from `SET_CAM_COORD`, which resets TAA on every uneven step ([Coordinates and the camera](#coordinates-and-the-camera)). |
+| Camera | A scripted camera. `SET_CAM_ROT(pitch, roll, yaw, order 2)` = Rz(yaw) Rx(pitch) Ry(roll), vertical FOV. Its position comes from an invisible prop it is attached to, not from `SET_CAM_COORD`, which resets TAA on every uneven step, and it sets `SET_CAM_MOTION_BLUR_STRENGTH` 0.5 so turns blur as the game's own camera does ([Coordinates and the camera](#coordinates-and-the-camera)). |
 | Collision | `START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE` (map, vehicles, peds, objects; not river water or foliage). |
 | Water | Several queries in turn ([Damage](#damage)). |
 | Effects | Ragdoll and `APPLY_DAMAGE_TO_PED` with Arthur as the attacker; forces on wagons and props. The bump is an invisible light prop dropped onto the surface at the impact point, so the game's physics plays that surface's collision sound. |
