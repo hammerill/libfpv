@@ -72,6 +72,20 @@ if(EMSCRIPTEN)
 endif()
 add_test(NAME fpv_replay_tests COMMAND fpv_replay_tests)
 
+# Time on sticks, without the library: the durations' text, armed time and
+# two games adding to one shared file.
+add_executable(fpv_time_on_sticks_tests test_time_on_sticks.cpp
+  ${PROJECT_SOURCE_DIR}/src/client/util/time_on_sticks.cpp
+  ${PROJECT_SOURCE_DIR}/src/shared/util/fs.cpp ${PROJECT_SOURCE_DIR}/src/shared/util/log.cpp)
+target_include_directories(fpv_time_on_sticks_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/client
+  ${PROJECT_SOURCE_DIR}/src/shared ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/third_party)
+target_compile_features(fpv_time_on_sticks_tests PRIVATE cxx_std_17)
+target_link_libraries(fpv_time_on_sticks_tests PRIVATE Threads::Threads)
+if(EMSCRIPTEN)
+  target_link_options(fpv_time_on_sticks_tests PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1)
+endif()
+add_test(NAME fpv_time_on_sticks_tests COMMAND fpv_time_on_sticks_tests)
+
 # The client and the shared code never include Betaflight, SimITL or the
 # server's headers (docs/DECISIONS.md, D37).
 add_test(NAME license_boundary

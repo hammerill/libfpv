@@ -3533,3 +3533,29 @@ the radio in another game would otherwise fly with no way to arm the
 warhead, and only find out over the target.
 
 **Reversing it.** Don't pass the flag or make the call.
+
+### D60. Time on sticks: armed time, counted by libfpv across games
+
+F8 > About shows how long the player has flown with the drone armed, in
+this game and across every libfpv game, with the other games in a list.
+libfpv counts it itself, so every game shows it without a change to its
+integration.
+
+- **What counts:** the live drone armed, on the simulation's clock (as
+  Betaflight's armed OSD timer, the default timer 2): a pause stops it, a
+  replay doesn't count, a jump of the clock (a new simulation) of a second
+  or more is left out.
+- **Where:** `time_on_sticks.json` in the shared data folder
+  (`fpv_shared_data_dir`: `LIBFPV_DATA_DIR`, else `<user config>/libfpv`),
+  whatever `data_dir` the game passed, so games with their own folders
+  still add to one total; a browser, which has no shared folder, keeps it
+  in the game's own. Each game is an entry under its `host_name` (else
+  `host_title`, else `libfpv`) with its title and seconds.
+- **Saving:** when the drone disarms (or goes), every 30 s of flight and at
+  `fpv_global_terminate`. Each save reads the file again and adds only
+  the time not yet saved, so two games running at once both keep their
+  time; a game killed mid-flight loses at most 30 s. A file that isn't
+  readable JSON is moved aside as `time_on_sticks.broken.json`, not
+  overwritten.
+- `fpv_tests` sets `LIBFPV_DATA_DIR` to its own folder, so test flights
+  never reach the player's file.

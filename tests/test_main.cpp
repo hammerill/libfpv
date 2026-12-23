@@ -6323,6 +6323,9 @@ int main(int argc, char **argv) {
 
     testVersionAndErrors();
     testSharedDataDir();
+    // the shared folder's files (Time on sticks) in the test's folder, not
+    // the player's
+    setEnv("LIBFPV_DATA_DIR", g_dataDir.c_str());
     if (!init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1))) return 1;
 
     std::vector<Test> tests = {

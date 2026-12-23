@@ -617,12 +617,19 @@ FPV_API fpv_coord_system fpv_coords_preset(fpv_coords_preset_id preset, float up
     return c;
 }
 
-FPV_API fpv_result fpv_shared_data_dir(char *out, uint32_t outSize) {
+// fpv_shared_data_dir's folder, "" when there is none
+static std::string sharedDataDir() {
     std::string dir = envUtf8("LIBFPV_DATA_DIR");
+#if !defined(__EMSCRIPTEN__)
+    if (dir.empty() && !userConfigDir().empty()) dir = pathToUtf8(pathFromUtf8(userConfigDir()) / "libfpv");
+#endif
+    return dir;
+}
+
+FPV_API fpv_result fpv_shared_data_dir(char *out, uint32_t outSize) {
+    std::string dir = sharedDataDir();
 #if defined(__EMSCRIPTEN__)
     if (dir.empty()) return setError(FPV_ERROR_NOT_FOUND, "no shared data folder in a browser: use FPV_WEB_DATA_DIR");
-#else
-    if (dir.empty() && !userConfigDir().empty()) dir = pathToUtf8(pathFromUtf8(userConfigDir()) / "libfpv");
 #endif
     if (dir.empty()) return setError(FPV_ERROR_NOT_FOUND, "no home folder for the shared data folder");
     if (!out || outSize < dir.size() + 1)
@@ -770,6 +777,16 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     L.manualClockSet = false;
     applyRecorderSettings();
     applyControls(L.input.controls());  // libfpv's own "Save flight" with the game's
+    // Time on sticks: in the shared data folder, whatever folder the game
+    // gave, so every libfpv game adds to the same file (the game's own
+    // folder where there is no shared one: a browser)
+    {
+        std::string dir = sharedDataDir();
+        if (dir.empty()) dir = L.dataDir;
+        std::string key = !L.hostName.empty() ? L.hostName : !L.hostTitle.empty() ? L.hostTitle : "libfpv";
+        std::string title = !L.hostTitle.empty() ? L.hostTitle : !L.hostName.empty() ? L.hostName : "libfpv";
+        L.timeOnSticks.configure(pathToUtf8(pathFromUtf8(dir) / "time_on_sticks.json"), key, title);
+    }
     L.initialized = true;
     L.everInitialized = true;
     FPV_LOGI("libfpv %s ready (preset \"%s\", %s timing, configurator %s)", LIBFPV_VERSION_STRING,
@@ -787,6 +804,7 @@ FPV_API void fpv_global_terminate(void) {
     stopReplay();
     L.recorder.endFlight();  // a flight still going is saved
     L.recorder.flush();
+    L.timeOnSticks.flush();  // a flight still going is counted
     L.server->stop();
     L.droneExists = false;
     L.drone.magic = 0;

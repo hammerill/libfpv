@@ -246,6 +246,7 @@ set(LIBFPV_CLIENT_SOURCES
   src/client/replay/recorder.cpp
   src/client/replay/recording.cpp
   src/client/util/platform.cpp
+  src/client/util/time_on_sticks.cpp
   ${LIBFPV_GEN_DIR}/build_info.cpp
   ${LIBFPV_GEN_DIR}/embedded_hd_font.cpp
 )

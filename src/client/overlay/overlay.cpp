@@ -2707,6 +2707,18 @@ void Overlay::tabAbout() {
     ImGui::Spacing();
     patreonLink(m_scale);
 
+    // the drone's armed time (Betaflight's OSD armed timer), kept across
+    // every libfpv game in the shared data folder
+    sectionTitle("Time on sticks");
+    const TimeOnSticks &t = L.timeOnSticks;
+    bulletText("Across all libfpv games: %s", formatStickTime(t.allGames()).c_str());
+    bulletText("In %s: %s", t.title().c_str(), formatStickTime(t.thisGame()).c_str());
+    if (ui::collapsingHeader("Other libfpv games")) {
+        std::vector<TimeOnSticks::Game> others = t.others();
+        for (const TimeOnSticks::Game &g : others) bulletText("%s: %s", g.title.c_str(), formatStickTime(g.seconds).c_str());
+        if (others.empty()) ImGui::TextDisabled("None yet: fly in another libfpv game and it shows here.");
+    }
+
     sectionTitle("Credits and licenses");
     ImGui::TextWrapped("libfpv is free software under GPL-3.0-or-later. It embeds Betaflight, so every game mod that "
                        "includes it is distributed under GPL-3.0-compatible terms.");

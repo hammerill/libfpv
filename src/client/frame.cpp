@@ -585,6 +585,9 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     L.blackboxScratch.clear();
     L.server->takeBlackbox(L.blackboxScratch);
 
+    // Time on sticks: the live drone's armed time, never a replay's
+    L.timeOnSticks.tick(cur.active && cur.armed && !(L.replay.playing && !L.replay.ghost), cur.simTime);
+
     // A replay plays instead of the simulation (paused meanwhile, D52).
     if (L.replay.playing && !L.replay.ghost) {
         fpv_frame rf;

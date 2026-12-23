@@ -19,6 +19,7 @@
 #include "simapi/server.h"
 #include "simapi/state.h"
 #include "util/clock.h"
+#include "util/time_on_sticks.h"
 #include "video/video_link.h"
 #include "world/collision.h"
 #include "world/wind.h"
@@ -282,6 +283,9 @@ struct Lib {
     };
     std::vector<HostAction> hostActions;
     std::vector<uint32_t> clickedActions;  // oldest first
+
+    // F8 > About's "Time on sticks": armed time, here and across games
+    TimeOnSticks timeOnSticks;
 
     // flight recording and replay (src/client/replay, D52)
     Recorder recorder;
