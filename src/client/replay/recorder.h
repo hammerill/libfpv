@@ -110,7 +110,8 @@ private:
     double m_mainT0 = -1, m_videoT0 = -1;
     std::deque<rec::ChunkPtr> m_chunks;  // sealed, by time (main and video interleaved)
     std::deque<rec::MarkerRec> m_markers;
-    uint32_t m_lastVideoField = 0xffffffffu;
+    static constexpr uint32_t kNoVideoField = 0xffffffffu;  // no feed recorded, or it went off
+    uint32_t m_lastVideoField = kNoVideoField;
     uint32_t m_lastOsdRevision = 0;
     rec::OsdRec m_osd;  // the grid now, repeated at each chunk's start
     bool m_haveOsd = false;

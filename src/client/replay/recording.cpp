@@ -241,6 +241,11 @@ const rec::HostRec *Recording::hostAt(double simTime, uint32_t tag) const {
     return nullptr;
 }
 
+// The longest a recorded feed goes without a new field while it is on
+// (10 fields a second at least, VideoSpec::fieldRate), with room for a
+// slow frame.
+constexpr double kVideoGap = 0.5;
+
 bool Recording::videoAt(double simTime, rec::VideoRec &out) {
     if (m_videoChunks.empty()) return false;
     // the chunk holding simTime, or the last one before it
@@ -261,7 +266,10 @@ bool Recording::videoAt(double simTime, rec::VideoRec &out) {
         }
         if (!m_video.empty() && m_video.front().simTime <= simTime) {
             out = m_video[lastAtOrBefore(m_video, simTime)];
-            return true;
+            // A feed on records a field at least 10 times a second. Off
+            // (flags 0), or a record older than that: none. Older
+            // recordings have no record of the feed turning off.
+            return out.feed.flags && simTime - out.simTime <= kVideoGap;
         }
     }
     return false;

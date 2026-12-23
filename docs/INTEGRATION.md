@@ -63,6 +63,15 @@ Every game:
   they face, not a third-person camera, and not turned by an animation
   that watches the drone.
 - [Game controls](#game-controls) for anything the pilot does besides flying.
+- **[Replays play](#replays) in every view, whatever else the
+  integration does with them.** A game that doesn't replay its own world
+  (as the SM64 one does through `fpv_record_host_data`) still must draw
+  the replayed drone and cameras: no filter of the game's own may drop a
+  frame with `FPV_DRONE_REPLAY` set. Its `sim_time` is the recording's, so
+  a "skip until the sim clock moves past the launch" check drops every
+  frame of a flight recorded before the current launch, and the game shows
+  the live drone instead. Verify in game: land, launch a new drone, then
+  play the earlier flight in FPV, chase and LOS.
 - [Replays](#replays): replay frames drawn as replays (the game's world
   held still, no game logic on them), the drone's view on screen when one
   starts, the drone drawn for the free camera with the mouse captured for
@@ -1356,6 +1365,16 @@ if (frame.flags & FPV_DRONE_REPLAY) {
     apply_impacts_to_game(&frame);
 }
 ```
+
+Pass replay frames through every check the game makes on live ones.
+`frame.sim_time` in a replay is the recording's clock, which can be far
+behind the live one: a flight recorded before the current launch has
+older times than anything the live drone has given since. A filter such
+as "skip frames until the sim clock is 50 ms past the launch" (the stale
+first frames of [Spawning](#spawning-flights-and-the-world-around-the-drone))
+then drops the whole replay, and the screen keeps the last live frame:
+the parked drone's view, under the OSD. Apply such filters to live frames
+only (GTA SA had this: replays worked until the next launch).
 
 `FPV_DRONE_PAUSED` is set while the player pauses a replay;
 `fpv_is_paused()` stays the game's own pause.

@@ -84,7 +84,8 @@ public:
     const rec::OsdRec *osdAt(double simTime) const;
     const rec::AudioRec *audioAt(double simTime) const;
     const rec::HostRec *hostAt(double simTime, uint32_t tag) const;
-    // The video feed's field at or before simTime; false when there is none.
+    // The video feed's field at or before simTime; false when there is none
+    // (the feed was off, or turned off since that field).
     bool videoAt(double simTime, rec::VideoRec &out);
     // Impacts in (from, to], simulated time.
     template <typename F>

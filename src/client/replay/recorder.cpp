@@ -74,7 +74,7 @@ void Recorder::reset() {
     m_mainT0 = m_videoT0 = -1;
     m_chunks.clear();
     m_markers.clear();
-    m_lastVideoField = 0xffffffffu;
+    m_lastVideoField = kNoVideoField;
     m_haveOsd = false;
     m_lastAudio = -1;
     m_pendingHost.clear();
@@ -140,7 +140,8 @@ void Recorder::frame(const RecorderFrame &f) {
         m_lastOsdRevision = f.osdRevision;
         rec::record(m_main, rec::Type::Osd, m_osd);
     }
-    if (f.video && f.video->flags && f.video->field != m_lastVideoField) {
+    const bool videoOn = f.video && f.video->flags;
+    if (videoOn && f.video->field != m_lastVideoField) {
         m_lastVideoField = f.video->field;
         if (m_videoT0 < 0) m_videoT0 = t;
         rec::VideoRec v;
@@ -149,6 +150,14 @@ void Recorder::frame(const RecorderFrame &f) {
         v.linkWarning = f.videoLinkWarning;
         rec::record(m_video, rec::Type::Video, v);
         if (m_flightStart >= 0) m_flightVideo = true;
+    } else if (!videoOn && m_lastVideoField != kNoVideoField) {
+        // the feed turned off (F8 > Camera): a record that says so (flags
+        // 0), or the replay would go on with its last field, held
+        m_lastVideoField = kNoVideoField;
+        if (m_videoT0 < 0) m_videoT0 = t;
+        rec::VideoRec v;
+        v.simTime = t;
+        rec::record(m_video, rec::Type::Video, v);
     }
     if (f.impacts)
         for (const ImpactEvent &e : *f.impacts) {

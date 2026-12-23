@@ -184,6 +184,8 @@ struct FakeFlight {
     AudioParams audio;
     std::vector<ImpactEvent> impacts;
     bool cheats = false;
+    // the video feed (flags 0: off), a field a frame while it is on
+    fpv_video_feed video{};
     // Betaflight's log: this many bytes a frame while armed, all of them kept in `bbSent`
     size_t bbPerFrame = 0;
     std::string bb, bbSent;
@@ -210,6 +212,8 @@ struct FakeFlight {
             f.audio = &audio;
             f.context = &ctx;
             f.cheats = cheats;
+            if (video.flags) video.field++;
+            f.video = &video;
             bb.clear();
             if (armed && bbPerFrame) {
                 for (size_t i = 0; i < bbPerFrame; i++) bb += (char)('a' + (bbSent.size() + i) % 26);
@@ -369,6 +373,69 @@ static void testLongFlight() {
     fs::remove_all(dir);
 }
 
+// The feed turned off mid-flight (F8 > Camera): the replay has none from
+// then on, not its last field held (the game's goggles would hold its
+// picture). A file without the record of it going off (older libfpv): the
+// same, once the last field is old.
+static void testVideoTurnedOff() {
+    std::printf("video turned off\n");
+    fs::path dir = tempDir("video");
+    FakeFlight ff;
+    RecorderConfig c;
+    c.dir = dir.string();
+    ff.rec.configure(c);
+    ff.video.flags = FPV_VIDEO_FEED_RESOLUTION;
+    ff.run(3, false);
+    ff.run(3, true);  // on until 6 s
+    ff.video.flags = 0;
+    ff.run(4, true);
+    ff.run(16, false);
+    ff.rec.flush();
+    std::vector<fs::path> f = files(dir);
+    CHECK(f.size() == 1, "one flight (%zu)", f.size());
+    if (f.size() == 1) {
+        Recording r;
+        std::string error;
+        CHECK(r.load(f[0].string(), error), "it loads: %s", error.c_str());
+        rec::VideoRec v, w;
+        bool on = r.videoAt(5.0, v);
+        CHECK(on && v.feed.flags == FPV_VIDEO_FEED_RESOLUTION, "the feed while it was on");
+        bool moved = on && r.videoAt(5.5, w) && w.feed.field != v.feed.field;
+        CHECK(moved, "its fields go on");
+        CHECK(!r.videoAt(6.2, v) && !r.videoAt(9.0, v), "none once it is off");
+    }
+    // an older file: fields until 1 s, then nothing said
+    std::string raw;
+    for (int i = 0; i < 60; i++) {
+        rec::VideoRec v;
+        v.simTime = i / 60.0;
+        v.feed.flags = FPV_VIDEO_FEED_RESOLUTION;
+        v.feed.field = (uint32_t)i;
+        rec::record(raw, rec::Type::Video, v);
+    }
+    std::string samples;
+    for (int i = 0; i <= 5000; i++) {
+        PoseSample s;
+        s.simTime = i * 0.002;
+        rec::record(samples, rec::Type::Sample, s);
+    }
+    RecordingMeta m;
+    m.start = 0;
+    m.end = 10;
+    std::string path = (dir / "old.fpvrec").string();
+    CHECK(rec::writeRecording(path, metaToJson(m),
+                              {rec::packChunk(rec::ChunkKind::Main, 0, 10, samples, 3),
+                               rec::packChunk(rec::ChunkKind::Video, 0, 1, raw, 3)}),
+          "writes");
+    Recording old;
+    std::string error;
+    CHECK(old.load(path, error), "it loads: %s", error.c_str());
+    rec::VideoRec v;
+    CHECK(old.videoAt(0.5, v) && v.feed.field == 30, "its fields (%u)", v.feed.field);
+    CHECK(!old.videoAt(5.0, v), "no feed long after its last field");
+    fs::remove_all(dir);
+}
+
 static void testCleanup() {
     std::printf("size limit\n");
     fs::path dir = tempDir("cleanup");
@@ -393,6 +460,7 @@ int main() {
     testChunksAndFiles();
     testRecorderFlights();
     testLongFlight();
+    testVideoTurnedOff();
     testCleanup();
     std::printf("%s (%d failures)\n", g_failures ? "FAILED" : "all passed", g_failures);
     return g_failures ? 1 : 0;
