@@ -6384,9 +6384,12 @@ int main(int argc, char **argv) {
         {"pilot_config", testPilotConfig},
         {"video_host_raycast", testVideoHostRaycast},
         {"rc_link", testRcLink},
+        // before anything that opens the pilot view: once the goggles have
+        // come off (pilotViewUsed, kept for the process), the pilot view hint
+        // never shows again
+        {"hints", testHints},
         {"pilot_ears_y_up_right", [] { testPilotEars(FPV_COORDS_Y_UP_RIGHT_HANDED, 1); }},
         {"pilot_ears_z_up_right_in", [] { testPilotEars(FPV_COORDS_Z_UP_RIGHT_HANDED, 39.37f); }},
-        {"hints", testHints},
         {"replace_props", testReplaceProps},
         {"camera_fov", testCameraFov},
         {"chase_camera", testChaseCamera},
