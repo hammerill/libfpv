@@ -405,11 +405,15 @@ static void refreshWind(const FlightSnapshot &s, float frameDt) {
     L.server->setWind(L.windProbe.update(frameDt, s.pos, ambient, effWindStrength(), L.windSources, ray));
 }
 
-// Where the ear is when the drone is heard from the pilot: the game's
-// listener, or the pilot's head.
+// Where the ear is when the drone is heard from the pilot: in the LOS view
+// the LOS camera's eye (the pilot's eyes, whose picture it is), else the
+// game's listener (its camera in the pilot view, its pilot character in the
+// FPV and chase views), or the pilot's head.
 Vec3 earPosition() {
     Lib &L = lib();
-    return L.listenerSet ? L.listenerPos : L.pilotPos + L.gravityUp() * kPilotEarHeight;
+    Vec3 head = L.pilotPos + L.gravityUp() * kPilotEarHeight;
+    if (L.view == FPV_VIEW_LOS) return head;
+    return L.listenerSet ? L.listenerPos : head;
 }
 
 // For the sound heard from the pilot (or onboard, for the room around the

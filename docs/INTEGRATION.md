@@ -57,7 +57,11 @@ Every game:
 - [Spawning](#spawning-flights-and-the-world-around-the-drone): skip the
   first frames, spawn in front of the character.
 - [Audio](#audio) and [sound effects for the game's reactions](#sound-effects-for-the-games-reactions)
-  (launch, recall, refused, camera switch, impact bump).
+  (launch, recall, refused, camera switch, impact bump). **The ear**
+  (`fpv_audio_set_listener` every frame): the game camera in the pilot
+  view; in the FPV and chase views the character, their head and the way
+  they face, not a third-person camera, and not turned by an animation
+  that watches the drone.
 - [Game controls](#game-controls) for anything the pilot does besides flying.
 - [Replays](#replays): replay frames drawn as replays (the game's world
   held still, no game logic on them), the drone's view on screen when one
@@ -765,9 +769,11 @@ Implementing **F** is standard for every libfpv game with a character:
 - Tell libfpv: `fpv_set_view(FPV_VIEW_PILOT)` on F, and the view you go
   back to on F7 (`FPV_VIEW_FPV`, or the chase / LOS view the player had).
   The drone sound treats the pilot view like LOS (heard from the pilot, see
-  [Audio](#audio)): pass the game camera every frame with
-  `fpv_audio_set_listener(camera_position, camera_rotation)`, and
-  `fpv_audio_set_listener(NULL, NULL)` when you leave the pilot view.
+  [Audio](#audio)) from the game camera: pass it every frame with
+  `fpv_audio_set_listener(camera_position, camera_rotation)`, so the drone
+  is heard as the game hears everything else, panned where it is on the
+  screen. In the FPV and chase views pass the character instead
+  ([Audio](#audio)).
 - The character walks and drives in the pilot view. Move the pilot with it,
   `fpv_drone_set_pilot_position(drone, feet)`, so the LOS camera, the video
   range and the ear follow (also the home point, if you set it to the pilot,
@@ -1364,8 +1370,8 @@ if that is where it started.
 The game's views work as live. The pilot view (**F**, `FPV_VIEW_PILOT`)
 shows the replayed drone from the game's camera on its character, and the
 sound follows the view the game shows now, not the one recorded: onboard
-in FPV and chase, from the pilot in LOS, from the game's listener in the
-pilot view. The character is wherever the player is now, not where they
+in FPV and chase, from the pilot in LOS, from the game's listener (its
+camera) in the pilot view. The character is wherever the player is now, not where they
 stood in the flight (the LOS view uses the recorded spot). Don't do
 **Y** (move the pilot to the drone) on a replay frame: the drone there is
 a recording.
@@ -2860,11 +2866,41 @@ output device. Stop and join it before deleting the drone.
   pilot, the drone is panned to its side, the far ear hears it a little
   later and duller, and behind the ear it is a little quieter and duller.
   With 1 channel you get a mono mix (no sides); with more than 2, channels
-  3 and up are silent. With no listener set the pilot faces north (the
-  host's forward axis, see [Which way is north](#which-way-is-north)) and
-  keeps facing it: a drone to the west is heard on the left, to the east on
-  the right, to the south behind. If the game's pilot is a character facing
-  elsewhere, pass its head with `fpv_audio_set_listener` in the LOS view too.
+  3 and up are silent.
+- **The ear, by view.** Pass it every frame with
+  `fpv_audio_set_listener(position, rotation)`; what you pass depends on
+  the view:
+  - **The pilot view (F):** the game camera, the one the game hears its
+    own sounds from. The drone is heard like every other sound of the
+    game, panned where it is on the screen.
+  - **The LOS view:** nothing needed. libfpv hears from its LOS camera,
+    the pilot's own eyes (`frame.los_camera`, 1.6 m above
+    `pilot_position`, turned to the drone): the drone ahead and in the
+    middle as on the screen. Your listener is ignored there.
+  - **The FPV and chase views** (heard from the pilot only when the player
+    chose "the pilot"): the pilot character, never a camera away from
+    them, so a drone on their left is in the left ear. See below.
+
+  In the FPV and chase views the listener is:
+  - **A first-person game** (the camera is the character's eyes): where
+    its camera is when it shows the character's view.
+  - **A game played in the third person** (the camera follows the
+    character from behind, orbits them or is placed in the scene): the
+    character's head (their eyes' height above their feet) and the way
+    their body faces, level against gravity. Not the game camera: it can be
+    metres away and turned another way, and the drone would be heard from
+    there.
+  - **While an animation turns the character** to watch the drone (a pose
+    holding the radio, the head or body following it), keep the facing
+    they had before it took over, the one the player gave them. The
+    animation doesn't turn the ear: a real pilot's ears hear the drone
+    move round them as they turn their eyes after it, and a facing that
+    follows the drone keeps it centred whatever it does.
+
+  With no listener set (a pilot with no character, as in the standalone
+  example) the pilot faces north (the host's forward axis, see [Which way
+  is north](#which-way-is-north)) and keeps facing it: a drone to the west
+  is heard on the left, to the east on the right, to the south behind.
 - Call `fpv_set_view` whenever the view changes. The player chooses where
   the drone is heard from (F8 > Camera & sound): Auto (the default) hears it
   onboard in the FPV and chase views and from the pilot in the LOS and pilot
@@ -2872,15 +2908,15 @@ output device. Stop and join it before deleting the drone.
   collision as the drone: static surfaces, objects and the raycast
   callback), with Doppler, the ground's reflection and echoes. Without the
   call every view sounds onboard.
-- In the pilot view (F), pass the game camera with `fpv_audio_set_listener`
-  every frame, so the drone pans to where it is on screen.
 - **The game's own sounds from the pilot too.** While the drone is heard
   from the pilot, `frame.flags` has `FPV_DRONE_HEARD_FROM_PILOT`. Move the
   game's own listener to the pilot then, so every sound (traffic, peds,
   gunfire, explosions near the drone) is heard from where the pilot stands,
-  as for a real pilot flying something far away: at `frame.los_camera`
-  (the pilot's head, facing the drone) in the FPV and chase views. In the
-  LOS and pilot views the game's camera is already there. Back to the
+  as for a real pilot flying something far away. In the FPV and chase
+  views put it at the same ear you pass to `fpv_audio_set_listener`
+  there: the character's head, facing the way their body faces, so the
+  game's sounds and the drone are on the same sides. In the LOS and pilot
+  views the game's camera is already there. Back to the
   game's camera as soon as the flag goes. Most engines position sounds
   relative to one listener or camera; redirect that, not the render camera.
   - **If the engine has no single listener, redirect its camera reads.**
@@ -2888,8 +2924,9 @@ output device. Stop and join it before deleting the drone.
     and weather sounds are updated from many places, so there is no single
     call to wrap. gtasa-fpv points every operand in the audio code that
     reads the camera's position or matrix (85 of them, found by
-    disassembling that code) at a fake camera placed at
-    `frame.los_camera`. Check every site's bytes first and patch all of
+    disassembling that code) at a fake camera placed at that ear.
+    (It used `frame.los_camera`, the head turned to the drone; move it to
+    the character's facing.) Check every site's bytes first and patch all of
     them or none. Undo the patches when the flag goes off and when the mod
     unloads.
   - With a stand-in ([Standing in](#standing-in-for-the-drone)),

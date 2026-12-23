@@ -37,9 +37,13 @@ constexpr float kAirAbsorption = 2.0e-9f;  // dB per metre per Hz^2
 constexpr float kNoSideWithin = 1.0f;
 
 // The drone's direction for the ear (unit, the ear's frame: x right, y up, z
-// forward): the game's listener, or the pilot standing facing north.
+// forward). In the LOS view the ear is the LOS camera, the pilot's eyes
+// turned to the drone: it is ahead, in the middle as on the screen. Else the
+// game's listener (its camera in the pilot view, its pilot character in the
+// FPV and chase views), or the pilot standing facing north.
 Vec3 earDirection(Vec3 u) {
     Lib &L = lib();
+    if (L.view == FPV_VIEW_LOS) return {0, 0, 1};
     if (L.listenerSet) return rotate(conj(L.listenerRot), u);
     Vec3 fwd, right;
     pilotFacing(L.gravityUp(), fwd, right);
@@ -108,12 +112,13 @@ static Hearing hearing(Vec3 dronePos, Vec3 droneVel) {
     // Walls: a wall's mass law (TL = 20 log10(f m) - 47 dB) lets the lows
     // through and blocks the highs, and the sound that bends around an
     // edge instead (Maekawa: 10 log10(3 + 20 N) dB) also loses its highs
-    // first. One wall or building edge ~12 dB and a cutoff near 1.6 kHz,
-    // each more one less, down to a low rumble.
+    // first. One wall or building (its two faces count as two) ~6 dB and a
+    // cutoff near 5 kHz, each more a little less: a drone behind a house
+    // is still clearly heard, duller.
     float walls = pr.valid ? pr.walls : 0.0f;
-    float wallDb = 12.0f * std::log2(1.0f + walls);
+    float wallDb = 6.0f * std::log2(1.0f + walls);
     h.gain = spread * std::pow(10.0f, -wallDb / 20.0f);
-    h.wallCutoff = 20000.0f / (1.0f + 11.5f * std::pow(walls, 1.5f));
+    h.wallCutoff = 20000.0f / (1.0f + 3.0f * std::pow(walls, 1.5f));
     h.airCutoff = std::min(20000.0f, std::sqrt(3.0f / (kAirAbsorption * rr)));
     // where the drone is for the ear (the game's listener, or the pilot
     // facing north): left or right, ahead or behind
@@ -143,7 +148,9 @@ static Hearing hearing(Vec3 dronePos, Vec3 droneVel) {
         // reverberation: a room's diffuse sound hardly falls with the
         // distance, the direct sound does, so far drones sound wetter
         float wet = 0.6f * pr.enclosure + 0.15f * pr.reflectors;
-        float wallLoss = h.gain / std::max(spread, 1e-6f);
+        // the walls cost the diffuse sound less than the direct: it reaches
+        // the ear from every side, round the obstacle and through openings
+        float wallLoss = std::sqrt(h.gain / std::max(spread, 1e-6f));
         h.reverb = wet * wallLoss * std::min(1.0f, std::sqrt(kReferenceDistance / rr));
         h.reverbTime = std::clamp(pr.enclosure > 0.5f ? 0.3f + 0.04f * pr.roomSize : 0.6f, 0.3f, 2.5f);
         h.onboardReverb = 0.25f * wet;

@@ -431,15 +431,29 @@ static void sampleReplay(Recording &rec, double t, int camera, bool live, float 
             AudioParams ap = a->p;
             ap.paused = ap.paused || L.replay.paused;
             // heard as the view now says, not as it was heard in the flight:
-            // the free camera's ear; the game's listener (its pilot view) or
-            // the recorded pilot, facing north; else onboard
+            // the free camera's ear; in the LOS view its camera (the
+            // recorded pilot's eyes on the drone); the game's listener (its
+            // camera in the pilot view, its character in FPV and chase) or
+            // the recorded pilot,
+            // facing north; else onboard
             if (freeEar && L.replay.freeValid) {
                 ap.hearing = hearingAt(L.replay.freePos, L.replay.freeForward, L.replay.freeRight, pose.pos, pose.vel,
                                        a->p.hearing);
             } else if (hearsFromPilot()) {
-                Vec3 ear = L.listenerSet ? L.listenerPos : fr.pilotPos + up * kPilotEarHeight;
+                Vec3 eye = fr.pilotPos + up * kPilotEarHeight;
+                bool los = L.view == FPV_VIEW_LOS;
+                Vec3 ear = L.listenerSet && !los ? L.listenerPos : eye;
                 Vec3 fwd, right;
-                if (L.listenerSet) {
+                if (los) {
+                    fwd = normalize(pose.pos - eye, Vec3{0, 0, 1});
+                    right = cross(up, fwd);
+                    if (length2(right) < 1e-6f) {  // straight overhead: any side will do
+                        Vec3 north;
+                        pilotFacing(up, north, right);
+                    } else {
+                        right = normalize(right);
+                    }
+                } else if (L.listenerSet) {
                     fwd = rotate(L.listenerRot, Vec3{0, 0, 1});
                     right = rotate(L.listenerRot, Vec3{1, 0, 0});
                 } else {

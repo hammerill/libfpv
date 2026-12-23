@@ -5811,10 +5811,12 @@ void testHints() {
     fpv_set_view(FPV_VIEW_FPV);
 }
 
-// The ears, heard from the pilot with no listener: the pilot faces north
-// (the host's forward axis) and keeps facing it, so the side is the drone's
-// real side of the pilot, whichever way the drone points or flies. Checked
-// in two conventions (north and east are different host axes in each).
+// The ears, heard from the pilot with no listener (the pilot view, Auto
+// hearing): the pilot faces north (the host's forward axis) and keeps facing
+// it, so the side is the drone's real side of the pilot, whichever way the
+// drone points or flies. Checked in two conventions (north and east are
+// different host axes in each). In the LOS view the ear is the LOS camera,
+// the pilot's eyes turned to the drone: it is in the middle, as on screen.
 void testPilotEars(fpv_coords_preset_id preset, float upm) {
     Host h(fpv_coords_preset(preset, upm));
     fpv_global_terminate();
@@ -5829,7 +5831,7 @@ void testPilotEars(fpv_coords_preset_id preset, float upm) {
     fpv_audio_set_beep_volume(0.0f);
     fpv_audio_set_wind_noise_volume(0.0f);
     fpv_audio_set_listener(nullptr, nullptr);
-    fpv_set_view(FPV_VIEW_LOS);
+    fpv_set_view(FPV_VIEW_PILOT);
     s.arm();
     s.rc.ch[2] = -0.5f;  // about a hover: the drone stays near the spawn
     std::vector<float> buf(2400 * 2);
@@ -5875,6 +5877,18 @@ void testPilotEars(fpv_coords_preset_id preset, float upm) {
         std::printf("    %s: right - left %.1f dB\n", c.what, db);
         CHECK(l + r > 1e-6, "%s: the motors are heard (%.2e)", c.what, l + r);
         CHECK(c.side < 0 ? db < -3 : db > 3, "%s (%.1f dB)", c.what, db);
+        // the same drone from the LOS view: the eyes on it, both ears alike,
+        // even with a listener set (it is for the other views)
+        fpv_set_view(FPV_VIEW_LOS);
+        float away[3], q[4] = {0, 0, 0, 1};
+        h.pos(c.right + 50, 0, c.fwd, away);
+        fpv_audio_set_listener(away, q);
+        ears(l, r);
+        double los = 10 * std::log10((r + 1e-12) / (l + 1e-12));
+        std::printf("    %s, LOS view: right - left %.1f dB\n", c.what, los);
+        CHECK(std::fabs(los) < 1.0, "%s, LOS view: in the middle (%.1f dB)", c.what, los);
+        fpv_audio_set_listener(nullptr, nullptr);
+        fpv_set_view(FPV_VIEW_PILOT);
     }
     s.destroy();
     fpv_set_view(FPV_VIEW_FPV);

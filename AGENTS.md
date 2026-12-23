@@ -4,6 +4,18 @@
 
 # Rules for agents working on libfpv
 
+> [!CAUTION]
+> **⚠️ NEVER NAME ANYTHING `near`, `far` OR `small`. ⚠️**
+>
+> Not a variable, a parameter, a member, a lambda capture or a loop
+> counter, not in `src/`, `examples/` or `tests/`, not even "just in a
+> test". `<windows.h>` turns these words into macros, so the Windows
+> builds stop compiling while Linux builds fine. It has broken the Windows
+> build again and again, the last time in a test written right after
+> reading this file. Use `nearZ`, `away`, `little`... See
+> ["Windows macros"](#windows-macros), and build `build/win-kamikaze`
+> before calling any change done.
+
 ## Git
 
 - Never commit or push unless explicitly told to. Leave changes in the
@@ -71,8 +83,13 @@ defines lowercase macros that break ordinary identifiers in code that
 builds fine on Linux: `near`, `far`, `min`, `max`, `small`, `interface`,
 `ERROR`, `IN`, `OUT`... This has broken the Windows build more than once.
 
-- Never name a variable, parameter or member `near`, `far` or `small` (use
-  `nearZ`, `away`, `little`...), in `src/`, `examples/` and `tests/` alike.
+> [!CAUTION]
+> **⚠️ Never name a variable, parameter or member `near`, `far` or
+> `small`** (use `nearZ`, `away`, `little`...), in `src/`, `examples/`
+> and `tests/` alike. Before calling a change done, search what you added:
+> `git diff -U0 | grep -nE '^\+.*\b(near|far|small)\b'`. Every hit
+> outside a comment or string is a broken Windows build.
+
 - Nothing defines `NOMINMAX`. If `std::min`/`std::max` fail to compile
   in a file that includes a Windows header, write `(std::min)(a, b)`.
 - After touching code the Windows builds compile, build the 64-bit

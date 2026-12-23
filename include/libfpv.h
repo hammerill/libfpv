@@ -58,7 +58,7 @@
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
 #define LIBFPV_VERSION_MINOR 11
-#define LIBFPV_VERSION_PATCH 0
+#define LIBFPV_VERSION_PATCH 1
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -556,9 +556,10 @@ enum fpv_drone_flags {
     FPV_DRONE_RADIO_ACTIVE = 1u << 10,
     /* The drone is heard from the pilot (the player's "Hear the drone from"
      * setting and the view, see fpv_set_view). The game's own sounds should
-     * then be heard from the pilot too: put the game's listener at
-     * frame.los_camera (the pilot's head, facing the drone) in the FPV and
-     * chase views; in the LOS and pilot views its camera is already there.
+     * then be heard from the pilot too: in the FPV and chase views put the
+     * game's listener where fpv_audio_set_listener's ear is (the pilot
+     * character's head, facing the way their body faces); in the LOS and
+     * pilot views its camera is already there.
      * See docs/INTEGRATION.md#audio. */
     FPV_DRONE_HEARD_FROM_PILOT = 1u << 12,
     /* The frame comes from a flight recording (a replay: F8 > Replay,
@@ -1968,11 +1969,21 @@ FPV_API void fpv_audio_set_wind_noise_volume(float volume);
  * leaves it off. See docs/INTEGRATION.md#sound-effects-for-the-games-reactions. */
 FPV_API void fpv_audio_set_impact_sound(int on);
 /* The ear when the drone is heard from the pilot: host coords and rotation
- * (like a camera's); the drone is panned to where it is from there. The
- * game passes its camera in FPV_VIEW_PILOT; NULL position (the default) =
- * the pilot's head, facing north (the host's forward axis): a drone west of
- * the pilot is heard on the left, one south of them behind. A game whose
- * pilot is a character facing elsewhere passes its head here. */
+ * (like a camera's); the drone is panned to where it is from there. What
+ * the game passes depends on the view:
+ * - FPV_VIEW_PILOT: its own camera, so the drone is heard as the game hears
+ *   everything else, from where the picture is.
+ * - FPV_VIEW_FPV and FPV_VIEW_CHASE (heard from the pilot only when the
+ *   player chose "the pilot"): the pilot character, their head facing the
+ *   way their body faces, level, not a camera away from them (a
+ *   first-person game's camera is the head). While an animation turns
+ *   the character to watch the drone, the facing they had before it.
+ * - FPV_VIEW_LOS: unused, libfpv hears from its LOS camera (the pilot's
+ *   eyes turned to the drone, so it is ahead as on the screen).
+ * NULL position (the default) = 1.6 m above pilot_position, facing north
+ * (the host's forward axis), for a pilot with no character: a drone west
+ * of them is heard on the left, one south of them behind. See
+ * docs/INTEGRATION.md#audio. */
 FPV_API void fpv_audio_set_listener(const float position[3], const float rotation[4]);
 
 /* ===========================================================================

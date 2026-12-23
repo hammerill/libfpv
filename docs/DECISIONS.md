@@ -1533,8 +1533,28 @@ switching views does not click.
 
 **From the pilot.** The ear is the pilot's head (1.6 m above
 `pilot_position`, facing north) or the game's listener
-(`fpv_audio_set_listener`, its camera in the pilot view). The model, from
-the literature on outdoor sound propagation:
+(`fpv_audio_set_listener`), which the game sets by the view:
+
+- *The pilot view (F): the game's camera.* The player is back in the game,
+  which hears everything else from its camera, so the drone is heard from
+  there too: panned where it is on the screen, like any other sound of the
+  game. In a third-person game that camera is behind the character or
+  orbiting them; that is how the game sounds, and the drone fits in.
+- *The FPV and chase views, with "the pilot" chosen: the pilot character.*
+  The picture is the drone's, so no camera stands for the pilot; the ear
+  is the character's head, facing the way their body faces, so a drone on
+  their left is in the left ear. A first-person game's camera is the head,
+  so it passes that. An animation that turns the character to watch the
+  drone (SM64's Mario turns his head, then his body) doesn't turn the ear:
+  the game keeps the facing the player gave them, or the drone would be
+  centred whatever it does.
+- *The LOS view: its own camera,* whatever listener the game passes. Its
+  picture is the pilot's eyes turned to the drone (`frame.los_camera`), the
+  pilot's own first-person view, so the drone is ahead, in the middle as on
+  the screen; what the pilot hears of it is its distance, height and the
+  walls in between, not a side.
+
+The model, from the literature on outdoor sound propagation:
 
 - *Travel time and Doppler.* The drone's mono signal goes through a delay
   line (2 s, 690 m). The read point is the emission time,
@@ -1563,11 +1583,18 @@ the literature on outdoor sound propagation:
   TL = 20 log10(f m) - 47 dB, so a wall passes the bass) and around its
   edges (Maekawa's barrier diffraction, 10 log10(3 + 20 N) dB with the
   Fresnel number N = 2 delta / lambda, capped at about 25 dB in practice).
-  libfpv does not trace the edges; it takes the result: 12 log2(1 + n) dB
-  for n walls (12, 19, 24, 28 dB) and a 12 dB/octave low-pass at
-  20000 / (1 + 11.5 n^1.5) Hz (1.6 kHz, 620 Hz, 340 Hz, 220 Hz). A 5"
-  quad's blade-pass tone is around 1 kHz, so behind one wall it is muffled,
-  behind two only its rumble is left.
+  libfpv does not trace the edges; it takes the result: 6 log2(1 + n) dB
+  for n walls (6, 9.5, 12, 14 dB) and a 12 dB/octave low-pass at
+  20000 / (1 + 3 n^1.5) Hz (5 kHz, 2.1 kHz, 1.2 kHz, 770 Hz). A building
+  is two walls (its two faces), so a drone behind a house loses about
+  10 dB and its highs, keeping its blade-pass tone (around 1 kHz for a
+  5"): duller, but clearly heard. It was 12 log2(1 + n) dB and
+  20000 / (1 + 11.5 n^1.5) Hz (1.6 kHz behind one wall, 620 Hz behind a
+  building), and players heard a drone behind a single wall as nearly
+  gone: a real one isn't, as its sound bends round the edges and
+  reaches the ear off everything else around. The room's reverberation
+  loses only half the walls' dB (the square root of their gain): the
+  diffuse sound comes from every side.
 - *The ground.* The reflection off the ground under the ear (an image
   source), at half the level: a copy a little later, which comb-filters the
   direct sound and sweeps as the drone climbs or comes closer, the familiar
@@ -1578,7 +1605,11 @@ the literature on outdoor sound propagation:
   direct sound's, and so is the slap echo's.
 - *The game's own sounds.* `FPV_DRONE_HEARD_FROM_PILOT` in `frame.flags`
   says the drone is heard from the pilot, so a game can hear everything
-  else from there too (its listener at `frame.los_camera`). Then the whole
+  else from there too: in the FPV and chase views its listener at the same
+  ear as the drone's (the character's head and facing, what it passes to
+  `fpv_audio_set_listener`), so the drone and the game's sounds pan alike.
+  It was `frame.los_camera`, the head turned to the drone, which put the
+  game's sounds on other sides than the drone's. Then the whole
   scene sounds as it does to a real pilot whose drone is far away, which
   the drone alone from the pilot, over the game's sounds at the drone,
   does not.
