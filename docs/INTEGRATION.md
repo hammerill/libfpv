@@ -32,7 +32,8 @@ Every game:
   `frame.video_feed` (analog noise, digital breakup, the camera's
   resolution and aspect, the OSD in the signal). Direct3D 9 games use
   `docs/renderers/fpv_video_d3d9.h`, Direct3D 11 ones `fpv_video_d3d11.h`,
-  OpenGL ones `fpv_video_gl3.h`/`gl2.h`.
+  OpenGL ones `fpv_video_gl3.h`/`gl2.h`, included from libfpv's
+  `docs/renderers`, not copied into the game.
   Cheats off forces both effects on, so a game with cheats that skips the
   feed has a lock that does nothing.
 - [The HD OSD](#the-hd-osd): ask for `FPV_TEXTURE_OSD_FONT_HD` once and
@@ -233,6 +234,26 @@ decoded to SDR for the camera and encoded back, and the receiver's snow alone
 context's state changed: a host that draws more after it saves and restores
 it (Super Mario 64 FPV's Direct3D 11 build does). Keep the four headers'
 shaders in step.
+
+**Include these headers from libfpv; don't copy them into the game's
+tree.** Add `<libfpv>/docs/renderers` to the include path, next to
+`<libfpv>/include`, and `#include "fpv_video_d3d9.h"` (or the one you use)
+as it is:
+
+```cmake
+target_include_directories(my_mod PRIVATE "${LIBFPV_DIR}/include" "${LIBFPV_DIR}/docs/renderers")
+```
+
+A copy goes stale: every fix and new effect of the feed (the HD link's held
+frames, the analog picture's resolution, the noise pass) reaches the game
+only when someone remembers to copy the header again, and a copy of one
+version next to the `libfpv.h` of another can draw a feed the frame no
+longer describes. Included from the libfpv checkout or release the mod
+builds against, the renderer always matches that libfpv. Adapt it through
+its macros (`FPV_VIDEO_D3D11_TEXTURE_GET`, `FPV_VIDEO_D3D11_LOG`, ...), not
+by editing it; a change the game needs belongs in libfpv's header. gtasa-fpv,
+codmw2-fpv and portal-2-fpv include `fpv_video_d3d9.h` this way,
+MarbleMarcher-fpv `fpv_video_gl3.h`, and rdr2-fpv `fpv_video_d3d11.h`.
 
 Render the scene with `fov_y_degrees` as the vertical FOV at the screen's
 aspect, as usual. When the picture is 4:3, its middle is used. With the
