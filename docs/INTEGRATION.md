@@ -44,7 +44,7 @@ Every game:
   work on the drone's camera**
   ([Coordinates and the camera](#coordinates-and-the-camera)). With the
   video feed's effects off, compare thin detail (wires, rigging, foliage)
-  in a still hover, in slow uneven flight and in fast acro turns, against
+  in a still hover, in slow, uneven flight and turns and in fast acro turns, against
   the game's own camera turned at the same rates. Jagged edges, dotted
   wires and dithered foliage mean TAA or DLSS is resetting its history, or
   motion blur is missing (a script camera may start with none).
@@ -2328,41 +2328,38 @@ finding it all out again.
   drone hangs dead still. Players report it as "pixelation", and it is
   easy to blame on the video feed's noise or resolution. Turn the feed
   effects off and compare a still hover with slow flight first.
-  - In RDR2 (RAGE), TAA resets whenever a script camera's
-    `SET_CAM_COORD` step differs from the step the frame before. A
-    camera that is still, or moves by exactly the same step every frame,
-    keeps its history. A drone never moves by an even step, so the
-    flight was aliased from start to finish. What kept the history,
-    measured with a test camera: `SET_CAM_ROT` however uneven, near plane
-    and FOV changing each frame, random shake, and the same uneven
-    position given through an entity. rdr2-fpv now attaches the camera
-    (`ATTACH_CAM_TO_ENTITY`) to an invisible prop with no collision and
-    moves the prop (`SET_ENTITY_COORDS_NO_OFFSET`) each frame. Rotation,
-    FOV and near plane are still set on the camera. Its raycasts skip the
-    prop. This adds no lag: `GET_FINAL_RENDERED_CAM_COORD` matched the
-    pose set the frame before either way. GTA V's script cameras come from
-    the same engine, so check this first there (not measured).
+  - In RDR2 (RAGE), the script camera natives flag the frame as a cut.
+    `SET_CAM_COORD` and `SET_CAM_ROT` set two bits in the camera's frame
+    flags (0x40 position set, 0x80 orientation set), and the renderer
+    then draws the frame without reprojecting the TAA history and without
+    motion blur. A still camera, or a steady motion, hides it, because
+    the history lines up by chance. A drone's steps are never even, so
+    every move and every turn came out raw, even at 10°/s. Attaching the
+    camera to an entity, or pointing it at one, avoids the flag, but an
+    attached camera doesn't turn with the entity and a pointed one can't
+    roll. rdr2-fpv clears the two bits after its natives each frame,
+    except on the camera's first frames and on jumps (real cuts), and
+    the camera still takes the pose. It finds the code by a byte pattern
+    of `SET_CAM_COORD`'s handler, which gives both the handle-to-camera
+    lookup and the flags offset, and turns the fix off when the pattern
+    doesn't match. GTA V's script cameras come from the same engine, so
+    check for the same flags there first (not measured).
   - Find out which of your camera writes the engine treats as a cut
     before you build on one. Put a test camera, with no libfpv, in front of
     thin detail, and move it in controlled ways: still, steady slide,
-    steady turn, the same slide moved only on every other frame, uneven
-    turns. Compare nearest-neighbour crops of screenshots of the same
-    spot. Then move what breaks onto whatever path the game's own cameras
-    use: an attached entity, or a hook in the camera update itself
-    ("Better: set the camera inside the game's own camera update", above).
-  - Fast turns look aliased in any TAA, and the game's own camera hides
-    that with motion blur. A script camera may start without it: in RDR2
-    a scripted camera's motion blur is 0 until `SET_CAM_MOTION_BLUR_STRENGTH`
-    sets it, so every acro turn showed raw, dotted wires and dithered
-    trees, while turning on foot with the mouse looked fine. rdr2-fpv sets
-    0.5 every frame. To tell this from a reset, turn the game's own camera
-    at the drone's rates (30-120°/s) and compare: if it looks just as bad,
-    it is motion blur you're missing, not history thrown away. Engines that
-    work motion blur out from the camera's motion by themselves (Portal 2)
-    need nothing.
-  - An attached camera may follow only the entity's position. RDR2's
-    `ATTACH_CAM_TO_ENTITY` doesn't turn the camera with the prop, so
-    rotation stays on `SET_CAM_ROT`.
+    steady turn, the same slide or turn moved only on every other frame.
+    Compare nearest-neighbour crops of screenshots of the same spot. A
+    steady motion is not enough: test uneven steps. When the API marks
+    every write as a cut, find the flag (scan memory for an unusual
+    position set by the native, then a hardware data breakpoint on it
+    shows the native's handler and the camera update that copies the
+    frame on) or set the camera inside the game's own camera update
+    ("Better: set the camera inside the game's own camera update",
+    above).
+  - Motion blur comes back with the history. A script camera may start
+    without any: RDR2's has none until `SET_CAM_MOTION_BLUR_STRENGTH`
+    sets it (rdr2-fpv sets 0.25; 0.5 smears slow turns). Blur alone
+    doesn't hide the aliasing while the frames are cuts.
   - Rule libfpv out too: log the step of `frame.camera.position` and
     the angle between successive `forward` vectors for each displayed
     frame. Ticked once per drawn frame with that frame's time, the steps
@@ -3295,7 +3292,7 @@ scrapes don't play a sound on every contact frame).
   (`fpv_replay_seek`, `fpv_replay_set_paused`, `fpv_replay_stop`).
   rdr2-fpv has `recordings`, `replay <index> [seek]`, `rseek`, `rpause`
   and `rstop`. For an A/B test, give the autotest a switch for the change
-  (rdr2-fpv's `carrier 0|1`), then run the same replay and seek point
+  (rdr2-fpv's `cutfix 0|1`), then run the same replay and seek point
   with the switch off and on, taking screenshots at the same moments. Ask
   the player which flights suit the test (flight mode, place, what
   happens), or check the mode and place from a screenshot of the OSD.
@@ -3366,7 +3363,7 @@ scrapes don't play a sound on every contact frame).
 | Loader | ScriptHookRDR2's ASI loader. A small `.asi` owns the log, the script fiber and the DX12/Vulkan present hooks, and hot-reloads the core DLL. |
 | Script access | ScriptHookRDR2's natives, resolved by mangled name with `GetProcAddress`. Wrappers are generated from alloc8or's rdr3-nativedb-data. |
 | Coordinates | X east, Y north, Z up, metres. Heading 0 = north, counter-clockwise. |
-| Camera | A scripted camera. `SET_CAM_ROT(pitch, roll, yaw, order 2)` = Rz(yaw) Rx(pitch) Ry(roll), vertical FOV. Its position comes from an invisible prop it is attached to, not from `SET_CAM_COORD`, which resets TAA on every uneven step, and it sets `SET_CAM_MOTION_BLUR_STRENGTH` 0.5 so turns blur as the game's own camera does ([Coordinates and the camera](#coordinates-and-the-camera)). |
+| Camera | A scripted camera. `SET_CAM_ROT(pitch, roll, yaw, order 2)` = Rz(yaw) Rx(pitch) Ry(roll), vertical FOV. After `SET_CAM_COORD` and `SET_CAM_ROT` it clears the frame's cut flags, found by a byte pattern, so TAA and motion blur work in flight; if the pattern isn't found it falls back to an invisible carrier prop for the position. `SET_CAM_MOTION_BLUR_STRENGTH` 0.25 ([Coordinates and the camera](#coordinates-and-the-camera)). |
 | Collision | `START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE` (map, vehicles, peds, objects; not river water or foliage). |
 | Water | Several queries in turn ([Damage](#damage)). |
 | Effects | Ragdoll and `APPLY_DAMAGE_TO_PED` with Arthur as the attacker; forces on wagons and props. The bump is an invisible light prop dropped onto the surface at the impact point, so the game's physics plays that surface's collision sound. |
