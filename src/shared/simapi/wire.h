@@ -88,11 +88,9 @@ enum Op : uint16_t {
     // state
     kSnapshots,    // reply: prev, prevWall, cur, curWall, the PoseSamples since the last
     kTakeImpacts,  // reply: impacts
-#if defined(LIBFPV_KAMIKAZE)
     kSetWarhead,
     kPollDetonation,  // reply: found, event
     kDetonate,        // reply: bool
-#endif
 
     // Input connection: libfpv-server asks, the client answers.
     kInputUpdate = 200,  // HoverFeedback, wall, dt; reply: channels, radioLost

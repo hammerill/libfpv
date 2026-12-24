@@ -44,15 +44,8 @@ namespace {
 
 #if defined(_WIN32)
 const char *const kServerFile = "libfpv-server.exe";
-#if defined(LIBFPV_KAMIKAZE)
-// the runtime keeps this build's server next to the plain one (D42)
-const char *const kRuntimeServerFile = "libfpv-server-k.exe";
-#else
-const char *const kRuntimeServerFile = kServerFile;
-#endif
 #else
 const char *const kServerFile = "libfpv-server";
-const char *const kRuntimeServerFile = kServerFile;
 #endif
 
 // libfpv-server: LIBFPV_SERVER, else next to the library, else the libfpv
@@ -60,7 +53,7 @@ const char *const kRuntimeServerFile = kServerFile;
 std::string serverPath() {
     std::string p = envUtf8("LIBFPV_SERVER");
     if (!p.empty()) return p;
-    return splitBuildPath(kServerFile, kRuntimeServerFile);
+    return splitBuildPath(kServerFile);
 }
 
 std::atomic<bool> g_runtimeMissing{false};
@@ -380,7 +373,6 @@ public:
         if (wire::unpack(r, got)) out.insert(out.end(), got.begin(), got.end());
     }
 
-#if defined(LIBFPV_KAMIKAZE)
     void setWarhead(const WarheadConfig &config, bool installed, float payloadKg, float payloadDrop) override {
         post(wire::kSetWarhead, config, installed, payloadKg, payloadDrop);
     }
@@ -402,7 +394,6 @@ public:
         wire::unpack(r, done);
         return done;
     }
-#endif
 
 private:
     template <typename... T>

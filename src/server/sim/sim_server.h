@@ -86,11 +86,9 @@ public:
     void takeSamples(std::vector<PoseSample> &out) override { m_runner.takeSamples(out); }
     void takeBlackbox(std::string &out) override { m_runner.takeBlackbox(out); }
 
-#if defined(LIBFPV_KAMIKAZE)
     void setWarhead(const WarheadConfig &config, bool installed, float payloadKg, float payloadDrop) override;
     bool pollDetonation(DetonationEvent &out) override;
     bool detonate(bool evenIfSafe) override;
-#endif
 
 private:
     // Betaflight's configuration, all on the simulation thread
@@ -98,6 +96,9 @@ private:
     void applyFirstRunConfig(const DronePreset &p);
     bool syncVideoSystem(const DronePreset &p);
     void ensureEssentials(const DronePreset &p, bool reboot);
+    OsdTarget osdTarget(const DronePreset &p) const;
+    void ensureBombOsd(const DronePreset &p);
+    void forgetBombOsd(const std::string &script);
     void activateEepromFor(const DronePreset &p);
     // A quad's configuration as text next to its EEPROM (<quad>.diff.txt),
     // so a build with another EEPROM layout, or a data folder copied

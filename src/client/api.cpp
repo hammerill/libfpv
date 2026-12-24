@@ -121,7 +121,6 @@ void loadSettings() {
         if (s.replayCamera != FPV_CAMERA_FREE) s.replayCamera = FPV_CAMERA_FPV;  // 1 was the action camera
         s.freeCameraSpeed = std::clamp(j.value("freeCameraSpeed", s.freeCameraSpeed), 1.0f, 60.0f);
         s.freeMouse = std::clamp(j.value("freeMouse", s.freeMouse), 0.1f, 5.0f);
-#if defined(LIBFPV_KAMIKAZE)
         s.kamikazeArmingDelay = std::clamp(j.value("kamikazeArmingDelay", s.kamikazeArmingDelay), 0.0f, 600.0f);
         s.kamikazeMinImpactSpeed = std::clamp(j.value("kamikazeMinImpactSpeed", s.kamikazeMinImpactSpeed), 0.1f, 30.0f);
         s.kamikazePayloadKg = j.value("kamikazePayloadKg", s.kamikazePayloadKg);
@@ -144,7 +143,6 @@ void loadSettings() {
         if (bomb != j.end() && bomb->is_array())
             for (const auto &q : *bomb)
                 if (q.is_string()) s.kamikazeInstalled.push_back(q.get<std::string>());
-#endif
     } catch (const std::exception &e) {
         FPV_LOGW("settings.json ignored: %s", e.what());
     }
@@ -199,7 +197,6 @@ void saveSettings() {
     j["replayCamera"] = s.replayCamera;
     j["freeCameraSpeed"] = s.freeCameraSpeed;
     j["freeMouse"] = s.freeMouse;
-#if defined(LIBFPV_KAMIKAZE)
     j["kamikazeArmingDelay"] = s.kamikazeArmingDelay;
     j["kamikazeMinImpactSpeed"] = s.kamikazeMinImpactSpeed;
     j["kamikazePayloadKg"] = s.kamikazePayloadKg;
@@ -212,7 +209,6 @@ void saveSettings() {
     if (s.kamikazeEndingThen >= 0 && s.kamikazeEndingThen < 3) j["kamikazeEndingThen"] = thens[s.kamikazeEndingThen];
     j["kamikazeOsd"] = s.kamikazeOsd;
     j["kamikazeInstalled"] = s.kamikazeInstalled;
-#endif
     writeFileAtomic(pathFromUtf8(L.dataDir) / "settings.json", j.dump(2));
 }
 
@@ -221,6 +217,12 @@ void saveSettings() {
 const DronePreset &currentPreset() {
     Lib &L = lib();
     return L.presets[std::clamp(L.presetIndex, 0, (int)L.presets.size() - 1)];
+}
+
+OsdTarget currentOsdTarget() {
+    OsdTarget t = presetOsdTarget(currentPreset());
+    t.bomb = lib().kamikaze;
+    return t;
 }
 
 static int findPreset(const std::string &key) {
@@ -295,9 +297,7 @@ fpv_result selectPreset(const std::string &key, bool applyToFlight) {
         L.server->selectPreset(L.presets[idx]);
         syncBetaflightCameraAngle();  // the quad's own EEPROM
     }
-#if defined(LIBFPV_KAMIKAZE)
     applyKamikazeSettings();  // the bomb is per quad
-#endif
     return FPV_OK;
 }
 
@@ -435,9 +435,7 @@ void applyCheats() {
     Lib &L = lib();
     if (!L.initialized) return;
     applySimOptions();
-#if defined(LIBFPV_KAMIKAZE)
     applyKamikazeSettings();  // FPV_CHEATS_BOMB_ALWAYS
-#endif
     if (cheatsLocked()) {
         L.server->setPaused(false);  // no pause button with cheats off (the overlay hides the collision view)
     }
@@ -472,9 +470,7 @@ fpv_result resetEverything() {
     saveSettings();
     recreateEeprom(true);
     applySimOptions();
-#if defined(LIBFPV_KAMIKAZE)
     applyKamikazeSettings();
-#endif
     FPV_LOGI("reset every libfpv setting and drone to its defaults");
     return FPV_OK;
 }
@@ -582,6 +578,7 @@ FPV_API const char *fpv_result_string(fpv_result r) {
     case FPV_ERROR_PARSE: return "FPV_ERROR_PARSE";
     case FPV_ERROR_TIMEOUT: return "FPV_ERROR_TIMEOUT";
     case FPV_ERROR_INTERNAL: return "FPV_ERROR_INTERNAL";
+    case FPV_ERROR_NOT_ENABLED: return "FPV_ERROR_NOT_ENABLED";
     }
     return "FPV_ERROR_UNKNOWN";
 }
@@ -704,6 +701,14 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     L.hostTitle = cfg.host_title ? cfg.host_title : "";
     cfg.host_name = cfg.host_build = cfg.host_url = cfg.host_title = nullptr;
     L.config = cfg;
+    L.kamikaze = (cfg.flags & FPV_INIT_KAMIKAZE) != 0;
+    L.kamikazePromote = !L.kamikaze && (cfg.flags & FPV_INIT_KAMIKAZE_PROMOTE) != 0;
+    L.input.setBombSwitches(L.kamikaze);
+    if (!L.kamikaze) {  // an earlier init in this process may have had it
+        L.bombSwitchSetup = false;
+        L.cheatsFlags &= ~(uint32_t)FPV_CHEATS_BOMB_ALWAYS;
+        L.input.setBombSwitchesRequired(false);
+    }
     fs::path root = pathFromUtf8(L.dataDir);
     std::error_code ec;
     fs::create_directories(root, ec);
@@ -740,9 +745,7 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     L.world.setMaterial(0, Material{});
     L.server->worldSetMaterial(0, Material{});
     applySimOptions();
-#if defined(LIBFPV_KAMIKAZE)
     applyKamikazeSettings();
-#endif
     ServerConfig sc;
     sc.eepromDir = L.eepromDir;
     sc.preset = currentPreset();
@@ -751,6 +754,7 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     sc.configuratorPort = cfg.configurator_port;
     sc.threaded = cfg.timing == FPV_TIMING_THREAD;
     sc.simRateHz = cfg.sim_rate_hz;
+    sc.kamikaze = L.kamikaze;
     sc.autoPauseSeconds = (cfg.flags & FPV_INIT_NO_AUTO_PAUSE) ? 0.0f : cfg.auto_pause_seconds;
     L.input.setDataDir(L.dataDir);
     std::string serverError;
@@ -1262,9 +1266,7 @@ FPV_API fpv_result fpv_rc_link_get_state(fpv_rc_link_state *st) {
 FPV_API fpv_result fpv_cheats_set_support(uint32_t flags) {
     REQUIRE_INIT();
     uint32_t known = FPV_CHEATS_SUPPORTED;
-#if defined(LIBFPV_KAMIKAZE)
-    known |= FPV_CHEATS_BOMB_ALWAYS;
-#endif
+    if (L.kamikaze) known |= FPV_CHEATS_BOMB_ALWAYS;
     L.cheatsFlags = flags & known;
     applyCheats();
     FPV_LOGI("cheats: %s by the game, %s", (L.cheatsFlags & FPV_CHEATS_SUPPORTED) ? "supported" : "not supported",
@@ -1586,8 +1588,7 @@ FPV_API fpv_result fpv_cli_exec(const char *commands, char **outOutput) {
     REQUIRE_INIT();
     if (outOutput) *outOutput = nullptr;
     if (!commands) return setError(FPV_ERROR_INVALID_ARGUMENT, "commands is NULL");
-    const DronePreset &preset = currentPreset();
-    CliFilterResult f = filterCliCommands(commands, presetOsdTarget(preset));
+    CliFilterResult f = filterCliCommands(commands, currentOsdTarget());
     std::string output;
     for (auto &r : f.refused) output += "# refused: " + r + "\n";
     std::string cliOut;
@@ -1611,7 +1612,7 @@ FPV_API fpv_result fpv_import_betaflight_diff(const char *diff, char **outReport
     REQUIRE_INIT();
     if (outReport) *outReport = nullptr;
     if (!diff) return setError(FPV_ERROR_INVALID_ARGUMENT, "diff_text is NULL");
-    DiffImport imp = buildDiffImport(diff, presetOsdTarget(currentPreset()));
+    DiffImport imp = buildDiffImport(diff, currentOsdTarget());
     if (imp.applied.empty() && imp.skipped.empty())
         return setError(FPV_ERROR_PARSE, "no Betaflight CLI lines found (expected the output of `diff all`)");
     if (L.droneExists) {

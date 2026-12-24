@@ -27,19 +27,16 @@ public:
         TurtleSwitch,
         AirModeSwitch,
         OsdSwitch,
-#if defined(LIBFPV_KAMIKAZE)
         BombArmSwitch,
         ExplodeSwitch,
-#endif
         GameControl,  // the game's controls, one after the other (startControls)
         Done
     };
     // The full setup: sticks, then AUX1..6. The bomb switches (AUX7, AUX8)
-    // too with `withBombSwitches` (kamikaze builds, a game that asks for
+    // too with `withBombSwitches` (a kamikaze game that asks for
     // them: fpv_kamikaze_set_bomb_switch_setup), else never.
     void start(const RawDevice &dev, bool withBombSwitches = false);
     bool withBombSwitches() const { return m_withBomb; }
-#if defined(LIBFPV_KAMIKAZE)
     // Only the bomb arm (AUX7) and explode (AUX8) switches, on a radio set
     // up already: the other bindings of `current` stay as they are, and the
     // new switches avoid the positions they use. Merge the result with
@@ -50,7 +47,6 @@ public:
     // its other bindings. With `onlyIfFree`, a switch whose axis position or
     // button `into` uses already is left out (after a new full setup).
     static void mergeBombSwitches(DeviceMapping &into, const DeviceMapping &from, bool onlyIfFree);
-#endif
     // Only the game's controls (fpv_controls_set), each one optional, on a
     // radio set up already: the other bindings of `current` stay, and the
     // new ones avoid the positions and buttons they use. Merge the result
@@ -126,11 +122,7 @@ private:
         float value = 0;  // raw value at the detected position
     };
     bool explodeStep() const {
-#if defined(LIBFPV_KAMIKAZE)
         return m_step == Step::ExplodeSwitch;
-#else
-        return false;
-#endif
     }
     void detectAxis(const RawDevice &dev, bool allowButtons);
     bool axisUsed(int axis) const;

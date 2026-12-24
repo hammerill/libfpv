@@ -48,6 +48,11 @@ std::string g_current;
 
 void setEnv(const char *name, const char *value);  // "" removes it
 
+// The game uses the kamikaze feature (FPV_INIT_KAMIKAZE): in the kamikaze_*
+// tests, and in all of them with LIBFPV_TEST_KAMIKAZE=1.
+bool g_kamikaze = false;
+uint32_t kamikazeFlag() { return g_kamikaze ? (uint32_t)FPV_INIT_KAMIKAZE : 0u; }
+
 // the overlay's layout warnings (overlay_layout)
 std::vector<std::string> g_layoutLogs;
 std::string g_exploreDone;  // "overlay explore: done, ..." once it is
@@ -59,11 +64,11 @@ void logCb(void *, fpv_log_level level, const char *msg) {
 }
 
 struct Rc {
-    float ch[FPV_CHANNEL_COUNT];
+    float ch[FPV_INPUT_CHANNEL_COUNT];
     Rc() {
-        for (int i = 0; i < FPV_CHANNEL_COUNT; i++) ch[i] = (i == 2 || i >= 4) ? -1.0f : 0.0f;
+        for (int i = 0; i < FPV_INPUT_CHANNEL_COUNT; i++) ch[i] = (i == 2 || i >= 4) ? -1.0f : 0.0f;
     }
-    void send() { fpv_input_set_channels(ch, FPV_CHANNEL_COUNT); }
+    void send() { fpv_input_set_channels(ch, FPV_INPUT_CHANNEL_COUNT); }
 };
 
 // Simple test world in a given convention. Ground at "up" = 0 and a wall
@@ -132,11 +137,9 @@ World makeLevel(const Host &h, float size, float wallFwd) {
     return w;
 }
 
-#if defined(LIBFPV_KAMIKAZE)
 // the bomb on every spawned quad (it is saved per quad): 1 in the kamikaze
 // tests, 0 in the others, < 0 = left as the quad has it
 int g_bomb = 0;
-#endif
 
 struct Session {
     fpv_drone *drone = nullptr;
@@ -150,9 +153,7 @@ struct Session {
         d.preset = preset ? preset : "freestyler-5";
         fpv_result r = fpv_drone_create(&d, &drone);
         CHECK(r == FPV_OK, "drone_create: %s", fpv_last_error());
-#if defined(LIBFPV_KAMIKAZE)
-        if (r == FPV_OK && g_bomb >= 0) fpv_kamikaze_set_installed(g_bomb);
-#endif
+        if (r == FPV_OK && g_kamikaze && g_bomb >= 0) fpv_kamikaze_set_installed(g_bomb);
     }
     void run(float seconds, const std::function<void(float t)> &each = nullptr) {
         int n = (int)std::lround(seconds / 0.01f);
@@ -185,7 +186,7 @@ bool init(fpv_coord_system cs) {
     cfg.data_dir = g_dataDir.c_str();
     cfg.coords = cs;
     cfg.timing = FPV_TIMING_MANUAL;
-    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR;
+    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | kamikazeFlag();
     cfg.log = logCb;
     fpv_result r = fpv_global_init(&cfg);
     CHECK(r == FPV_OK, "init: %s", fpv_last_error());
@@ -328,7 +329,7 @@ struct RecordedFlight {
 };
 RecordedFlight flyAndRecord(Session &s);
 
-void testOverlayLayout() {
+void overlayLayout(uint32_t flags) {
     // the game draws the video feed: the overlay's video feed settings show
     fpv_global_terminate();
     fpv_global_config cfg;
@@ -336,7 +337,7 @@ void testOverlayLayout() {
     cfg.data_dir = g_dataDir.c_str();
     cfg.coords = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1);
     cfg.timing = FPV_TIMING_MANUAL;
-    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | FPV_INIT_VIDEO_FEED;
+    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | FPV_INIT_VIDEO_FEED | flags;
     cfg.log = logCb;
     CHECK(fpv_global_init(&cfg) == FPV_OK, "init with the video feed: %s", fpv_last_error());
     loadWorld(makeLevel(Host(cfg.coords), 100, 0));
@@ -350,19 +351,13 @@ void testOverlayLayout() {
     } const displays[] = {{1280, 720, 1.0f}, {1920, 1080, 1.5f}, {1280, 720, 1.5f}, {800, 600, 1.0f}};
     const int hints[] = {FPV_OVERLAY_NOTICE_SIGNAL_LOST, FPV_OVERLAY_NOTICE_ARMING,     FPV_OVERLAY_NOTICE_UPSIDE_DOWN,
                          FPV_OVERLAY_NOTICE_CRASHED,     FPV_OVERLAY_NOTICE_BATTERY_EMPTY, FPV_OVERLAY_NOTICE_PILOT_VIEW,
-                         FPV_OVERLAY_NOTICE_NO_RESPAWN,  FPV_OVERLAY_NOTICE_ABANDONED,     FPV_OVERLAY_NOTICE_CONFIGURATOR
-#if defined(LIBFPV_KAMIKAZE)
-                         ,
-                         FPV_OVERLAY_NOTICE_BOMB_SWITCHES
-#endif
-    };
+                         FPV_OVERLAY_NOTICE_NO_RESPAWN,  FPV_OVERLAY_NOTICE_ABANDONED,     FPV_OVERLAY_NOTICE_CONFIGURATOR,
+                         FPV_OVERLAY_NOTICE_BOMB_SWITCHES};  // the last one only shows with FPV_INIT_KAMIKAZE
     // a game with cheats (the Fly tab's checkbox; the exploration flips it,
     // so every tab is seen locked and unlocked) and the bomb switches in its
     // radio setup
     fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);
-#if defined(LIBFPV_KAMIKAZE)
-    fpv_kamikaze_set_bomb_switch_setup(1);
-#endif
+    if (flags & FPV_INIT_KAMIKAZE) fpv_kamikaze_set_bomb_switch_setup(1);
     for (const Display &d : displays) {
         g_layoutLogs.clear();
         fpv_overlay_set_display(d.w, d.h, d.scale);
@@ -421,12 +416,12 @@ void testOverlayLayout() {
     s.destroy();
     fpv_cheats_set_enabled(0);
     fpv_cheats_set_support(0);
-#if defined(LIBFPV_KAMIKAZE)
-    fpv_kamikaze_set_bomb_switch_setup(0);
-#endif
+    if (flags & FPV_INIT_KAMIKAZE) fpv_kamikaze_set_bomb_switch_setup(0);
     fpv_global_terminate();
     init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));  // as the other tests have it
 }
+// Without the kamikaze feature (its promotion's tab shows instead), and with it.
+void testOverlayLayout() { overlayLayout(g_kamikaze ? FPV_INIT_KAMIKAZE : FPV_INIT_KAMIKAZE_PROMOTE); }
 
 // Host ground at y = 50 (Y up), only through the raycast callback.
 static int raycastLedge(void *, const float o[3], const float d[3], float maxDist, fpv_raycast_hit *hit) {
@@ -1102,13 +1097,12 @@ void testFirstRunSmallAngleCameraAngle() {
           pos("osd_pilot_name_pos"));
     CHECK(pos("osd_vbat_pos") == (0x800 | 1 << 5 | 23), "voltage top right: %d", pos("osd_vbat_pos"));
     CHECK(!(pos("osd_compass_bar_pos") & 0x800), "no compass bar on 3:2");
-#if defined(LIBFPV_KAMIKAZE)
-    CHECK(pos("osd_custom_msg0_pos") == (0x800 | 3 << 5 | 10), "warhead state on row 3: %d",
-          pos("osd_custom_msg0_pos"));
-#else
-    // custom message 1 is the warhead state in kamikaze builds: hidden here
-    CHECK(!(pos("osd_custom_msg0_pos") & 0x800), "custom message 1 hidden: %d", pos("osd_custom_msg0_pos"));
-#endif
+    // custom message 1 is the warhead state: shown only in a kamikaze game
+    if (g_kamikaze)
+        CHECK(pos("osd_custom_msg0_pos") == (0x800 | 3 << 5 | 10), "warhead state on row 3: %d",
+              pos("osd_custom_msg0_pos"));
+    else
+        CHECK(!(pos("osd_custom_msg0_pos") & 0x800), "custom message 1 hidden: %d", pos("osd_custom_msg0_pos"));
 }
 
 void testSecondDroneRejected() {
@@ -2218,11 +2212,8 @@ void testOsdElementNames() {
     CHECK(elements >= 60, "the CLI lists %d OSD elements", elements);
     for (const char *must : {"osd_vbat_pos", "osd_custom_msg0_pos", "osd_custom_msg3_pos", "osd_warnings_pos"})
         CHECK(text.find(std::string(must) + " = ") != std::string::npos, "%s in the CLI", must);
-#if defined(LIBFPV_KAMIKAZE)
-    CHECK(fpv::osdElementLabel("osd_custom_msg0_pos") == "Bomb status", "custom message 1 is the bomb status");
-#else
+    CHECK(fpv::osdElementLabel("osd_custom_msg0_pos", true) == "Bomb status", "custom message 1 is the bomb status");
     CHECK(fpv::osdElementLabel("osd_custom_msg0_pos") == "Custom text 1", "custom message 1");
-#endif
     CHECK(fpv::osdElementLabel("osd_new_thing_pos") == "New thing", "fallback label");
     // position bits: HD column bit 10, other profiles and the type kept
     int p = fpv::osdPosMoved(0xC000 | 0x1000, 40, 7, fpv::osdProfileFlag(1));
@@ -2343,7 +2334,7 @@ void testRealTimeOverrun() {
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
     cfg.data_dir = g_dataDir.c_str();
-    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR;
+    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | kamikazeFlag();
     cfg.log = logCb;
     CHECK(fpv_global_init(&cfg) == FPV_OK, "threaded init: %s", fpv_last_error());
     setEnv("LIBFPV_DEBUG_STEP_COST_US", "");  // read once, at the thread's start
@@ -2381,7 +2372,7 @@ void testThreadedMode() {
     fpv_global_config_defaults(&cfg);
     cfg.data_dir = g_dataDir.c_str();
     // real device input (SDL) and the Configurator server, as in a game
-    cfg.flags = 0;
+    cfg.flags = kamikazeFlag();
     cfg.configurator_port = 5799;
     cfg.log = logCb;
     CHECK(fpv_global_init(&cfg) == FPV_OK, "threaded init: %s", fpv_last_error());
@@ -3404,7 +3395,7 @@ void testPerchMovingThreaded() {
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
     cfg.data_dir = g_dataDir.c_str();
-    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR;
+    cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | kamikazeFlag();
     cfg.log = logCb;
     CHECK(fpv_global_init(&cfg) == FPV_OK, "threaded init: %s", fpv_last_error());
     loadWorld(makeLevel(Host(cfg.coords), 100, 0));
@@ -3982,9 +3973,8 @@ void testOsdHdCanvas() {
     CHECK(pos("osd_vbat_pos") == shown(46, 2), "voltage top right, column 46: %d", pos("osd_vbat_pos"));
     CHECK(pos("osd_crosshairs_pos") == shown(25, 9), "crosshairs in the middle: %d", pos("osd_crosshairs_pos"));
     CHECK(pos("osd_warnings_pos") == shown(21, 11), "warnings two rows under them: %d", pos("osd_warnings_pos"));
-#if defined(LIBFPV_KAMIKAZE)
-    CHECK(pos("osd_custom_msg0_pos") == shown(2, 19), "warhead state bottom left: %d", pos("osd_custom_msg0_pos"));
-#endif
+    if (g_kamikaze)
+        CHECK(pos("osd_custom_msg0_pos") == shown(2, 19), "warhead state bottom left: %d", pos("osd_custom_msg0_pos"));
     // Betaflight draws past column 31: the voltage on the right
     int right = 0;
     for (int r = 0; r < 20; r++)
@@ -4329,10 +4319,18 @@ void testOsdAudioOverlay() {
     s.destroy();
 }
 
-#if defined(LIBFPV_KAMIKAZE)
-// --- kamikaze builds -----------------------------------------------------------------
+// --- the kamikaze feature -----------------------------------------------------------------
 
 constexpr int kBomb = 10, kExplode = 11;  // AUX7, AUX8
+
+int osdPosOf(const char *setting) {
+    char *o = nullptr;
+    fpv_cli_exec((std::string("get ") + setting + "\n").c_str(), &o);
+    std::string text = o ? o : "";
+    fpv_free(o);
+    size_t at = text.find(std::string(setting) + " = ");
+    return at == std::string::npos ? -1 : std::atoi(text.c_str() + at + std::strlen(setting) + 3);
+}
 
 bool osdHas(const fpv_frame &f, const char *text) {
     for (int r = 0; r < FPV_OSD_ROWS; r++) {
@@ -4385,7 +4383,7 @@ int drainDetonations(fpv_detonation *last = nullptr) {
     int n = 0;
     fpv_detonation d{};
     d.struct_size = sizeof d;
-    while (fpv_kamikaze_poll_detonation(&d)) {
+    while (fpv_kamikaze_next_detonation(&d)) {
         n++;
         if (last) *last = d;
         d.struct_size = sizeof d;
@@ -4874,10 +4872,10 @@ void testKamikazeEnding() {
               c.ending_duration == 4.0f,
           "an old host keeps the player's view and then (%u, %.1f, %u)", c.ending_view, c.ending_duration,
           c.ending_then);
-    fpv_kamikaze_config small{};
-    small.struct_size = offsetof(fpv_kamikaze_config, ending_view);
-    CHECK(fpv_kamikaze_get_config(&small) == FPV_OK && small.struct_size == offsetof(fpv_kamikaze_config, ending_view),
-          "an old host reads the old size (%u)", small.struct_size);
+    fpv_kamikaze_config older{};
+    older.struct_size = offsetof(fpv_kamikaze_config, ending_view);
+    CHECK(fpv_kamikaze_get_config(&older) == FPV_OK && older.struct_size == offsetof(fpv_kamikaze_config, ending_view),
+          "an old host reads the old size (%u)", older.struct_size);
     cfg = get();
     cfg.ending_view = 2;
     CHECK(fpv_kamikaze_set_config(&cfg) == FPV_ERROR_INVALID_ARGUMENT, "unknown view refused");
@@ -4944,7 +4942,6 @@ void testKamikazeEnding() {
     fpv_kamikaze_set_config(&cfg);
     loadWorld(makeLevel(Host(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1)), 100, 0));
 }
-#endif
 
 struct Test {
     const char *name;
@@ -5579,28 +5576,28 @@ void testCheats() {
     fpv_rc_link_get_state(&st);
     CHECK(!st.enabled, "cheats on: the player's perfect link is back");
     fpv_cheats_set_enabled(0);
-#if defined(LIBFPV_KAMIKAZE)
-    fpv_kamikaze_set_installed(0);
-    fpv_kamikaze_config k;
-    fpv_kamikaze_config_defaults(&k);
-    k.ending_view = FPV_KAMIKAZE_VIEW_CUTSCENE;
-    k.ending_then = FPV_KAMIKAZE_THEN_RESPAWN;
-    fpv_kamikaze_set_config(&k);
-    fpv_kamikaze_get_config(&k);
-    CHECK(k.ending_view == FPV_KAMIKAZE_VIEW_SIGNAL_LOST && k.ending_then == FPV_KAMIKAZE_THEN_RESPAWN,
-          "cheats off: no cutscene, the respawn stays (a new drone) (%u, %u)", k.ending_view, k.ending_then);
-    CHECK(fpv_kamikaze_is_installed() == 0, "the bomb is the player's without FPV_CHEATS_BOMB_ALWAYS");
-    fpv_cheats_set_support(FPV_CHEATS_SUPPORTED | FPV_CHEATS_BOMB_ALWAYS);
-    CHECK(fpv_kamikaze_is_installed() == 1, "FPV_CHEATS_BOMB_ALWAYS: every quad carries it");
-    fpv_cheats_set_enabled(1);
-    CHECK(fpv_kamikaze_is_installed() == 0, "cheats on: the player's choice again");
-    fpv_kamikaze_get_config(&k);
-    CHECK(k.ending_view == FPV_KAMIKAZE_VIEW_CUTSCENE && k.ending_then == FPV_KAMIKAZE_THEN_RESPAWN,
-          "cheats on: the player's ending again (%u, %u)", k.ending_view, k.ending_then);
-    fpv_kamikaze_config_defaults(&k);
-    fpv_kamikaze_set_config(&k);
-    fpv_cheats_set_enabled(0);
-#endif
+    if (g_kamikaze) {
+        fpv_kamikaze_set_installed(0);
+        fpv_kamikaze_config k;
+        fpv_kamikaze_config_defaults(&k);
+        k.ending_view = FPV_KAMIKAZE_VIEW_CUTSCENE;
+        k.ending_then = FPV_KAMIKAZE_THEN_RESPAWN;
+        fpv_kamikaze_set_config(&k);
+        fpv_kamikaze_get_config(&k);
+        CHECK(k.ending_view == FPV_KAMIKAZE_VIEW_SIGNAL_LOST && k.ending_then == FPV_KAMIKAZE_THEN_RESPAWN,
+              "cheats off: no cutscene, the respawn stays (a new drone) (%u, %u)", k.ending_view, k.ending_then);
+        CHECK(fpv_kamikaze_is_installed() == 0, "the bomb is the player's without FPV_CHEATS_BOMB_ALWAYS");
+        fpv_cheats_set_support(FPV_CHEATS_SUPPORTED | FPV_CHEATS_BOMB_ALWAYS);
+        CHECK(fpv_kamikaze_is_installed() == 1, "FPV_CHEATS_BOMB_ALWAYS: every quad carries it");
+        fpv_cheats_set_enabled(1);
+        CHECK(fpv_kamikaze_is_installed() == 0, "cheats on: the player's choice again");
+        fpv_kamikaze_get_config(&k);
+        CHECK(k.ending_view == FPV_KAMIKAZE_VIEW_CUTSCENE && k.ending_then == FPV_KAMIKAZE_THEN_RESPAWN,
+              "cheats on: the player's ending again (%u, %u)", k.ending_view, k.ending_then);
+        fpv_kamikaze_config_defaults(&k);
+        fpv_kamikaze_set_config(&k);
+        fpv_cheats_set_enabled(0);
+    }
     // the overlay with cheats locked, and the game's notice
     fpv_overlay_set_display(1280, 720, 1.0f);
     fpv_overlay_show_notice(FPV_OVERLAY_NOTICE_NO_RESPAWN);
@@ -6309,14 +6306,124 @@ void testGameControls() {
     s.destroy();
 }
 
+// A game that didn't ask for the feature, on a data folder a kamikaze game
+// used: no bomb, no switches, and the kamikaze game's choices survive it.
+void testKamikazeOff() {
+    const fpv_coord_system cs = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1);
+    const bool was = g_kamikaze;
+    const int bomb = g_bomb;
+    g_bomb = -1;  // as the quad has it
+    // a data folder no game used yet, whatever made the test's own
+    const std::string dataDir = g_dataDir;
+    g_dataDir += "/plain-first";
+    float p[3] = {0, 0, 0};
+    auto restart = [&](bool on) {
+        fpv_global_terminate();
+        g_kamikaze = on;
+        init(cs);
+        loadWorld(makeLevel(Host(cs), 100, 0));
+    };
+    // a plain game makes the quad's EEPROM: no warhead state on its OSD
+    restart(false);
+    {
+        Session s;
+        s.spawn(p);
+        s.run(0.2f);
+        s.destroy();
+    }
+    CHECK(!(osdPosOf("osd_custom_msg0_pos") & 0x800), "plain game: the element is hidden");
+    // the same quad in a kamikaze game: shown, once
+    restart(true);
+    CHECK(osdPosOf("osd_custom_msg0_pos") & 0x800, "kamikaze game: the element is shown on a plain game's EEPROM");
+    CHECK(fpv_kamikaze_set_installed(1) == FPV_OK, "install: %s", fpv_last_error());
+    fpv_kamikaze_config c;
+    fpv_kamikaze_config_defaults(&c);
+    c.payload_mass = 0.123f;
+    CHECK(fpv_kamikaze_set_config(&c) == FPV_OK, "config: %s", fpv_last_error());
+    {
+        Session s;
+        s.spawn(p);
+        s.run(1.0f);  // past Betaflight's boot logo
+        skipStats(s);
+        CHECK(osdHas(s.f, "BOMB_SAFE"), "kamikaze game: the bomb's OSD line");
+        s.destroy();
+    }
+
+    // the plain game again
+    restart(false);
+    {
+        Session s;
+        s.spawn(p);
+        s.run(1.0f);
+        skipStats(s);
+        CHECK(!fpv_kamikaze_is_installed(), "no bomb in a plain game");
+        CHECK(!osdHas(s.f, "BOMB"), "no bomb on the OSD");
+        s.rc.ch[kBomb] = 1;
+        s.rc.ch[kExplode] = 1;
+        s.run(0.3f);
+        CHECK(!std::strstr(s.f.arming_disable_text, "BOMB"), "the bomb switch blocks nothing: %s",
+              s.f.arming_disable_text);
+        takeOff(s, 0.5f);
+        CHECK(s.armed() && !(s.f.flags & FPV_DRONE_DETONATED), "it flies (%s)", s.f.arming_disable_text);
+
+        fpv_kamikaze_state k{};
+        k.struct_size = sizeof k;
+        CHECK(fpv_kamikaze_get_state(s.drone, &k) == FPV_ERROR_NOT_ENABLED, "state refused");
+        CHECK(fpv_kamikaze_set_installed(0) == FPV_ERROR_NOT_ENABLED, "install refused");
+        CHECK(fpv_kamikaze_set_config(&c) == FPV_ERROR_NOT_ENABLED, "config refused");
+        CHECK(fpv_kamikaze_get_config(&c) == FPV_ERROR_NOT_ENABLED, "reading the config refused");
+        CHECK(fpv_kamikaze_detonate(s.drone, 1) == FPV_ERROR_NOT_ENABLED, "detonation refused");
+        CHECK(fpv_kamikaze_set_bomb_switch_setup(1) == FPV_ERROR_NOT_ENABLED, "bomb switch setup refused");
+        CHECK(fpv_kamikaze_set_ending_support(1, 4, 0, 2) == FPV_ERROR_NOT_ENABLED, "ending support refused");
+        fpv_detonation d{};
+        d.struct_size = sizeof d;
+        CHECK(fpv_kamikaze_next_detonation(&d) == 0, "no detonation");
+        fpv_cheats_set_support(FPV_CHEATS_SUPPORTED | FPV_CHEATS_BOMB_ALWAYS);
+        CHECK(!fpv_kamikaze_is_installed(), "FPV_CHEATS_BOMB_ALWAYS does nothing");
+        fpv_cheats_set_support(0);
+
+        // frames of kamikaze builds before 1.13.0 (another layout)
+        for (uint32_t size : {4632u, 4872u, 4888u, 6208u}) {
+            std::vector<uint64_t> old(size / 8 + 1);
+            fpv_frame *f = reinterpret_cast<fpv_frame *>(old.data());
+            f->struct_size = size;
+            CHECK(fpv_drone_tick(s.drone, 0.01f, f) == FPV_ERROR_ABI_MISMATCH, "a %u byte frame is refused", size);
+        }
+        s.destroy();
+    }
+    // back to defaults in the plain game: the element is hidden again
+    char *o = nullptr;
+    fpv_cli_exec("defaults\nsave\n", &o);
+    fpv_free(o);
+    CHECK(!(osdPosOf("osd_custom_msg0_pos") & 0x800), "plain defaults: the element is hidden");
+
+    // the kamikaze game: everything as it was left
+    restart(true);
+    CHECK(fpv_kamikaze_is_installed(), "the quad still has its bomb");
+    c.struct_size = sizeof c;
+    CHECK(fpv_kamikaze_get_config(&c) == FPV_OK && std::fabs(c.payload_mass - 0.123f) < 1e-4f, "its payload (%.3f)",
+          c.payload_mass);
+    CHECK(osdPosOf("osd_custom_msg0_pos") & 0x800, "the element is shown after the plain game's defaults");
+    // hidden by the player: it stays hidden
+    fpv_cli_exec("set osd_custom_msg0_pos = 0\nsave\n", &o);
+    fpv_free(o);
+    restart(true);
+    CHECK(!(osdPosOf("osd_custom_msg0_pos") & 0x800), "the player's hidden element stays hidden");
+    g_bomb = bomb;
+    g_dataDir = dataDir;
+    restart(was);
+}
+
 int main(int argc, char **argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep output if a test crashes
     std::string filter = argc > 1 ? argv[1] : "";
     // tests to leave out, comma-separated (a CI job that can't run them yet)
     const char *skipEnv = std::getenv("LIBFPV_TEST_SKIP");
     std::string skip = skipEnv ? skipEnv : "";
+    const char *kamikazeEnv = std::getenv("LIBFPV_TEST_KAMIKAZE");
+    const bool allKamikaze = kamikazeEnv && std::strcmp(kamikazeEnv, "1") == 0;
     namespace fs = std::filesystem;
-    g_dataDir = (fs::temp_directory_path() / ("libfpv-test-" + std::to_string((long long)std::time(nullptr)))).string();
+    g_dataDir = (fs::temp_directory_path() / ("libfpv-test-" + std::to_string((long long)std::time(nullptr)) + (allKamikaze ? "-k" : ""))).string();
     std::string corpus = LIBFPV_TEST_DIFF_DIR;
     // tests built on one machine and run on another (CI's Windows runner)
     if (const char *dir = std::getenv("LIBFPV_TEST_DIFF_DIR")) corpus = dir;
@@ -6413,7 +6520,6 @@ int main(int argc, char **argv) {
         {"game_controls", testGameControls},
         {"replay_round_trip", testReplayRoundTrip},
         {"replay_playback", testReplayPlayback},
-#if defined(LIBFPV_KAMIKAZE)
         {"kamikaze_arming_block", testKamikazeArmingBlock},
         {"kamikaze_impact", testKamikazeImpact},
         {"kamikaze_explode_switch", testKamikazeExplodeSwitch},
@@ -6422,7 +6528,8 @@ int main(int argc, char **argv) {
         {"kamikaze_payload", testKamikazePayload},
         {"kamikaze_install", testKamikazeInstall},
         {"kamikaze_ending", testKamikazeEnding},
-#endif
+        {"kamikaze_overlay_layout", testOverlayLayout},
+        {"no_kamikaze", testKamikazeOff},
     };
     int ran = 0;
     const std::string dataRoot = g_dataDir;
@@ -6438,18 +6545,18 @@ int main(int argc, char **argv) {
         // ran before or in what order a platform lists the diff corpus.
         fpv_global_terminate();
         g_dataDir = (fs::path(dataRoot) / t.name).string();
+        const bool kamikazeTest = std::string(t.name).rfind("kamikaze", 0) == 0;
+        g_kamikaze = allKamikaze || kamikazeTest;
+        g_bomb = kamikazeTest;
         if (std::string(t.name) != "threaded" && std::string(t.name) != "perch_moving_threaded") init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
         if (fpv_is_initialized()) {
             // a plain 200 m ground in the default convention
             loadWorld(makeLevel(Host(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1)), 100, 0));
-#if defined(LIBFPV_KAMIKAZE)
             // the other tests fly a bare quad and read Betaflight's own OSD
             // (the bomb is not installed by default)
             fpv_kamikaze_config kc;
             fpv_kamikaze_config_defaults(&kc);
-            fpv_kamikaze_set_config(&kc);
-            g_bomb = std::string(t.name).rfind("kamikaze", 0) == 0;
-#endif
+            if (g_kamikaze) fpv_kamikaze_set_config(&kc);
         }
         int before = g_failures;
         auto t0 = std::chrono::steady_clock::now();

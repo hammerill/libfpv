@@ -89,7 +89,8 @@ if(NOT _old STREQUAL _content)
 endif()
 
 # Windows VERSIONINFO (src/shared/version.rc): the version as four numbers,
-# and the same version and commit the About tab shows.
+# the same version and commit the About tab shows, and the version alone
+# (the product version: SignPath wants one value in every signed file).
 if(OUT_RC)
   string(REPLACE "." "," _numbers "${VERSION}")
   set(_rc_version "${VERSION} (${FPV_HASH})")
@@ -100,6 +101,7 @@ if(OUT_RC)
 #pragma once
 #define LIBFPV_RC_VERSION_NUMBERS ${_numbers},0
 #define LIBFPV_RC_VERSION \"${_rc_version}\"
+#define LIBFPV_RC_PRODUCT_VERSION \"${VERSION}\"
 ")
   set(_old "")
   if(EXISTS "${OUT_RC}")

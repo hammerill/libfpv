@@ -111,14 +111,14 @@ std::string runtimeDirectory() {
 #endif
 }
 
-std::string splitBuildPath(const char *name, const char *runtimeName) {
+std::string splitBuildPath(const char *name) {
     std::string lib = libraryDirectory();
     std::string next = lib.empty() ? std::string(name) : pathToUtf8(pathFromUtf8(lib) / name);
     std::error_code ec;
     if (std::filesystem::exists(pathFromUtf8(next), ec)) return next;
     std::string runtime = runtimeDirectory();
     if (!runtime.empty()) {
-        std::string there = pathToUtf8(pathFromUtf8(runtime) / (runtimeName ? runtimeName : name));
+        std::string there = pathToUtf8(pathFromUtf8(runtime) / name);
         if (std::filesystem::exists(pathFromUtf8(there), ec)) return there;
     }
     return next;

@@ -381,7 +381,6 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         server.takeImpacts(impacts);
         return reply(s, op, impacts);
     }
-#if defined(LIBFPV_KAMIKAZE)
     case wire::kSetWarhead: {
         WarheadConfig c;
         bool installed = false;
@@ -399,7 +398,6 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         wire::unpack(r, evenIfSafe);
         return reply(s, op, server.detonate(evenIfSafe));
     }
-#endif
     default:
         FPV_LOGW("unknown message %u from the game's libfpv", (unsigned)op);
         return true;

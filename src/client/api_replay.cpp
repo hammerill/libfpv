@@ -159,12 +159,10 @@ void recordLiveFrame(const FlightSnapshot &cur, const fpv_frame &f, const AudioP
     ctx.osdAspect = osdAspect();
     for (int i = 0; i < 4; i++) ctx.motorPos[i] = p.physics.quadMotorPos[i];
 
-#if defined(LIBFPV_KAMIKAZE)
     static bool s_detonated = false;
     bool detonated = cur.active && cur.warhead.state == WarheadState::Detonated;
     if (detonated && !s_detonated) L.recorder.marker(FPV_MARKER_DETONATION, 0);
     s_detonated = detonated;
-#endif
 
     RecorderFrame rf;
     rf.simTime = cur.simTime;
@@ -853,6 +851,7 @@ FPV_API fpv_result fpv_replay_sample(fpv_recording *r, double time, const fpv_re
     if (!r) return setError(FPV_ERROR_INVALID_ARGUMENT, "recording is NULL");
     if (!frame || frame->struct_size < offsetof(fpv_frame, channels))
         return setError(FPV_ERROR_ABI_MISMATCH, "set frame->struct_size = sizeof(fpv_frame)");
+    if (oldKamikazeFrame(frame->struct_size)) return setError(FPV_ERROR_ABI_MISMATCH, "%s", kOldKamikazeFrame);
     if (o && o->struct_size < sizeof(fpv_replay_options))
         return setError(FPV_ERROR_INVALID_ARGUMENT, "options with struct_size set (fpv_replay_options_defaults)");
     fpv_frame f;

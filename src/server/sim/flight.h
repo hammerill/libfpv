@@ -22,9 +22,7 @@
 #include "world/wind.h"
 #include "video/video_link.h"
 #include "rc/rc_link.h"
-#if defined(LIBFPV_KAMIKAZE)
 #include "sim/kamikaze.h"
-#endif
 
 namespace fpv {
 
@@ -89,7 +87,6 @@ public:
     void setWind(WindState state);
     void addBlast(Vec3 pos, float radius);
 
-#if defined(LIBFPV_KAMIKAZE)
     Warhead &warhead() { return m_warhead; }
     // Host-requested detonation (simulation thread).
     bool detonate(bool evenIfSafe);
@@ -99,7 +96,6 @@ public:
     void setPayload(float massKg, float dropM);
     // Installs or removes the bomb (and its weight) at once. Simulation thread.
     void setBombInstalled(bool on);
-#endif
 
     double simTime() const { return m_simTime; }
     Vec3 pilotPosition() const { return m_pilotPos; }
@@ -254,14 +250,12 @@ private:
     double m_damageGraceUntil = -1;
     bool canDamage() const { return m_damage && m_simTime >= m_damageGraceUntil; }
     bool m_rcPushed = false;       // Betaflight shows our link statistics
-#if defined(LIBFPV_KAMIKAZE)
     Warhead m_warhead;
     Vec3 m_impactVel;  // velocity before the current contacts resolved
     void onDetonated();
     float m_payloadKg = -1, m_payloadDropM = -1;  // requested
     float m_payloadMass = 0;                      // effective
     Vec3 m_payloadPos;                            // body frame
-#endif
 };
 
 }  // namespace fpv

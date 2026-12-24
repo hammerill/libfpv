@@ -79,6 +79,7 @@ AudioSynth &audioSynth() {
 OsdRenderer &osdRenderer() {
     Lib &L = lib();
     if (!L.osd) L.osd = new OsdRenderer();
+    L.osd->setAimDot(L.kamikaze);
     return *L.osd;
 }
 

@@ -59,6 +59,8 @@ public:
     // (until then with the analog font, which every renderer has).
     void setHdTextureUsed() { m_hdTexture = true; }
     bool hdTextureUsed() const { return m_hdTexture; }
+    // The canvas may hold the warhead's aiming dot (FPV_INIT_KAMIKAZE).
+    void setAimDot(bool on) { m_aimDot = on; }
     // The HD size whose glyphs come closest to `cellH` pixels, without
     // being much smaller.
     const HdSize &hdSizeFor(float cellH) const;
@@ -99,6 +101,7 @@ private:
     int m_hdW = 0, m_hdH = 0;
     std::vector<HdSize> m_hdSizes;
     bool m_hdTexture = false;
+    bool m_aimDot = false;
     // a fully opaque white texel of the analog atlas: solid quads in any
     // colour (the link warning's line), sampled at its centre
     bool m_solid = false;

@@ -5,14 +5,15 @@
      sdk/. Paste this into the SignPath project as an artifact configuration
      with the slug "binaries". -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <!-- the release's version, passed by runtime.yml -->
+    <parameter name="version" required="true"/>
+  </parameters>
   <zip-file>
-    <pe-file path="runtime/*/libfpv-server.exe">
+    <pe-file path="runtime/${version}/libfpv-server.exe" product-name="libfpv" product-version="${version}">
       <authenticode-sign/>
     </pe-file>
-    <pe-file path="runtime/*/libfpv-server-k.exe">
-      <authenticode-sign/>
-    </pe-file>
-    <pe-file path="sdk/*/libfpv.dll" max-matches="unbounded">
+    <pe-file path="sdk/*/libfpv.dll" max-matches="unbounded" product-name="libfpv" product-version="${version}">
       <authenticode-sign/>
     </pe-file>
   </zip-file>

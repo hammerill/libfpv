@@ -177,8 +177,8 @@ nothing in it reaches the server), and `RemoteServer`
   latest, earlier if the game loads its world first) listens on 127.0.0.1 at a port the system picks and
   starts `libfpv-server --port <p> --token <t>` from the library's folder
   (`LIBFPV_SERVER` overrides). It opens two connections back, each with a
-  hello carrying the token and `wire::protocolId()`: the version, the
-  kamikaze option and the sizes of the structs that go as they are, so a
+  hello carrying the token and `wire::protocolId()`: the version
+  and the sizes of the structs that go as they are, so a
   server from another build is refused instead of misread. A missing or
   refused server makes `start()`, and with it `fpv_global_init`, fail with
   the reason. One server per process: like the in-process one, it keeps
@@ -288,18 +288,16 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
 * **Only 64-bit servers.** A 32-bit game's libfpv starts the
   64-bit server. The structs that go over the wire as their bytes lay out
   the same on i686 and x86_64 MinGW (checked with clang's
-  `-fdump-record-layouts` for both targets, plain and kamikaze builds: same
+  `-fdump-record-layouts` for both targets: same
   size, alignment and field offsets; everything holding a pointer or a
   container is already serialized field by field). So `protocolId()` leaves
   `sizeof(void *)` out on Windows. Elsewhere it stays in: the System V i386
   ABI aligns a `double` to 4, so `FlightSnapshot` would differ there.
-* **The kamikaze server ships too**, as `libfpv-server-k.exe` next to the
-  plain one in each version folder (from 1.2.1; the 1.2.0 folder has
-  none). The runtime workflow builds it as a third configuration. A
-  kamikaze `libfpv.dll` looks for that name in the runtime
-  (`kRuntimeServerFile`, `remote_server.cpp`), and for `libfpv-server.exe`
-  next to itself as before. The fonts and presets are shared, so kamikaze
-  mods need nothing but their DLLs and the runtime, like plain ones.
+* **One server for every game.** From 1.2.1 to 1.12.1 each version folder
+  also held `libfpv-server-k.exe`, the server of kamikaze builds, which
+  kamikaze `libfpv.dll`s looked for there. Since 1.13.0 there are no such
+  builds (D61). The installer keeps the older folders as they were
+  released, `-k` server included, for the mods built with them.
 * **The lookup** (`splitBuildPath`, `client/util/platform.cpp`), for
   `libfpv-server`, `libfpv-fonts` and `libfpv-presets` alike: the override
   variable (`LIBFPV_SERVER`, `LIBFPV_FONT_DIR`,
@@ -337,6 +335,11 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
   Foundation is wired in but stays off until the `SIGNPATH_ENABLED`
   repository variable is `true` (`tools/runtime/signpath/`). The new PE
   files are signed before the installer is built, and the installer after.
+  SignPath enforces one product name and version in every signed file, so
+  `ProductVersion` is the plain version and the commit is only in
+  `FileVersion`. A release needs signatures Windows trusts
+  (`verify-signatures`): SignPath's self-signed test certificate, used until
+  they import the real one, can't reach a release.
 
 * **Mods that use the runtime build from a release tag** (INTEGRATION.md
   and PUBLISHING.md say how). The lookup takes only the folder of the DLL's
@@ -350,8 +353,8 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
   `libfpv-server-kamikaze.exe` and pointed `LIBFPV_SERVER` at it. First
   flown in rdr2-fpv on 1.2.0: the kamikaze server from the runtime folder,
   the runtime's OSD fonts and presets, and 21 detonations and respawns in
-  one session. That proved the layout; from 1.2.1 libfpv finds
-  `libfpv-server-k.exe` itself and the workaround can go.
+  one session. That proved the layout; from 1.2.1 to 1.12.1 libfpv found
+  `libfpv-server-k.exe` itself, and since 1.13.0 one server does both (D61).
 
 **Why:** a mod for a platform that refuses executables can't ship a split
 build otherwise, and a closed-source mod must use the split build.
@@ -1369,7 +1372,7 @@ layout still exactly libfpv's default for the other system is swapped for
 it; a player's own layout is left to Betaflight, which moves what falls
 below row 12 onto it, as a real flight controller does. The F8 OSD editor
 and `fpv_osd_draw_data` (the same grid as the video feed draws it) follow
-`osdVisibleRows()`, and so does the kamikaze build's centred OSD.
+`osdVisibleRows()`, and so does the warhead's centred OSD.
 `frame.osd` stays 30×16: rows 13 to 15 are blank on NTSC.
 
 **The default layout is the maintainer's (2026-12).** A fresh EEPROM gets
@@ -1378,7 +1381,7 @@ and TX power top left, cell and pack voltage, current and mAh top right,
 the craft name and compass bar on the top row, throttle, flight mode and
 the flight's distances bottom right, the GPS speed and home arrow and
 distance bottom centre, timer 2 (total arming time) bottom right, the pilot
-name bottom centre, and the warhead state bottom left in kamikaze builds.
+name bottom centre, and the warhead state bottom left in kamikaze games (D61).
 G-force, altitude and "DISARMED" are hidden. `pilot_name` is literally
 "pilot_name", a placeholder the player replaces. Existing EEPROMs keep their
 layout.
@@ -1391,7 +1394,7 @@ RSSI dBm, LQ and TX power top left, pack voltage, current and mAh top right,
 the craft name in the corner, the flip arrow and warnings in the middle,
 throttle, flight mode and timer 2 bottom right and the pilot name bottom
 centre; cell voltage, crosshairs, compass, GPS speed, the home arrow and
-distances are hidden. In kamikaze builds the warhead state goes centred on
+distances are hidden. In kamikaze games the warhead state goes centred on
 row 3. Both layouts set the same elements, so the check on quad activation
 swaps a default layout for the camera's whenever the video system or the
 aspect changes (a `defaults` in the CLI writes the camera's one directly),
@@ -2358,7 +2361,7 @@ far exceeds 65 536 vertices, and the public `fpv_draw_cmd` indices were
 The drone's sphere layout moved from `Flight::buildShape` to
 `world/drone_shape.cpp` (`buildDroneShape`), shared by the flight model and
 the view, so the view draws exactly what collides. The flight model adds
-the cargo and, in kamikaze builds, the warhead itself; the view leaves
+the cargo and, in kamikaze games, the warhead itself; the view leaves
 those out. The setting is not saved: a player who once turned it on would
 otherwise start every session without the game's picture.
 `LIBFPV_COLLISION_VIEW=solid` (or `xray`) starts with it on. The legend
@@ -2491,7 +2494,7 @@ the repository).
   steps (`Runner::heldChannels`) give Betaflight the throttle and
   switches of the last flown step, the sticks centred, so no stick
   command (the OSD menu, a profile switch, a calibration, a save) and no
-  switch (arming, a mode, the kamikaze build's bomb) acts on a drone the
+  switch (arming, a mode, a kamikaze game's bomb) acts on a drone the
   player doesn't see. That covers a replay (goggles or free camera), the
   game's own pause (its menu walked with the sticks) and no drone (a
   character walking on them). The snapshot still carries the player's
@@ -2571,7 +2574,7 @@ builds and games that don't want them.
   1.7.2) is the first candidate: its presets, stabilization, jello, motion
   blur and renderers could come back as a plugin, working from the 500 Hz
   pose samples recordings already keep.
-- **The kamikaze feature** (D24, D29, D51; `LIBFPV_KAMIKAZE` today) could
+- **The kamikaze feature** (D24, D29, D51; an init flag today, D61) could
   become a plugin too, if that is confirmed feasible: it reaches into the
   simulation (the warhead's mass, the arm and explode switches on AUX7 and
   AUX8, the detonation and its ending, the overlay's tab), so the interface
@@ -2626,7 +2629,7 @@ Freestyler with the "HD 1080p VTX" and "HD 1080p camera".
   crosshairs in the middle with the warnings two rows under them, GPS
   speed and home bottom centre, throttle, mode, distance and timer bottom
   right, the pilot name at the bottom, and the warhead state bottom left
-  in kamikaze builds. Swapped in and out like the NTSC and wide layouts
+  in kamikaze games. Swapped in and out like the NTSC and wide layouts
   (D15) when the VTX changes.
 - **The frame.** `fpv_frame` grows `osd_canvas_cols/rows` and
   `osd_canvas` (60×22, stride `FPV_OSD_MAX_COLS`) at its end; `osd` keeps
@@ -3313,21 +3316,18 @@ Betaflight's timing everywhere (RX then ran at 8 kHz) and was not
 evaluated beyond that, so it was not kept. Patch 0005 fixes the part that
 was wrong rather than late.
 
-## Kamikaze builds
+## Kamikaze
 
-### D24. Warhead, bomb arm and explode switches (`LIBFPV_KAMIKAZE`)
+### D24. Warhead, bomb arm and explode switches
 
-Kamikaze (strike) FPV is a separate build, `-DLIBFPV_KAMIKAZE=ON`, off by
-default. Without it nothing changes: no new symbols, no new channels, same
-header (the kamikaze declarations sit behind `#if defined(LIBFPV_KAMIKAZE)`),
-same behaviour. The option is a PUBLIC compile definition of `libfpv::fpv`,
-so hosts linking through CMake see the API automatically. A host built
-with it against a library built without it fails to link or to resolve
-`fpv_kamikaze_*`, which is the feature check.
+Kamikaze (strike) FPV is off by default, and a game turns it on with
+`FPV_INIT_KAMIKAZE`. Until 1.13.0 it was a separate build,
+`-DLIBFPV_KAMIKAZE=ON`; D61 says why that changed. "Kamikaze builds" in
+the older entries are what is now a game with the flag.
 
 **Installed or not.** The bomb is a per-quad choice, off by default:
 `fpv_kamikaze_set_installed` or the overlay's "Bomb installed" (F8 >
-Fly). Uninstalled, the drone is the plain quad of other builds: no
+Fly). Uninstalled, the drone is the plain quad of other games: no
 payload weight or collision sphere, no warhead OSD, and `Warhead` ignores
 AUX7 and AUX8 (it does not hold AUX1, reports both switches off, and
 neither the switches nor `fpv_kamikaze_detonate` can fire it). The flag
@@ -3342,8 +3342,7 @@ can by calling `fpv_kamikaze_set_installed` at spawn. Installing or removing it 
 on must be cycled), except on a wreck, which stays one until repaired.
 
 **Switches.** AUX7 is the bomb arm switch and AUX8 the explode switch.
-`FPV_CHANNEL_COUNT` becomes 12 and `fpv_frame.channels` grows at its end,
-the same `struct_size`-safe way as in D23. Betaflight receives both
+They are channels 11 and 12 inside libfpv; the public frame keeps 10 (D61). Betaflight receives both
 channels like any other (the Configurator's Receiver tab shows them) but
 has no mode on them: on real strike drones the firing board, not the
 flight controller, reads them. The radio wizard adds both steps after the
@@ -3408,8 +3407,8 @@ their own static only while the noise is off (the default). Games can still draw
 OSD with `FPV_KAMIKAZE_NO_OSD`. `fpv_drone_repair` is the new drone with a
 new, safe warhead. libfpv never respawns on its own: whether the game
 cuts to a cutscene, respawns at once, or leaves the pilot on static until
-they take the next drone is the game's choice (INTEGRATION.md, "Kamikaze
-builds"). Detonations are queued (`fpv_kamikaze_poll_detonation`, up to
+they take the next drone is the game's choice (INTEGRATION.md,
+"Kamikaze"). Detonations are queued (`fpv_kamikaze_next_detonation`, up to
 16) rather than put in `fpv_frame`, so frames keep their layout and a
 host polling less often loses nothing.
 
@@ -3437,16 +3436,16 @@ then layers it like any element, as the pilot name became one after
 patch 0003. The text is centred in a 10-character field so it stays put as
 it changes, the field defaults to columns 0..9 of the bottom row, or
 columns 10..19 of row 3 with a 3:2 camera's layout (it was there on every
-camera until the default layout became the maintainer's own, D15), and EEPROM upgrade `bomb-osd-4` shows it there unless the player
-already placed it. Plain builds set the element's host text to "" every
+camera until the default layout became the maintainer's own, D15), and libfpv shows it there once per EEPROM unless the player
+already placed it (D61). Without a bomb the element's host text is "" every
 step: the players' data folder is shared between games, so an EEPROM a
-kamikaze build set up can show the element in a plain one, where it would
+kamikaze game set up can show the element in a plain one, where it would
 otherwise draw Betaflight's own message.
 Blinking is 1 Hz because Betaflight redraws the simulated OSD only every
 ~0.3 s. After the blast libfpv blanks the grid itself. Both can be
 turned off (`FPV_KAMIKAZE_NO_OSD`) for games that draw their own, and
-since Betaflight's `osd_revision` cannot see the blanked grid, kamikaze
-builds count revisions of the composed grid instead.
+since Betaflight's `osd_revision` cannot see the blanked grid, libfpv
+counts revisions of the composed grid instead.
 
 **Payload.** The warhead is real weight. Its mass is added to the quad's
 in SimITL, its inertia is added as a point mass `drop` below the centre
@@ -3465,8 +3464,9 @@ only a number libfpv stores for the game: the game times its own
 cutscene or static, so it can still pick any ending, and the player tunes
 one slider for every game. D29 turned it into three options.
 
-Tests: `kamikaze_*` in `fpv_tests` (only in kamikaze builds; the other
-tests run there without the bomb installed, since they check a bare quad
+Tests: `kamikaze_*` in `fpv_tests` (they pass the flag; the other
+tests run without it, and with `LIBFPV_TEST_KAMIKAZE=1` a second time with
+it but without the bomb installed, since they check a bare quad
 and Betaflight's own OSD), the wizard test with both switches (their own
 setup since D29),
 and `fpv_standalone --kamikaze-demo`, which flies a scripted strike in the
@@ -3499,8 +3499,8 @@ nothing from the game and are always allowed. The new fields come after
 `ending_duration`, so an older host (a smaller `struct_size`) keeps the
 player's choice, as with the duration.
 
-All kamikaze settings moved from F8 > Fly to a "Kamikaze" tab (compiled
-only in kamikaze builds). The bomb switches left the main radio setup:
+All kamikaze settings moved from F8 > Fly to a "Kamikaze" tab (shown
+only in kamikaze games). The bomb switches left the main radio setup:
 it asked for them only with the bomb installed, so a player who set up
 the radio first and installed the bomb later had to redo the whole radio.
 The tab has its own setup for AUX7 and AUX8 on a radio that is set up
@@ -3517,7 +3517,7 @@ a held view, an early respawn cancelling the timer and 0 s with Nothing.
 
 ### D51. Cheats in strike games; bomb switches in the general radio setup
 
-**Decision.** In kamikaze builds, cheats off also removes the ending's
+**Decision.** In kamikaze games, cheats off also removes the ending's
 cutscene view (read as signal lost). The ending's respawn stays: the blast
 spent the drone, so the one that follows is new, not repaired (changed
 2026-12-08 at the maintainer's request; it was taken away at first, read as
@@ -3533,6 +3533,61 @@ the radio in another game would otherwise fly with no way to arm the
 warhead, and only find out over the target.
 
 **Reversing it.** Don't pass the flag or make the call.
+
+### D61. Kamikaze is an init flag, not a build
+
+**Decision.** Since 1.13.0 every libfpv contains the kamikaze feature,
+hidden and off. A game turns it on with `FPV_INIT_KAMIKAZE`, and the tab
+that promotes a Kamikaze version with `FPV_INIT_KAMIKAZE_PROMOTE`. The
+CMake options `LIBFPV_KAMIKAZE` and `LIBFPV_KAMIKAZE_PROMOTE` do nothing but
+warn, and the runtime no longer has a `-k` server.
+
+**Why.** A second build meant a second DLL, a second server in the runtime,
+a second CI configuration and a second `fpv_frame` layout. A game compiled
+for one kind and loaded with the other misread every field after
+`channels`, with no error. The code costs about 90 KB.
+
+**The frame.** `fpv_frame.channels` stays at 10 (AUX6), byte for byte the
+plain builds' frame, so existing plain games keep working and the version is
+a minor one with the same `LIBFPV_ABI_VERSION`. Inside, `kChannelCount` is
+always 12. The bomb switches are in `fpv_kamikaze_state`.
+
+**Old kamikaze games** must not run on it with their longer frame:
+
+- `fpv_kamikaze_poll_detonation` is now `fpv_kamikaze_next_detonation`,
+  with no alias. The check INTEGRATION.md had games make looked for the old
+  name, so an old kamikaze game refuses the new DLL, and an old plain game,
+  which refused DLLs that had it, accepts it.
+- `fpv_drone_tick` and `fpv_replay_sample` refuse the old kamikaze frames'
+  sizes (4632, 4872, 4888, 6208). 1.10.0's was 6200 bytes, the size of the
+  plain frame since 1.11.0, so that one can't be told apart. A
+  `static_assert` keeps a grown `fpv_frame` off the refused sizes.
+
+**Off means off** (`Lib::kamikaze`):
+
+- The input holds AUX7 and AUX8 low, whatever is mapped, pressed or sent.
+- `kamikazeInstalledOnCurrent()` is false, so `applyKamikazeSettings` takes
+  the bomb off at init. That matters when a process terminates with it and
+  starts again without: `Flight` outlives both.
+- The settings and the radio's bomb switches are still loaded and saved, as
+  the data folder is shared with kamikaze games. A radio setup in a plain
+  game may use their switches for something else.
+
+**The OSD element.** An EEPROM may be made by a plain game and flown later
+in a kamikaze one, so showing the "Bomb status" element can't be a step of
+the upgrade chain (it was `bomb-osd-4`, whose name stays in the list for
+the EEPROMs marked with it). `SimServer::ensureBombOsd` shows it the first
+time a game with the flag flies the EEPROM, and notes that in
+`<eeprom>.bomb-osd`, so a player who hides it later keeps it hidden. A
+plain game's `defaults` or diff import hides it and removes the note. An
+EEPROM from an older kamikaze build has no note: if its player had hidden
+the element, it shows once more.
+
+Tests: `no_kamikaze` in `fpv_tests` goes plain, kamikaze, plain and
+kamikaze again on one data folder.
+
+**Reversing it.** Put the code behind a CMake option again, but keep the
+one frame layout.
 
 ### D60. Time on sticks: armed time, counted by libfpv across games
 

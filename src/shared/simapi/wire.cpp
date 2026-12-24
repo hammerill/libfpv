@@ -8,10 +8,7 @@ namespace fpv {
 namespace wire {
 
 std::string protocolId() {
-    std::string id = "libfpv-wire 6 " LIBFPV_VERSION_STRING;
-#if defined(LIBFPV_KAMIKAZE)
-    id += " k";
-#endif
+    std::string id = "libfpv-wire 7 " LIBFPV_VERSION_STRING;
     // The structs that go as they are must have the same layout on both ends.
     // On Windows a 32-bit game's libfpv talks to the 64-bit libfpv-server:
     // the Windows ABI lays these structs out the same in both (D42). The
@@ -69,27 +66,23 @@ void put(Writer &w, const DronePreset &p) {
          p.frameHarmonic1Freq, p.frameHarmonic2Amp, p.frameHarmonic2Freq, p.motorImbalance, p.maxGroundEffectDist,
          p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.camera,
          p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
-#if defined(LIBFPV_KAMIKAZE)
     pack(w, p.payloadMass, p.payloadDrop);
-#endif
 }
 void get(Reader &r, DronePreset &p) {
     unpack(r, p.name, p.fileName, p.description, p.physics, p.gyroBaseNoiseAmp, p.gyrobaseNoiseFreq, p.frameHarmonic1Amp,
            p.frameHarmonic1Freq, p.frameHarmonic2Amp, p.frameHarmonic2Freq, p.motorImbalance, p.maxGroundEffectDist,
            p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.camera,
          p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
-#if defined(LIBFPV_KAMIKAZE)
     unpack(r, p.payloadMass, p.payloadDrop);
-#endif
 }
 
 void put(Writer &w, const ServerConfig &c) {
     pack(w, c.eepromDir, c.preset, c.defaultDiff, c.configurator, c.configuratorPort, c.threaded, c.simRateHz,
-         c.autoPauseSeconds);
+         c.autoPauseSeconds, c.kamikaze);
 }
 void get(Reader &r, ServerConfig &c) {
     unpack(r, c.eepromDir, c.preset, c.defaultDiff, c.configurator, c.configuratorPort, c.threaded, c.simRateHz,
-           c.autoPauseSeconds);
+           c.autoPauseSeconds, c.kamikaze);
 }
 
 void put(Writer &w, const WindState &s) { pack(w, s.on, s.mean, s.convection, s.sigma, s.lengthScale, s.sources); }

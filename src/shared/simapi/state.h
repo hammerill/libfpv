@@ -11,9 +11,7 @@
 #include "libfpv.h"
 #include "input/channels.h"
 #include "rc/rc_link.h"
-#if defined(LIBFPV_KAMIKAZE)
 #include "simapi/kamikaze_state.h"
-#endif
 
 namespace fpv {
 
@@ -66,10 +64,8 @@ struct FlightSnapshot {
     uint32_t teleports = 0;
     int lastPortal = -1;  // link * 2 + the side entered, of the last portal pass
     uint32_t portalPasses = 0;
-#if defined(LIBFPV_KAMIKAZE)
     WarheadSnapshot warhead;
     float payloadMass = 0, totalMass = 0;  // kg
-#endif
 };
 
 // The drone's state at one simulation step, for the flight recorder

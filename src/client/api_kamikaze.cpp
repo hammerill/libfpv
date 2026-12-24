@@ -1,5 +1,6 @@
-// libfpv - C API of kamikaze builds (LIBFPV_KAMIKAZE): warhead state,
-// detonation events, host detonation and configuration.
+// libfpv - C API of the kamikaze feature (FPV_INIT_KAMIKAZE): warhead state,
+// detonation events, host detonation and configuration. Everything here is
+// refused or empty in a game that did not ask for it.
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,10 @@ void put3(float out[3], Vec3 v) {
     out[0] = v.x;
     out[1] = v.y;
     out[2] = v.z;
+}
+
+fpv_result notEnabled() {
+    return setError(FPV_ERROR_NOT_ENABLED, "pass FPV_INIT_KAMIKAZE in fpv_global_config.flags");
 }
 
 }  // namespace
@@ -48,6 +53,7 @@ uint32_t kamikazeThenMask() {
 
 bool kamikazeInstalledOnCurrent() {
     Lib &L = lib();
+    if (!L.kamikaze) return false;  // whatever a kamikaze game saved
     if (kamikazeBombForced()) return true;
     if (L.presets.empty()) return false;
     const auto &on = L.settings.kamikazeInstalled;
@@ -81,6 +87,7 @@ FPV_API fpv_result fpv_kamikaze_get_state(fpv_drone *d, fpv_kamikaze_state *stat
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
+    if (!L.kamikaze) return notEnabled();
     if (!d || d != &L.drone || !L.droneExists) return setError(FPV_ERROR_INVALID_ARGUMENT, "invalid or deleted drone handle");
     if (!state || state->struct_size < offsetof(fpv_kamikaze_state, flags))
         return setError(FPV_ERROR_ABI_MISMATCH, "set state->struct_size = sizeof(fpv_kamikaze_state)");
@@ -107,10 +114,10 @@ FPV_API fpv_result fpv_kamikaze_get_state(fpv_drone *d, fpv_kamikaze_state *stat
     return FPV_OK;
 }
 
-FPV_API int fpv_kamikaze_poll_detonation(fpv_detonation *out) {
+FPV_API int fpv_kamikaze_next_detonation(fpv_detonation *out) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
-    if (!out || out->struct_size < offsetof(fpv_detonation, material)) return 0;
+    if (!L.kamikaze || !out || out->struct_size < offsetof(fpv_detonation, material)) return 0;
     DetonationEvent e;
     if (!L.server->pollDetonation(e)) return 0;
     const CoordConverter &cv = L.conv;
@@ -134,6 +141,7 @@ FPV_API fpv_result fpv_kamikaze_set_installed(int installed) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
+    if (!L.kamikaze) return notEnabled();
     // the player's own choice per quad (kept while cheats force the bomb on)
     auto &on = L.settings.kamikazeInstalled;
     const std::string &quad = currentPreset().fileName;
@@ -157,6 +165,7 @@ FPV_API fpv_result fpv_kamikaze_detonate(fpv_drone *d, int evenIfSafe) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
+    if (!L.kamikaze) return notEnabled();
     if (!d || d != &L.drone || !L.droneExists) return setError(FPV_ERROR_INVALID_ARGUMENT, "invalid or deleted drone handle");
     bool done = L.server->detonate(evenIfSafe != 0);
     return done ? FPV_OK : setError(FPV_ERROR_NOT_FOUND, "the warhead is not live (or already exploded, or not installed)");
@@ -182,6 +191,7 @@ FPV_API fpv_result fpv_kamikaze_set_config(const fpv_kamikaze_config *in) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
+    if (!L.kamikaze) return notEnabled();
     if (!in) return setError(FPV_ERROR_INVALID_ARGUMENT, "config is NULL");
     fpv_kamikaze_config c;
     fpv_kamikaze_config_defaults(&c);
@@ -230,6 +240,7 @@ FPV_API fpv_result fpv_kamikaze_get_config(fpv_kamikaze_config *out) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
+    if (!L.kamikaze) return notEnabled();
     if (!out || out->struct_size < offsetof(fpv_kamikaze_config, flags))
         return setError(FPV_ERROR_ABI_MISMATCH, "set config->struct_size = sizeof(fpv_kamikaze_config)");
     const Settings &s = L.settings;
@@ -254,6 +265,7 @@ FPV_API fpv_result fpv_kamikaze_set_bomb_switch_setup(int in) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
+    if (!L.kamikaze) return notEnabled();
     L.bombSwitchSetup = in != 0;
     L.input.setBombSwitchesRequired(L.bombSwitchSetup);
     return FPV_OK;
@@ -264,6 +276,7 @@ FPV_API fpv_result fpv_kamikaze_set_ending_support(uint32_t viewMask, uint32_t t
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (!L.initialized) return setError(FPV_ERROR_NOT_INITIALIZED, "call fpv_global_init first");
+    if (!L.kamikaze) return notEnabled();
     // signal lost and "nothing" need nothing from the game: always possible
     viewMask = (viewMask & 0x3u) | (1u << FPV_KAMIKAZE_VIEW_SIGNAL_LOST);
     thenMask = (thenMask & 0x7u) | (1u << FPV_KAMIKAZE_THEN_NOTHING);

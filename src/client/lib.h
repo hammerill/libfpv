@@ -97,7 +97,6 @@ struct Settings {
     int replayCamera = FPV_CAMERA_FPV;
     float freeCameraSpeed = 10;  // m/s at full stick (the replay's free camera)
     float freeMouse = 1;         // its mouse look, x 0.003 rad a pixel
-#if defined(LIBFPV_KAMIKAZE)
     // fpv_kamikaze_config, internal units (seconds, m/s, kg, metres)
     float kamikazeArmingDelay = 0.0f, kamikazeMinImpactSpeed = 0.25f;
     float kamikazePayloadKg = -1.0f, kamikazePayloadDrop = -1.0f;  // < 0 = automatic
@@ -109,7 +108,6 @@ struct Settings {
     // file names of the quads (presets) that carry the bomb
     // (fpv_kamikaze_set_installed, overlay); none by default
     std::vector<std::string> kamikazeInstalled;
-#endif
 };
 
 struct Lib {
@@ -220,10 +218,14 @@ struct Lib {
 
     // cheats (fpv_cheats_set_support): fpv_cheats_flags, 0 = the game has none
     uint32_t cheatsFlags = 0;
-#if defined(LIBFPV_KAMIKAZE)
+    // the game uses the kamikaze feature (FPV_INIT_KAMIKAZE); without it
+    // everything about it is off and hidden
+    bool kamikaze = false;
+    // no kamikaze, but a tab that points to the mod's Kamikaze version
+    // (FPV_INIT_KAMIKAZE_PROMOTE)
+    bool kamikazePromote = false;
     // the full radio setup asks for the bomb switches (fpv_kamikaze_set_bomb_switch_setup)
     bool bombSwitchSetup = false;
-#endif
 
     // the view the game shows (fpv_set_view) and the ear for hearing the
     // drone from the pilot (fpv_audio_set_listener), internal frame
@@ -244,7 +246,7 @@ struct Lib {
     } hearingProbe;
 
     // FPV_DRONE_RADIO_ACTIVE: channels at the last movement, and its time
-    float radioRest[FPV_CHANNEL_COUNT] = {};
+    float radioRest[kChannelCount] = {};
     double radioMovedAt = -1e9;
 
     // the goggles' feed: fading, sync, the per-line table (host thread)
@@ -324,11 +326,9 @@ struct Lib {
     OsdRenderer *osd = nullptr;
     AudioSynth *audio = nullptr;
 
-#if defined(LIBFPV_KAMIKAZE)
     // the endings the host can do and its defaults (fpv_kamikaze_set_ending_support)
     uint32_t kamikazeViewMask = 0x3, kamikazeThenMask = 0x7;
     uint32_t kamikazeDefaultView = 0, kamikazeDefaultThen = 0;  // SIGNAL_LOST, RESPAWN
-#endif
     // the OSD the frame shows (host thread): last composed canvas (the
     // warhead's, the goggles' over a digital link) and its revision
     uint8_t shownOsd[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS] = {};
@@ -377,12 +377,19 @@ void applySurfaceMoves(double frameDt, bool frame);
 fpv_result setError(fpv_result r, const char *fmt, ...);
 void clearError();
 
+// `size` is the fpv_frame of a game built for a kamikaze libfpv before 1.13.0
+// (another layout), and the error to give it (frame.cpp).
+bool oldKamikazeFrame(uint32_t size);
+extern const char *const kOldKamikazeFrame;
+
 // Settings persistence (data dir/settings.json)
 void loadSettings();
 void saveSettings();
 
 // Preset handling, called with the API mutex held.
 const DronePreset &currentPreset();
+// presetOsdTarget, with the warhead state's element in a kamikaze game.
+OsdTarget currentOsdTarget();
 // Betaflight's fpv_mix_degrees from the camera uptilt setting (the CLI
 // through the server). Saving suspends RX briefly: disarm first.
 void syncBetaflightCameraAngle();
@@ -406,11 +413,11 @@ fpv_result resetCurrentPreset();
 // presets are kept). Disarm first.
 fpv_result resetEverything();
 
-#if defined(LIBFPV_KAMIKAZE)
 // Pushes the kamikaze settings to the warhead and the flight model, the
 // bomb as the current quad has it.
 void applyKamikazeSettings();
-// The current quad carries the bomb (Settings::kamikazeInstalled).
+// The current quad carries the bomb (Settings::kamikazeInstalled, only with
+// FPV_INIT_KAMIKAZE).
 bool kamikazeInstalledOnCurrent();
 // Cheats are off and the game puts the bomb on every quad (FPV_CHEATS_BOMB_ALWAYS).
 bool kamikazeBombForced();
@@ -422,7 +429,6 @@ uint32_t kamikazeThenMask();
 // (fpv_kamikaze_ending_*).
 uint32_t kamikazeEndingView();
 uint32_t kamikazeEndingThen();
-#endif
 
 // --- flight recording and replay (api_replay.cpp, D52) ---------------------------
 // libfpv's own game control: the player's "Save flight" on a key or a

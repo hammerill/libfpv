@@ -28,13 +28,10 @@ namespace {
 // One-time upgrades of EEPROMs made by older libfpv versions, in order. The
 // last one applied is recorded in a file next to the EEPROM, so a player's
 // later edits are never undone.
-const char *const kEepromUpgrades[] = {"turtle-2", "air-osd-3"
-#if defined(LIBFPV_KAMIKAZE)
-                                       , "bomb-osd-4"
-#endif
-                                       , "crashflip-tune-5", "dshot-bidir-6"
-};
-// Index of the upgrade called `name` (the kamikaze one is not in every build).
+const char *const kEepromUpgrades[] = {"turtle-2", "air-osd-3",
+                                       "bomb-osd-4",  // now ensureBombOsd, with its own marker
+                                       "crashflip-tune-5", "dshot-bidir-6"};
+// Index of the upgrade called `name`.
 size_t upgradeIndex(const char *name) {
     for (size_t i = 0; i < std::size(kEepromUpgrades); i++)
         if (std::strcmp(kEepromUpgrades[i], name) == 0) return i;
@@ -42,6 +39,8 @@ size_t upgradeIndex(const char *name) {
 }
 const char *const kEepromUpgrade = kEepromUpgrades[std::size(kEepromUpgrades) - 1];
 fs::path upgradeMarker(const std::string &eeprom) { return pathFromUtf8(eeprom + ".upgrade"); }
+// The EEPROM got the warhead state's OSD element once (ensureBombOsd).
+fs::path bombOsdMarker(const std::string &eeprom) { return pathFromUtf8(eeprom + ".bomb-osd"); }
 
 // The EEPROM layout of this build, named in the diffs it writes: the Vita's
 // compiler makes enums one byte, a desktop's four (docs/VITA.md).
@@ -125,6 +124,34 @@ std::string SimServer::eepromPathFor(const DronePreset &p) const {
 #endif
 }
 
+OsdTarget SimServer::osdTarget(const DronePreset &p) const {
+    OsdTarget t = presetOsdTarget(p);
+    t.bomb = m_cfg.kamikaze;
+    return t;
+}
+
+// The configuration was put back to defaults without the warhead state's
+// element: the next game with FPV_INIT_KAMIKAZE shows it again.
+void SimServer::forgetBombOsd(const std::string &script) {
+    if (m_cfg.kamikaze || script.find("defaults nosave") == std::string::npos) return;
+    std::error_code ec;
+    fs::remove(bombOsdMarker(m_activeEeprom), ec);
+}
+
+// Shows the warhead state's element once per EEPROM, the first time a game
+// with FPV_INIT_KAMIKAZE flies it: another game sharing the data folder may
+// have made it. Kept where the player put it if it is shown already, and
+// hidden if they hide it later.
+void SimServer::ensureBombOsd(const DronePreset &p) {
+    std::error_code ec;
+    if (!m_cfg.kamikaze || fs::exists(bombOsdMarker(m_activeEeprom), ec)) return;
+    std::string out = cliRun("get osd_custom_msg0_pos");
+    size_t pos = out.find("osd_custom_msg0_pos = ");
+    if (pos == std::string::npos || !(std::atoi(out.c_str() + pos + 22) & 0x800))
+        cliRun(betaflightBombOsdLine(osdTarget(p)) + "save noreboot");
+    writeFileAtomic(bombOsdMarker(m_activeEeprom), "1");
+}
+
 std::string SimServer::cliRun(const std::string &script) {
     char *o = nullptr;
     bfb_cli_run(script.c_str(), &o);
@@ -136,7 +163,7 @@ std::string SimServer::cliRun(const std::string &script) {
 // libfpv's first-run configuration plus the preset's own tune and the
 // game's default diff, applied to the active EEPROM.
 void SimServer::applyFirstRunConfig(const DronePreset &p) {
-    const OsdTarget osd = presetOsdTarget(p);
+    const OsdTarget osd = osdTarget(p);
     std::string script = betaflightFirstRunScript(osd);
     if (!p.betaflightDiff.empty()) {
         DiffImport imp = buildDiffImport(p.betaflightDiff, osd);
@@ -183,13 +210,14 @@ bool SimServer::importDiffIfChanged(const DronePreset &p, bool fresh) {
         FPV_LOGI("importing %s (written by a %s build)", pathToUtf8(diffFile).c_str(), layout.c_str());
     } else {
         // a real quad's: as the CLI tab does
-        DiffImport imp = buildDiffImport(text, presetOsdTarget(p));
+        DiffImport imp = buildDiffImport(text, osdTarget(p));
         if (!imp.applied.empty()) script = imp.script;
         FPV_LOGI("importing %s: %lu lines applied, %lu skipped", pathToUtf8(diffFile).c_str(),
                  (unsigned long)imp.applied.size(), (unsigned long)imp.skipped.size());
     }
     if (!script.empty()) {
         cliRun(script + "save noreboot\n");
+        forgetBombOsd(script);
         writeFileAtomic(upgradeMarker(eeprom), kEepromUpgrade);
     }
     m_importedHash = hash;  // recorded once the EEPROM settled (recordImport)
@@ -299,7 +327,7 @@ static std::map<std::string, std::string> settingValues(const std::string &text)
 // layout still exactly one of libfpv's defaults is swapped for the quad's.
 // True when anything changed: Betaflight must reboot.
 bool SimServer::syncVideoSystem(const DronePreset &p) {
-    const OsdTarget target = presetOsdTarget(p);
+    const OsdTarget target = osdTarget(p);
     std::string script;
     const std::string system = betaflightVideoSystem(target);
     std::string systemGets;
@@ -319,9 +347,7 @@ bool SimServer::syncVideoSystem(const DronePreset &p) {
     const std::string layout = betaflightOsdLayout(target);
     std::string gets;
     for (const auto &kv : settingValues(layout)) gets += "get " + kv.first + "\n";
-#if defined(LIBFPV_KAMIKAZE)
-    gets += "get osd_custom_msg0_pos\n";
-#endif
+    if (target.bomb) gets += "get osd_custom_msg0_pos\n";
     std::map<std::string, std::string> current = settingValues(cliRun(gets));
     auto isCurrent = [&](const std::string &lines) {
         for (const auto &kv : settingValues(lines)) {
@@ -342,10 +368,8 @@ bool SimServer::syncVideoSystem(const DronePreset &p) {
     };
     bool moved = !isCurrent(layout) && otherDefault([](const OsdTarget &o) { return betaflightOsdLayout(o); });
     if (moved) script += layout;
-#if defined(LIBFPV_KAMIKAZE)
     const std::string bomb = betaflightBombOsdLine(target);
-    if (!isCurrent(bomb) && otherDefault([](const OsdTarget &o) { return betaflightBombOsdLine(o); })) script += bomb;
-#endif
+    if (target.bomb && !isCurrent(bomb) && otherDefault([](const OsdTarget &o) { return betaflightBombOsdLine(o); })) script += bomb;
     // an HD canvas's size, as the VTX tells Betaflight (no CLI setting)
     bool canvas = false;
     if (target.hd()) {
@@ -374,6 +398,7 @@ bool SimServer::syncVideoSystem(const DronePreset &p) {
 // stopped), then reboots Betaflight if it has to, or always with `reboot` (a
 // quad's EEPROM was just switched to or created).
 void SimServer::ensureEssentials(const DronePreset &p, bool reboot) {
+    ensureBombOsd(p);
     reboot |= syncVideoSystem(p);
     // the simulated ESCs take DShot and PWM (D48)
     std::string protocol = cliRun("get motor_pwm_protocol");
@@ -427,15 +452,6 @@ void SimServer::ensureEssentials(const DronePreset &p, bool reboot) {
         aux += script;
         script += betaflightSwitchMigration(aux, {kAirModeSwitch, kOsdSwitch});
     }
-#if defined(LIBFPV_KAMIKAZE)
-    if (next <= 2) {
-        // the warhead state became the custom message 1 element; keep it
-        // where the player put it if it is shown already
-        std::string out = cliRun("get osd_custom_msg0_pos");
-        size_t pos = out.find("osd_custom_msg0_pos = ");
-        if (pos == std::string::npos || !(std::atoi(out.c_str() + pos + 22) & 0x800)) script += betaflightBombOsdLine(presetOsdTarget(p));
-    }
-#endif
     if (next <= upgradeIndex("crashflip-tune-5")) {
         // a quad whose own tune sets crashflip_rate (the Air65 II: 0, its
         // real firmware's full turtle power, D21) gets it on an EEPROM made
@@ -530,6 +546,7 @@ bool SimServer::start(const ServerConfig &cfg, std::string &error) {
             SimITL::Sim::getInstance().startServices();
         }
         activateEepromFor(preset);
+        ensureBombOsd(preset);  // the same EEPROM, now with FPV_INIT_KAMIKAZE
         m_flight.applyPreset(preset);
     }
 
@@ -579,6 +596,7 @@ CliResult SimServer::cli(const std::string &script, std::string &output) {
         rc = bfb_cli_run(script.c_str(), &out);
         output = out ? out : "";
         bfb_free(out);
+        forgetBombOsd(script);
     });
     return rc == BFB_CLI_OK ? CliResult::Ok : rc == BFB_CLI_BUSY ? CliResult::Busy : CliResult::Error;
 }
@@ -612,6 +630,7 @@ void SimServer::resetEeproms(bool all, const DronePreset &p) {
             std::string path = eepromPathFor(p);
             fs::remove(pathFromUtf8(path), ec);
             fs::remove(upgradeMarker(path), ec);
+            fs::remove(bombOsdMarker(path), ec);
             // its text too, or the new EEPROM would import it back
             fs::remove(sourceMarker(path), ec);
             fs::remove(diffPathFor(path), ec);
@@ -804,7 +823,6 @@ void SimServer::worldSetProxyPlanes(const std::vector<Contact> &planes, const st
 
 // --- the warhead ----------------------------------------------------------------------------
 
-#if defined(LIBFPV_KAMIKAZE)
 void SimServer::setWarhead(const WarheadConfig &config, bool installed, float payloadKg, float payloadDrop) {
     m_flight.warhead().setConfig(config);
     m_runner.call([&] {
@@ -818,7 +836,6 @@ bool SimServer::pollDetonation(DetonationEvent &out) { return m_flight.warhead()
 bool SimServer::detonate(bool evenIfSafe) {
     return m_runner.call([&] { return m_flight.detonate(evenIfSafe); });
 }
-#endif
 
 std::unique_ptr<Server> createLocalServer(ChannelSource &input, CollisionWorld *world) {
     return std::make_unique<SimServer>(input, world);

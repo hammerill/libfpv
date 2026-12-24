@@ -14,12 +14,7 @@ constexpr float kMoveThreshold = 0.35f;  // raw units (-1..1) a stick must move 
 void RadioWizard::start(const RawDevice &dev, bool withBombSwitches) {
     m_active = true;
     m_bombOnly = false;
-#if defined(LIBFPV_KAMIKAZE)
     m_withBomb = withBombSwitches;
-#else
-    (void)withBombSwitches;
-    m_withBomb = false;
-#endif
     m_controls.clear();
     m_controlIndex = 0;
     m_step = Step::Rest;
@@ -45,7 +40,6 @@ void RadioWizard::setMomentary(bool on) {
     m_candidate = -1;
 }
 
-#if defined(LIBFPV_KAMIKAZE)
 void RadioWizard::startBombSwitches(const RawDevice &dev, const DeviceMapping &current) {
     start(dev);
     m_bombOnly = true;
@@ -76,7 +70,6 @@ void RadioWizard::mergeBombSwitches(DeviceMapping &into, const DeviceMapping &fr
         if (free) into.channels[c] = b;
     }
 }
-#endif
 
 void RadioWizard::startControls(const RawDevice &dev, const DeviceMapping &current,
                                 const std::vector<ControlDesc> &controls) {
@@ -156,18 +149,14 @@ int RadioWizard::channelForStep(Step s) const {
     case Step::TurtleSwitch: return kAux4;
     case Step::AirModeSwitch: return kAux5;
     case Step::OsdSwitch: return kAux6;
-#if defined(LIBFPV_KAMIKAZE)
     case Step::BombArmSwitch: return kAux7;
     case Step::ExplodeSwitch: return kAux8;
-#endif
     default: return -1;
     }
 }
 
 RadioWizard::Step RadioWizard::lastSwitch() const {
-#if defined(LIBFPV_KAMIKAZE)
     if (m_bombOnly || m_withBomb) return Step::ExplodeSwitch;
-#endif
     return Step::OsdSwitch;
 }
 
@@ -298,10 +287,8 @@ const char *auxName(int c) {
     case kAux4: return "AUX4 (turtle)";
     case kAux5: return "AUX5 (air mode)";
     case kAux6: return "AUX6 (OSD disable)";
-#if defined(LIBFPV_KAMIKAZE)
     case kAux7: return "AUX7 (bomb arm)";
     case kAux8: return "AUX8 (explode)";
-#endif
     default: return "an AUX channel";
     }
 }
@@ -431,13 +418,11 @@ bool RadioWizard::next(std::string &hint) {
             hint = "This device has fewer than 4 axes; it cannot be used as a radio.";
             return false;
         }
-#if defined(LIBFPV_KAMIKAZE)
         if (m_bombOnly) {
             m_step = Step::BombArmSwitch;
             m_candidate = -1;
             return true;
         }
-#endif
         if (controlsOnly()) {
             m_step = Step::GameControl;
             m_controlIndex = 0;
@@ -498,11 +483,7 @@ bool RadioWizard::next(std::string &hint) {
     m_conflict = -1;
     ChannelBinding &b = control ? m_mapping.controls[control->name] : m_mapping.channels[ch];
     b = ChannelBinding{};
-#if defined(LIBFPV_KAMIKAZE)
     b.toggle = m_momentary && m_step != Step::ExplodeSwitch;
-#else
-    b.toggle = m_momentary;
-#endif
     // an instant or hold control on a push button is just that: no toggling;
     // on a switch, an instant one acts on each flip
     if (control && control->kind != ControlKind::Switch) {
@@ -601,13 +582,11 @@ void RadioWizard::back() {
         enterControl();
         return;
     }
-#if defined(LIBFPV_KAMIKAZE)
     if (m_bombOnly && m_step == Step::BombArmSwitch) {
         m_step = Step::Rest;
         m_candidate = -1;
         return;
     }
-#endif
     m_step = m_step == Step::Done ? lastSwitch() : (Step)((int)m_step - 1);
     int ch = channelForStep(m_step);
     if (ch >= 0) m_mapping.channels[ch] = ChannelBinding{};
@@ -632,10 +611,8 @@ const char *RadioWizard::title() const {
     case Step::TurtleSwitch: return "Turtle (crash flip) switch";
     case Step::AirModeSwitch: return "Air mode switch";
     case Step::OsdSwitch: return "OSD disable switch";
-#if defined(LIBFPV_KAMIKAZE)
     case Step::BombArmSwitch: return "Bomb arm switch";
     case Step::ExplodeSwitch: return "Explode switch";
-#endif
     case Step::GameControl: return m_controlTitle.c_str();
     case Step::Done: return "All set";
     }
@@ -649,11 +626,9 @@ const char *RadioWizard::instruction() const {
         if (controlsOnly())
             return "Put every switch in its OFF position, then press Next. Only the game's own controls are set up "
                    "here; the rest of your radio setup stays as it is.";
-#if defined(LIBFPV_KAMIKAZE)
         if (m_bombOnly)
             return "Put every switch in its OFF position (the bomb switches too), then press Next. Only the bomb arm "
                    "and explode switches are set up here; the rest of your radio setup stays as it is.";
-#endif
         return "Centre the right stick and the yaw, pull the throttle all the way down, and put every switch in "
                "its OFF position. Then press Next.";
     case Step::Throttle: return "Push the THROTTLE stick all the way UP and hold it there.";
@@ -680,7 +655,6 @@ const char *RadioWizard::instruction() const {
     case Step::OsdSwitch:
         return "Optional: flip a switch to the position that should DISABLE THE OSD (hide everything drawn over the "
                "video), or Skip. It can be another position of the air mode switch.";
-#if defined(LIBFPV_KAMIKAZE)
     case Step::BombArmSwitch:
         return "Flip the switch that should ARM THE BOMB to its armed position. Use a switch of its own, away from "
                "the arm switch. The motors only arm with it off: take off, then flip it; the warhead is live after "
@@ -688,15 +662,12 @@ const char *RadioWizard::instruction() const {
     case Step::ExplodeSwitch:
         return "Optional: flip a switch (a momentary one is best) that should EXPLODE the bomb on command, or Skip. "
                "It only works while the bomb is armed and live.";
-#endif
     case Step::GameControl: return m_controlText.c_str();
     case Step::Done:
         if (controlsOnly())
             return "The game's controls are set; the rest of your radio setup is unchanged. Try them below.";
-#if defined(LIBFPV_KAMIKAZE)
         if (m_bombOnly)
             return "The bomb switches are set; the rest of your radio setup is unchanged. Check the bars below.";
-#endif
         return "Your radio is mapped. Check the bars below, then close this window and fly. Throttle down and flip "
                "the arm switch to arm.";
     }
@@ -722,9 +693,7 @@ float RadioWizard::progress() const {
     if (m_step == Step::Done) return 1;
     if (controlsOnly())
         return m_step == Step::Rest ? 0.0f : (float)(m_controlIndex + 1) / (float)(m_controls.size() + 1);
-#if defined(LIBFPV_KAMIKAZE)
     if (m_bombOnly) return m_step == Step::Rest ? 0.0f : m_step == Step::BombArmSwitch ? 1 / 3.0f : 2 / 3.0f;
-#endif
     return (float)m_step / (float)((int)lastSwitch() + 1);
 }
 

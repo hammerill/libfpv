@@ -10,7 +10,9 @@
 # "publish" ticked (under the same conditions).
 #
 # Signing (SignPath Foundation) stays off until the repository variable
-# SIGNPATH_ENABLED is "true"; see tools/runtime/signpath/README.md. The
+# SIGNPATH_ENABLED is "true"; see tools/runtime/signpath/README.md. A
+# release then needs signatures Windows trusts: one signed with SignPath's
+# self-signed test certificate is never published (verify-signatures). The
 # old versions' folders come from the previous release's portable ZIP, so
 # their signatures stay as they were.
 name: Runtime
@@ -117,13 +119,6 @@ jobs:
               -DLIBFPV_SPLIT_PROCESS=ON
             cmake --build "build/$arch" -j"$(nproc)"
           done
-          # libfpv-server-k.exe and the test program that checks it is found
-          # (D42); nothing else from this build is published
-          cmake -S . -B build/x86_64-k \
-            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DLIBFPV_SPLIT_PROCESS=ON -DLIBFPV_KAMIKAZE=ON
-          cmake --build build/x86_64-k -j"$(nproc)" --target libfpv-server fpv_tests
 
       - name: Stage
         run: |
@@ -131,7 +126,6 @@ jobs:
           rt="out/runtime/$VERSION"
           mkdir -p "$rt"
           cp build/x86_64/libfpv-server.exe "$rt/"
-          cp build/x86_64-k/libfpv-server.exe "$rt/libfpv-server-k.exe"
           cp -r build/x86_64/libfpv-fonts build/x86_64/libfpv-presets "$rt/"
           # what a mod ships: libfpv.dll, plus libfpv.def for MSVC's import library
           for pair in x86_64:win64 i686:win32; do
@@ -145,8 +139,6 @@ jobs:
             mkdir -p "$dir"
             cp "build/$arch/tests/fpv_tests.exe" "build/$arch/libfpv.dll" "$dir/"
           done
-          mkdir -p out/tests/x64-k
-          cp build/x86_64-k/tests/fpv_tests.exe build/x86_64-k/libfpv.dll out/tests/x64-k/
           cp -r tests/diffs out/tests/diffs
           find out -maxdepth 3 | sort
 
@@ -190,6 +182,17 @@ jobs:
           name: runtime
           path: runtime
 
+      # what SignPath's artifact configurations demand of the files it signs
+      - name: Version info
+        run: |
+          $files = Get-ChildItem -Recurse -Include libfpv.dll, libfpv-server.exe tests, runtime
+          if ($files.Count -ne 3) { Write-Error "expected 3 files, found $($files.Count)"; exit 1 }
+          foreach ($f in $files) {
+            $name = "$($f.VersionInfo.ProductName)".Trim(); $version = "$($f.VersionInfo.ProductVersion)".Trim()
+            Write-Output "$($f.FullName): $name $version"
+            if ($name -ne "libfpv" -or $version -ne $env:VERSION) { Write-Error "not libfpv $env:VERSION"; exit 1 }
+          }
+
       - name: 64-bit client, server next to it
         run: |
           $env:LIBFPV_TEST_DIFF_DIR = "$PWD\tests\diffs"
@@ -223,18 +226,6 @@ jobs:
           $expected = "libfpv-server started ($installed\libfpv-server.exe)"
           if (-not $log.Contains($expected)) { Write-Error "did not start $expected"; exit 1 }
 
-      - name: -k client, -k server in the runtime folder
-        run: |
-          $installed = Join-Path $env:LOCALAPPDATA "Programs\libfpv\$env:VERSION"
-          Set-Location tests\x64-k
-          $env:LIBFPV_TEST_VERBOSE = "1"
-          $log = .\fpv_tests.exe "arm_disarm,hover" 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          Write-Output $log
-          if ($code -ne 0) { exit $code }
-          $expected = "libfpv-server started ($installed\libfpv-server-k.exe)"
-          if (-not $log.Contains($expected)) { Write-Error "did not start $expected"; exit 1 }
-
   # Off until SIGNPATH_ENABLED is "true": the new PE files go to SignPath
   # (artifact configuration "binaries", tools/runtime/signpath/) and come
   # back signed, after the release is approved there.
@@ -264,6 +255,8 @@ jobs:
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
           artifact-configuration-slug: binaries
+          parameters: |
+            version: "${{ needs.version.outputs.version }}"
           github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 21000    # someone approves it by hand
@@ -347,7 +340,7 @@ jobs:
 
   # Off until SIGNPATH_ENABLED is "true" (artifact configuration "installer").
   sign-installer:
-    needs: [installer]
+    needs: [version, installer]
     if: vars.SIGNPATH_ENABLED == 'true' && needs.installer.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -368,6 +361,8 @@ jobs:
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
           artifact-configuration-slug: installer
+          parameters: |
+            version: "${{ needs.version.outputs.version }}"
           github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 21000
@@ -379,11 +374,57 @@ jobs:
           name: installer-signed
           path: dist
 
+  # What came back from SignPath: signed, the right version, and, for a
+  # release, with a certificate Windows trusts. SignPath's test certificate
+  # is self-signed, so a test-signed build stops here instead of becoming a
+  # release; run without "publish", it only warns.
+  verify-signatures:
+    needs: [version, sign-binaries, installer, sign-installer]
+    if: vars.SIGNPATH_ENABLED == 'true' && needs.sign-installer.result == 'success'
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PUBLISH: ${{ needs.version.outputs.publish }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries-signed
+          path: signed/binaries
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-signed
+          path: signed/installer
+      - run: |
+          $files = Get-ChildItem -Recurse -Include *.exe, *.dll signed
+          if ($files.Count -ne 4) { Write-Error "expected 4 signed files, found $($files.Count)"; exit 1 }
+          $bad = $false; $trusted = $true
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            $subject = "$($sig.SignerCertificate.Subject)"
+            $name = "$($f.VersionInfo.ProductName)".Trim(); $version = "$($f.VersionInfo.ProductVersion)".Trim()
+            Write-Output "$($f.Name): $name $version, $($sig.Status), $subject"
+            if ("$($sig.Status)" -in "NotSigned", "HashMismatch" -or $name -ne "libfpv" -or $version -ne $env:VERSION) { $bad = $true }
+            if ("$($sig.Status)" -ne "Valid" -or $subject -notmatch "SignPath Foundation") { $trusted = $false }
+          }
+          if ($bad) { Write-Error "a file is unsigned, damaged or not libfpv $env:VERSION"; exit 1 }
+          if (-not $trusted) {
+            if ($env:PUBLISH -eq "true") {
+              Write-Error "signed with a certificate Windows doesn't trust (SignPath's test certificate?): not published"
+              exit 1
+            }
+            Write-Output "::warning::Signed with a certificate Windows doesn't trust: fine for a test run, not for a release"
+          }
+
   release:
-    needs: [version, build, sign-binaries, installer, sign-installer]
+    needs: [version, build, sign-binaries, installer, sign-installer, verify-signatures]
     if: >-
       always() && needs.version.outputs.publish == 'true' && needs.installer.result == 'success' &&
-      (needs.sign-installer.result == 'success' || needs.sign-installer.result == 'skipped')
+      (needs.verify-signatures.result == 'success' ||
+       (needs.sign-installer.result == 'skipped' && needs.verify-signatures.result == 'skipped' &&
+        vars.SIGNPATH_ENABLED != 'true'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write    # the release
@@ -429,7 +470,6 @@ jobs:
           - \`libfpv-runtime-$VERSION-setup.exe\`: the libfpv runtime for Windows. Mods that don't ship
             libfpv-server need it; it holds every released version, so the newest one covers every mod.
           - \`libfpv-runtime-$VERSION-portable.zip\`: the same, to unpack into \`%LOCALAPPDATA%\\Programs\\libfpv\`.
-            Both also hold \`libfpv-server-k.exe\` ([what it is](https://github.com/hammerill/libfpv/blob/main/docs/INTEGRATION.md#split-builds-and-the-libfpv-runtime)).
           - \`libfpv-$VERSION-win64-split.zip\`, \`libfpv-$VERSION-win32-split.zip\`: the split-build
             \`libfpv.dll\` for 64- and 32-bit games, with \`libfpv.def\` and \`libfpv.h\`.
           - \`libfpv-$VERSION-source.tar.gz\`: the source, with Betaflight's and SimITL's.

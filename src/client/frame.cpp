@@ -14,7 +14,9 @@ namespace fpv {
 void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
                         AudioParams *out);  // api_present.cpp
 
-static_assert(FPV_CHANNEL_COUNT == kChannelCount, "fpv_frame.channels matches the input channels");
+static_assert(FPV_INPUT_CHANNEL_COUNT == kChannelCount && FPV_CHANNEL_COUNT <= kChannelCount,
+              "the public channels are the first of the input channels");
+
 
 constexpr float kWallThickness = 0.5f;   // m: hits closer than this after one are the same wall
 constexpr float kEchoRange = 40.0f;      // m: surfaces farther away make no echo worth hearing
@@ -26,7 +28,6 @@ constexpr float kGroundHoldAbove = 0.5f;
 constexpr float kGroundHoldBelow = 0.5f;
 constexpr double kGroundHoldMax = 10.0;
 
-#if defined(LIBFPV_KAMIKAZE)
 // After the explosion the camera and the transmitter are gone: the goggles
 // show only static, with no OSD, until repaired. The warhead state before
 // that is Betaflight's custom message 1 element (Flight::step).
@@ -60,7 +61,6 @@ static void warheadOsd(uint8_t *osd, int cols, int rows, WarheadState state) {
         osd[((rows - 1) / 2) * FPV_OSD_MAX_COLS + (cols - 1) / 2] = kAimDotGlyph;
     }
 }
-#endif
 
 void setOsdCanvas(fpv_frame &f, const uint8_t *canvas, int cols, int rows) {
     cols = std::clamp(cols, FPV_OSD_COLS, FPV_OSD_MAX_COLS);
@@ -508,9 +508,7 @@ static void updateHintTimers(const FlightSnapshot &cur, const fpv_frame &f, bool
     Lib::HintTimers &h = L.hints;
     bool paused = (f.flags & FPV_DRONE_PAUSED) != 0;
     bool wreck = false;  // nothing the player could do to fly it
-#if defined(LIBFPV_KAMIKAZE)
     wreck = cur.warhead.state == WarheadState::Detonated;
-#endif
     if (!cur.active || paused || wreck) {
         h.signalLost = h.armHeld = h.upsideDown = h.crashed = h.batteryEmpty = 0;
         h.armRefusals = 0;
@@ -553,6 +551,21 @@ static void updateHintTimers(const FlightSnapshot &cur, const fpv_frame &f, bool
                               cur.batVoltage / cells < kEmptyCellVolts);
 }
 
+// Kamikaze builds before 1.13.0 had two more channels in the middle of
+// fpv_frame: a game compiled for one would read everything after them
+// shifted. Their frames' sizes (1.1.5 to 1.12.1), which no plain frame had;
+// 1.10.0's (6200) is also the plain one's since 1.11.0, so it is not here.
+static constexpr uint32_t kOldKamikazeFrames[] = {4632, 4888, 4872, 6208};
+static constexpr bool isOldKamikazeFrame(uint32_t size) {
+    for (uint32_t s : kOldKamikazeFrames)
+        if (size == s) return true;
+    return false;
+}
+static_assert(!isOldKamikazeFrame(sizeof(fpv_frame)), "fpv_frame grew to an old kamikaze frame's size: pad it");
+bool oldKamikazeFrame(uint32_t size) { return isOldKamikazeFrame(size); }
+const char *const kOldKamikazeFrame =
+    "this game was built for a kamikaze libfpv older than 1.13.0: rebuild it with the current libfpv.h";
+
 }  // namespace fpv
 
 using namespace fpv;
@@ -564,6 +577,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     if (!d || d != &L.drone || !L.droneExists) return setError(FPV_ERROR_INVALID_ARGUMENT, "invalid or deleted drone handle");
     if (!frameOut || frameOut->struct_size < offsetof(fpv_frame, channels))
         return setError(FPV_ERROR_ABI_MISMATCH, "set frame->struct_size = sizeof(fpv_frame)");
+    if (oldKamikazeFrame(frameOut->struct_size)) return setError(FPV_ERROR_ABI_MISMATCH, "%s", kOldKamikazeFrame);
     if (!std::isfinite(frameDt) || frameDt < 0) frameDt = 0;
     frameDt = std::min(frameDt, 0.25f);
     L.server->pump();  // browsers; before the heartbeat, so a long gap auto-pauses
@@ -675,15 +689,11 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     if (cur.active && radioActive(cur)) flags |= FPV_DRONE_RADIO_ACTIVE;
     if (hearsFromPilot()) flags |= FPV_DRONE_HEARD_FROM_PILOT;
     if (waitingForGround) flags |= FPV_DRONE_WAITING_FOR_GROUND;
-#if defined(LIBFPV_KAMIKAZE)
     if (cur.active && cur.warhead.state == WarheadState::Detonated) flags |= FPV_DRONE_DETONATED;
-#endif
     f.flags = flags;
     f.arming_disable_flags = cur.armingDisableFlags;
     std::string why;
-#if defined(LIBFPV_KAMIKAZE)
     if (cur.active && cur.warhead.blocksArming) why = "BOMB";
-#endif
     for (int i = 0; i < 32; i++) {
         if (cur.armingDisableFlags & (1u << i)) {
             if (!why.empty()) why += ' ';
@@ -859,10 +869,8 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     {
         uint8_t canvas[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS];
         std::memcpy(canvas, cur.osd.data(), sizeof(canvas));
-#if defined(LIBFPV_KAMIKAZE)
         int rows = cur.osdCols > FPV_OSD_COLS ? cur.osdRows : std::min<int>(cur.osdRows, osdVisibleRows());
         if (cur.active && L.settings.kamikazeOsd) warheadOsd(canvas, cur.osdCols, rows, cur.warhead.state);
-#endif
         f.video_link_warning = L.videoFeed.linkWarning();
         if (!cur.active || !L.goggleOsd.apply(videoSpec(p), f.video_feed, f.video_link_warning, frameDt, canvas,
                                               cur.osdCols, cur.osdRows))
@@ -876,7 +884,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         L.shownOsdRevision++;
     }
     f.osd_revision = L.shownOsdRevision;
-    for (int i = 0; i < kChannelCount; i++) f.channels[i] = cur.channels[i];
+    for (int i = 0; i < FPV_CHANNEL_COUNT; i++) f.channels[i] = cur.channels[i];
     put3(f.wind, cv.dirToHost(cur.wind) * cv.unitsPerMeter());
     f.portal_passes = cur.portalPasses;
     f.last_portal = cur.lastPortal;

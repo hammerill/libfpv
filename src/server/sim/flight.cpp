@@ -41,13 +41,11 @@ constexpr float kMaxAngularSpeed = 100.0f;   // rad/s, SimITL's own clamp
 constexpr double kRespawnDamageGrace = 0.25;
 // What a fully damaged VTX costs the link budget, dB (a tenth of the range).
 constexpr float kVtxDamageLossDb = 20.0f;
-#if defined(LIBFPV_KAMIKAZE)
 constexpr float kPayloadRadius = 0.035f;     // the warhead's size (its own inertia)
 constexpr float kAutoPayloadRatio = 0.6f;    // automatic payload: 60% of the quad's mass
 // Contacts slower than this never reach the fuse: resting contact jitter
 // stays well under it. The fuse's own threshold is a setting (>= this).
 constexpr float kWarheadTouchSpeed = 0.1f;  // m/s
-#endif
 
 Mat3 toSimBasis(Quat q) { return toMat3(q); }
 
@@ -141,7 +139,6 @@ void Flight::syncPropDirection() {
 // the drone carries.
 void Flight::buildShape() {
     buildDroneShape(m_preset, m_shape);
-#if defined(LIBFPV_KAMIKAZE)
     // the warhead under the frame: flush with the landing points by
     // default, below them (touching first) when it hangs lower
     if (m_payloadMass > 0) {
@@ -150,7 +147,6 @@ void Flight::buildShape() {
         float r = drop < c.bodyRadius ? c.bodyRadius - drop : kPayloadRadius;
         m_shape.push_back({m_payloadPos, std::max(0.005f, r), -1});
     }
-#endif
     // the cargo collides as one sphere around its centre (on a line: on its own)
     if (m_cargo.radius > 0 && !hanging()) m_shape.push_back({m_cargo.offset, m_cargo.radius, kCargoMotorIndex});
     m_mass = std::max(0.01f, m_preset.physics.quadMass);
@@ -333,15 +329,11 @@ void Flight::repair() {
     m_vtxDamage = 0;
     rcRespawnGrace();
     m_damageGraceUntil = m_simTime + kRespawnDamageGrace;
-#if defined(LIBFPV_KAMIKAZE)
     m_warhead.reset(m_simTime);  // a repaired drone carries a new warhead
-#endif
 }
 
 void Flight::replaceProps() {
-#if defined(LIBFPV_KAMIKAZE)
     if (m_warhead.detonated()) return;  // the drone is gone, not its props
-#endif
     for (float &d : m_propDamage) d = 0;
 }
 
@@ -379,7 +371,6 @@ void Flight::keepMotors() {
     }
 }
 
-#if defined(LIBFPV_KAMIKAZE)
 // The blast destroys the drone: the props are gone, the motors stop, and it
 // stays where it exploded (frozen) until it is repaired.
 void Flight::onDetonated() {
@@ -406,7 +397,6 @@ bool Flight::detonate(bool evenIfSafe) {
     onDetonated();
     return true;
 }
-#endif
 
 // The bare quad plus what it carries (the cargo, fpv_drone_set_cargo, and any
 // payload the build adds). More mass, and more inertia from point
@@ -424,7 +414,6 @@ DronePreset Flight::withExtraMass(const DronePreset &bare) {
         extraI.y += m * (at.x * at.x + at.z * at.z) + own;
         extraI.z += m * (at.x * at.x + at.y * at.y) + own;
     };
-#if defined(LIBFPV_KAMIKAZE)
     float m = m_payloadKg >= 0 ? m_payloadKg : bare.payloadMass >= 0 ? bare.payloadMass : kAutoPayloadRatio * bare.physics.quadMass;
     if (!m_warhead.installed()) m = 0;  // no bomb, no extra weight
     float drop = m_payloadDropM >= 0 ? m_payloadDropM
@@ -433,7 +422,6 @@ DronePreset Flight::withExtraMass(const DronePreset &bare) {
     m_payloadMass = std::max(0.0f, m);
     m_payloadPos = {0, -drop, 0};
     addPoint(m_payloadMass, m_payloadPos, kPayloadRadius);
-#endif
     // on a line only its pull reaches the quad (stepCargo), not its mass
     if (!hanging()) addPoint(m_cargo.mass, m_cargo.offset, std::max(m_cargo.radius, 0.02f));
     if (extraMass <= 0) return p;
@@ -691,9 +679,7 @@ void Flight::resolveContacts(float dt) {
         }
     }
     if (items.empty()) return;
-#if defined(LIBFPV_KAMIKAZE)
     m_impactVel = m_vel;
-#endif
 
     // positional correction: deepest penetration along each normal, less a
     // slop that keeps a resting contact touching. Pushed out all the way, the
@@ -776,14 +762,12 @@ void Flight::resolveContacts(float dt) {
         Material mat = m_world->material(it.c.material);
         if (it.motor >= 0 && (mat.flags & kMatKillsProps) && canDamage()) m_propDamage[it.motor] = 1.0f;
         if (it.approach > kImpactReportSpeed) recordImpact(it.c, it.approach, it.accN, it.motor);
-#if defined(LIBFPV_KAMIKAZE)
         if (it.approach > kWarheadTouchSpeed &&
             m_warhead.impact(m_simTime, m_pos, m_impactVel, it.c.point, it.c.normal, it.approach, it.c.material,
                              it.c.objectId, it.motor)) {
             onDetonated();
             break;
         }
-#endif
     }
 }
 
@@ -793,9 +777,7 @@ void Flight::propStrikes(float dt) {
     Vec3 up = rot.col(1);
     const StateOutput &out = SimITL::Sim::getInstance().getStateUpdate();
     float maxRpm = std::max(1000.0f, m_preset.physics.propMaxRpm);
-#if defined(LIBFPV_KAMIKAZE)
     m_impactVel = m_vel;
-#endif
     // the four discs' surroundings, gathered once as resolveContacts does
     const float pr = m_preset.collision.propRadius;
     Vec3 hubs[4];
@@ -840,11 +822,9 @@ void Flight::propStrikes(float dt) {
             if (canDamage())
                 m_propDamage[i] = std::min(1.0f, m_propDamage[i] + severity / std::max(1.0f, m_preset.collision.propDurability));
             recordImpact(c, closing, 0.0f, i);
-#if defined(LIBFPV_KAMIKAZE)
             // a spinning prop hitting something is a touch too
             if (m_warhead.impact(m_simTime, m_pos, m_impactVel, c.point, c.normal, closing, c.material, c.objectId, i))
                 onDetonated();
-#endif
             break;
         }
     }
@@ -998,9 +978,7 @@ void Flight::updateRcLink() {
     m_rcInputs.dopplerHz = m_rcDoppler;
     m_rcInputs.armed = bfb_is_armed();
     m_rcInputs.immune = m_simTime < m_rcImmuneUntil;
-#if defined(LIBFPV_KAMIKAZE)
     m_rcInputs.alive = !m_warhead.detonated();
-#endif
     if (!m_rcLink.config().enabled || !m_active) m_rcLink.packet(RcLinkInputs{});  // a perfect link's status
 }
 
@@ -1107,9 +1085,7 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     updateRcLink();
     for (int i = 0; i < kChannelCount; i++) m_input.rcData[i] = std::clamp(channels[i], -1.0f, 1.0f);
     for (int i = kChannelCount; i < 16; i++) m_input.rcData[i] = -1.0f;  // unused channels
-#if defined(LIBFPV_KAMIKAZE)
     if (m_active) m_warhead.filterChannels(m_input.rcData, bfb_is_armed());
-#endif
     if (!m_active) {
         // parked: never armed, Betaflight still runs for the Configurator
         m_input.rcData[4] = -1.0f;
@@ -1140,11 +1116,9 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         m_input.groundEffect[i] = ge[i];
         m_input.propDamage[i] = m_propDamage[i];
     }
-#if defined(LIBFPV_KAMIKAZE)
     // the fuse is lit: the motors are cut, no last-moment thrust
     if (m_active && m_warhead.igniting())
         for (float &d : m_input.propDamage) d = 1.0f;
-#endif
 
     // Betaflight and the flight model never read the collision world: the
     // host may move and load its surfaces meanwhile. Held over the whole
@@ -1179,7 +1153,6 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     mark(m_prof.lockWaitUs);
 
     // --- integrate pose with collisions -----------------------------------
-#if defined(LIBFPV_KAMIKAZE)
     if (m_active && m_warhead.detonated()) {
         // the wreck stays where it exploded until repaired, its motors dead:
         // with the receiver gone (simulated RC link), Betaflight's failsafe
@@ -1188,7 +1161,6 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         m_angVel = {};
         stopMotors();
     } else
-#endif
     if (m_active) {
         m_rot = normalize(Quat{out.orientation.x, out.orientation.y, out.orientation.z, out.orientation.w});
         m_vel = {out.linearVelocity.x, out.linearVelocity.y, out.linearVelocity.z};
@@ -1233,13 +1205,13 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         mark(m_prof.propUs);
         if (hanging()) stepCargo(dt);
     }
-#if defined(LIBFPV_KAMIKAZE)
     if (m_active && m_warhead.update(dt, m_simTime, m_input.rcData, bfb_is_armed(), m_pos, m_vel)) onDetonated();
     // the fuse is lit (an impact or the explode switch): the motors are cut
     // until the blast (no noise, no escape in the last milliseconds); it
     // still falls and bounces
     if (m_active && m_warhead.igniting()) stopMotors();
-    // the warhead state is Betaflight's custom message 1 element: placed,
+    // the warhead state is Betaflight's custom message 1 element (empty
+    // without a bomb, also where an EEPROM shows the element): placed,
     // layered and hidden (OSD disable switch) like any other element
     char bombText[24] = "";
     if (m_active) m_warhead.statusText(bombText, sizeof bombText, m_simTime, bfb_is_armed());
@@ -1248,12 +1220,6 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     // aiming dot (fpv_drone_tick), unless the game draws the warhead's OSD
     WarheadState ws = m_warhead.snapshot().state;
     bfb_osd_set_aim_dot(m_active && m_warhead.config().osd && (ws == WarheadState::Armed || ws == WarheadState::Igniting));
-#else
-    // custom message 1 is the warhead state in kamikaze builds; an EEPROM
-    // shared with one (the player's data folder) may show it: it stays
-    // empty here instead of Betaflight's own text
-    bfb_osd_set_host_message(0, "");
-#endif
 
     // --- snapshot -----------------------------------------------------------
     const SimITL::SimState &ss = SimITL::Sim::getInstance().mSimState;
@@ -1350,7 +1316,6 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         }
         updateVideo(dt);
     }
-#if defined(LIBFPV_KAMIKAZE)
     m_snap.warhead = m_warhead.snapshot();
     m_snap.payloadMass = m_payloadMass;
     m_snap.totalMass = m_preset.physics.quadMass;
@@ -1371,7 +1336,6 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
             m.rpm = m.thrust = m.current = m.command = 0;
         }
     }
-#endif
 }
 
 }  // namespace fpv

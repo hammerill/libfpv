@@ -13,7 +13,7 @@
 > builds stop compiling while Linux builds fine. It has broken the Windows
 > build again and again, the last time in a test written right after
 > reading this file. Use `nearZ`, `away`, `little`... See
-> ["Windows macros"](#windows-macros), and build `build/win-kamikaze`
+> ["Windows macros"](#windows-macros), and build `build/win`
 > before calling any change done.
 
 ## Git
@@ -40,10 +40,10 @@
 
 A test only demands what every build that runs it can do. `fpv_tests`
 runs in the browser (Emscripten, under node, `web.yml`) and on Windows
-x64, x86 and kamikaze x64 (`runtime.yml`), not only on this machine.
+x64 and x86 (`runtime.yml`), not only on this machine.
 
 - Before writing a test, find every `#if` (`__EMSCRIPTEN__`, `__vita__`,
-  `_WIN32`, `LIBFPV_KAMIKAZE`, `LIBFPV_SPLIT_PROCESS`...) and every
+  `_WIN32`, `LIBFPV_SPLIT_PROCESS`...) and every
   per-platform constant (such as `kExportDiffs`) that turns the
   feature off or changes it. Where the feature is off, skip that part of
   the test under the same condition, with a comment saying why, the way
@@ -71,8 +71,7 @@ exceptions to let new code through.
   (`docs/DECISIONS.md`, D37).
 - The `overlay_layout` exploration (see "Overlay layout") and every
   other test in `tests/CMakeLists.txt` hold the same way.
-- After a change, run `ctest` in the build you changed (with
-  `LIBFPV_KAMIKAZE_DEV` set, the kamikaze one) and fix the code until
+- After a change, run `ctest` in the build you changed and fix the code until
   all of it passes. For a new file in `src/client` or `src/shared`, at
   least run `cmake -DSRC=. -P tools/check-boundary.cmake`.
 
@@ -93,17 +92,15 @@ builds fine on Linux: `near`, `far`, `min`, `max`, `small`, `interface`,
 - Nothing defines `NOMINMAX`. If `std::min`/`std::max` fail to compile
   in a file that includes a Windows header, write `(std::min)(a, b)`.
 - After touching code the Windows builds compile, build the 64-bit
-  MinGW one too (`build/win-kamikaze`, see "Windows builds") before
+  MinGW one too (`build/win`, see "Windows builds") before
   calling it done.
 
 ## Windows builds
 
 - Build 64-bit by default: the `cmake/toolchains/mingw-w64-x86_64.cmake`
   toolchain. Build 32-bit (`mingw-w64-i686.cmake`) only when asked.
-- Build directories: `build/win` (64-bit) and `build/win-kamikaze`
-  (64-bit, kamikaze). The `win32` prefix is only for 32-bit x86 builds
-  (`build/win32`, `build/win32-kamikaze`), the ones older 32-bit games
-  load; never put a 64-bit build there. Check with `file` on the `.exe`:
+- Build directories: `build/win` (64-bit) and `build/win32` (32-bit x86, the
+  one older 32-bit games load; never put a 64-bit build there). Check with `file` on the `.exe`:
   `PE32+ ... x86-64` is 64-bit, `PE32 ... Intel 80386` is 32-bit.
 - `fpv_tests.exe` needs `libfpv.dll` beside it. The build leaves the DLL
   in the build's top directory, not in `tests/`, so copy it there
@@ -152,20 +149,26 @@ integration on 1.1.5").
 
 Docs (`README.md`, `docs/*.md`) and commit messages may name games.
 
-## The kamikaze feature is dev-gatekept
+## The kamikaze feature: never on by default, never advertised
 
-Everything about kamikaze builds (`LIBFPV_KAMIKAZE`: the warhead, the bomb
+Every libfpv binary contains the kamikaze feature (the warhead, the bomb
 arm and explode switches, the Kamikaze overlay tab, `fpv_kamikaze_*`,
-`--kamikaze-demo`) stays hidden from the public:
+`--kamikaze-demo`), hidden and off until a game passes `FPV_INIT_KAMIKAZE`
+(`docs/DECISIONS.md`, D61). There is no kamikaze build: the CMake option
+`LIBFPV_KAMIKAZE` only prints a warning.
 
-- It may appear only inside libfpv's own code behind `LIBFPV_KAMIKAZE`
-  (`#if defined(LIBFPV_KAMIKAZE)`, the CMake option), and deep in the docs
-  (`docs/INTEGRATION.md` "Kamikaze builds", `docs/DECISIONS.md`).
-- Never mention it in the README, install or build guides, docs/WEB.md,
-  docs/PUBLISHING.md, release notes or anything else a user reads first.
-- Never turn it on in CI/CD, release or deployed (web) builds.
-- Game integrations must not enable it or mention it in their READMEs, mod
-  pages or default builds either. Use it only in local development builds.
+- Without the flag nothing of it may show or run: no tab, hint, label or
+  wizard step, no bomb, no reaction to its switches or keys. New kamikaze
+  code checks `lib().kamikaze` (client) or `ServerConfig::kamikaze`
+  (server), and the `no_kamikaze` test covers it.
+- It may be documented only deep in the docs (`docs/INTEGRATION.md`
+  "Kamikaze", `docs/DECISIONS.md`) and in code comments. Never mention it
+  in the README, install or build guides, docs/WEB.md, docs/PUBLISHING.md,
+  release notes or anything else a user reads first.
+- Never pass the flag by default: not in the examples (the standalone one
+  has `--kamikaze`), nor in the web build.
+- Game integrations must not turn it on by default or mention it in their
+  READMEs or mod pages either.
 
 Hammerill's own commentary on this:
 
@@ -178,7 +181,6 @@ Hammerill's own commentary on this:
 
 **Places that are exempt from this rule**:
 
-- The runtime release pipeline with its "-k" binary;
 - Specific libfpv integrations that decide to keep the kamikaze on by default;
 - The libfpv website.
 
@@ -186,22 +188,23 @@ Hammerill's own commentary on this:
 
 If the environment variable `LIBFPV_KAMIKAZE_DEV` is set to `1` or `true`
 (check with `echo $LIBFPV_KAMIKAZE_DEV`), this machine is a kamikaze dev
-machine: every local build and deploy of libfpv, its examples and the game
-integrations that use it (the `*-fpv` projects' local deploy scripts, local
-CMake/Make builds) is a kamikaze build (`LIBFPV_KAMIKAZE=ON`), unless the
-user says otherwise for that build.
+machine: every local build and deploy of the game integrations that use
+libfpv (the `*-fpv` projects' local deploy scripts, local CMake/Make builds)
+turns the feature on in the game (its own option, which makes it pass
+`FPV_INIT_KAMIKAZE`), unless the user says otherwise for that build.
+libfpv itself is built the same way everywhere.
 
 This covers local builds only. It never changes anything public: CI/CD,
 release, web or other pipelines, presets, defaults, READMEs and the rules
 above all stay as they are. If the variable is unset or anything else,
-build without kamikaze as usual.
+build the games without it as usual.
 
-### `LIBFPV_KAMIKAZE_PROMOTE`
+### `FPV_INIT_KAMIKAZE_PROMOTE`
 
-The promote build (the Kamikaze tab pointing to the Kamikaze build on
-Patreon, no warhead code) has its own rule:
+The promote flag (the Kamikaze tab pointing to the Kamikaze version on
+Patreon, without the feature) has its own rule:
 
-- The CMake option stays `OFF` by default, in libfpv and in every game
+- It stays off by default, in libfpv's examples and in every game
   integration.
 - Never turn it on in CI/CD, release or web pipelines yourself: no
   workflow, preset, script or default may set it. Turning it on in a

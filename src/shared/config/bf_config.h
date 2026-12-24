@@ -20,6 +20,7 @@ struct OsdTarget {
     bool ntsc = false;           // an analog NTSC camera: 13 rows (else PAL's 16)
     bool wide = false;           // an analog picture shown at 3:2, as a tiny whoop's DVR shows it
     int hdCols = 0, hdRows = 0;  // an HD system's canvas (the VTX preset's), 0 = analog
+    bool bomb = false;           // with the warhead state element (FPV_INIT_KAMIKAZE)
     bool hd() const { return hdCols > 0; }
 };
 // Every target libfpv has a default OSD layout for (4:3 and 3:2 on PAL and
@@ -36,12 +37,10 @@ std::string betaflightVideoSystem(const OsdTarget &t);
 // PAL's 16, made for a 4:3 picture or a 3:2 one, or the HD canvas. Every
 // variant sets the same elements.
 std::string betaflightOsdLayout(const OsdTarget &t);
-#if defined(LIBFPV_KAMIKAZE)
 // Where the warhead state goes: Betaflight's custom message 1 element, at
 // the bottom left on 4:3 and HD, centred on row 3 on 3:2 (a `set` line).
-// Plain builds leave the element hidden and draw nothing in it (Flight::step).
+// Hidden without FPV_INIT_KAMIKAZE, and empty without a bomb (Flight::step).
 std::string betaflightBombOsdLine(const OsdTarget &t = {});
-#endif
 
 // A mode switch libfpv sets up: Betaflight box id (permanent id, as the
 // `aux` command takes it) on the high position of an aux channel (0 = AUX1).

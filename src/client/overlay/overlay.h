@@ -81,12 +81,9 @@ private:
     void configuratorConnection();
     void tabConfiguratorLan(const fpv_configurator_info &info, const ConfiguratorLan &lan);
     void tabAbout();
-#if defined(LIBFPV_KAMIKAZE)
     void tabKamikaze();
     void warheadStatus();
-#elif defined(LIBFPV_KAMIKAZE_PROMOTE)
-    void tabKamikaze();
-#endif
+    void tabKamikazePromote();
     void wizardUi(const std::vector<RawDevice> &devs);
     // The one-time hints (overlay.cpp, kHints): each once, until the player
     // acknowledges it in the overlay.

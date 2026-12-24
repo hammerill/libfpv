@@ -38,8 +38,10 @@
 // Web builds (Emscripten) run the same game in a browser page: WebGL 2,
 // the page's audio, the browser's Gamepad API for radios (docs/WEB.md).
 //
-// Kamikaze builds (-DLIBFPV_KAMIKAZE=ON) add the warhead hooks:
-//      fpv_kamikaze_poll_detonation          every frame: explosion, blast damage
+// --kamikaze (not in web builds; off by default) turns on libfpv's kamikaze
+// feature (FPV_INIT_KAMIKAZE) and adds
+// the warhead hooks:
+//      fpv_kamikaze_next_detonation          every frame: explosion, blast damage
 //      fpv_drone_repair + fpv_drone_reset    the next drone, when the game decides
 // and targets to hit (surface objects, so a direct hit names its object_id).
 //      fpv_kamikaze_set_ending_support       the endings this game can do
@@ -417,7 +419,6 @@ static void savePpm(const char *path, int w, int h) {
 }
 #endif
 
-#if defined(LIBFPV_KAMIKAZE)
 // --- kamikaze -------------------------------------------------------------------------
 
 // The ending in progress after a detonation, timed with the game's clock.
@@ -481,8 +482,8 @@ struct KamikazeDemo {
         if (!ok) failures++;
     }
     // returns false when finished
-    bool update(double t, const fpv_frame &f, const fpv_kamikaze_state &k, float ch[FPV_CHANNEL_COUNT]) {
-        for (int i = 0; i < FPV_CHANNEL_COUNT; i++) ch[i] = (i == 2 || i >= 4) ? -1.0f : 0.0f;
+    bool update(double t, const fpv_frame &f, const fpv_kamikaze_state &k, float ch[FPV_INPUT_CHANNEL_COUNT]) {
+        for (int i = 0; i < FPV_INPUT_CHANNEL_COUNT; i++) ch[i] = (i == 2 || i >= 4) ? -1.0f : 0.0f;
         ch[5] = 1;  // angle mode
         bool armed = f.flags & FPV_DRONE_ARMED;
         bool dead = f.flags & FPV_DRONE_DETONATED;
@@ -542,7 +543,7 @@ struct KamikazeDemo {
             ch[2] = holdHeight(kDemoTarget.y * 0.5f + 0.1f * dist);  // aim low at the truck's side
             ch[0] = std::fmax(-0.3f, std::fmin(0.3f, -0.1f * f.position[0]));  // stay on the line
             if (dead) {
-                check(detonated, "detonation event received (fpv_kamikaze_poll_detonation)");
+                check(detonated, "detonation event received (fpv_kamikaze_next_detonation)");
                 check(targetHit && directHit, "direct hit: the target ahead is destroyed (its object_id)");
                 check(f.video.signal_strength == 0, "video signal lost after the explosion");
                 next();
@@ -630,7 +631,6 @@ struct KamikazeDemo {
         return true;
     }
 };
-#endif
 
 // --- main -------------------------------------------------------------------------------
 
@@ -646,12 +646,10 @@ int main(int argc, char **argv) {
     bool autopilot = false, openOverlay = false, noticeKeys = false;
     bool pilotSet = false;
     float pilotX = 0, pilotZ = 0;
-#if defined(LIBFPV_KAMIKAZE)
-    bool kamikazeDemo = false;
+    bool kamikaze = false, kamikazeDemo = false;
     // the ending chosen on the command line (-1 = the player's, F8 > Kamikaze)
     int argView = -1, argThen = -1;
     float argDuration = -1;
-#endif
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto nextArg = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -664,12 +662,13 @@ int main(int argc, char **argv) {
         else if (a == "--pilot") pilotSet = std::sscanf(nextArg().c_str(), "%f,%f", &pilotX, &pilotZ) == 2;
         else if (a == "--width") width = std::atoi(nextArg().c_str());
         else if (a == "--height") height = std::atoi(nextArg().c_str());
-#if defined(LIBFPV_KAMIKAZE)
-        else if (a == "--kamikaze-demo") kamikazeDemo = true;
+#if !defined(__EMSCRIPTEN__)  // the web page never opts in
+        else if (a == "--kamikaze") kamikaze = true;
+        else if (a == "--kamikaze-demo") kamikaze = kamikazeDemo = true;
+#endif
         else if (a == "--view") argView = nextArg() == "cutscene" ? FPV_KAMIKAZE_VIEW_CUTSCENE : FPV_KAMIKAZE_VIEW_SIGNAL_LOST;
         else if (a == "--then") argThen = nextArg() == "respawn" ? FPV_KAMIKAZE_THEN_RESPAWN : FPV_KAMIKAZE_THEN_NOTHING;
         else if (a == "--duration") argDuration = (float)std::atof(nextArg().c_str());
-#endif
         else if (a == "--camera") {
             std::string c = nextArg();
             camMode = c == "chase" ? 1 : c == "los" ? 2 : 0;
@@ -723,6 +722,7 @@ int main(int argc, char **argv) {
     cfg.data_dir = dataDir.c_str();
     cfg.coords = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1.0f);  // OpenGL: X right, Y up, -Z forward
     cfg.log = logCb;
+    if (kamikaze) cfg.flags |= FPV_INIT_KAMIKAZE;  // off unless the game asks (docs/INTEGRATION.md#kamikaze)
     cfg.flags |= FPV_INIT_VIDEO_FEED;  // fpv_video_gl3.h draws the video feed
 #if defined(FPV_STANDALONE_BF_CONFIG)
     // the build's Betaflight config: every new drone configuration (and a
@@ -761,7 +761,6 @@ int main(int argc, char **argv) {
     // (fpv_record_host_data): the game's own state a replay needs
     double platformTime = 0;
     const uint32_t kPlatformTag = 0x504C4154u;  // "PLAT"
-#if defined(LIBFPV_KAMIKAZE)
     // targets: surface objects, so a direct hit reports their object_id
     Target targets[] = {{kDemoTarget, {1.2f, 1.0f, 2.2f}}, {{-12, 1.0f, -45}, {1.3f, 1.0f, 2.5f}},
                         {{14, 1.5f, -40}, {2.0f, 1.5f, 2.0f}}};
@@ -772,6 +771,7 @@ int main(int argc, char **argv) {
     fireball.sphere(1.0f, 16, {1.0f, 1.0f, 1.0f});  // coloured by the tint
     fireball.upload();
     for (Target &t : targets) {
+        if (!kamikaze) break;
         fpv_transform tt{};
         tt.position[0] = t.centre.x, tt.position[1] = t.centre.y, tt.position[2] = t.centre.z;
         tt.rotation[3] = 1;
@@ -785,13 +785,14 @@ int main(int argc, char **argv) {
     } blast;
     // This game can show both views; after them it respawns the drone or
     // does nothing (there is no pilot to recall to), respawn by default.
-    fpv_kamikaze_set_ending_support((1u << FPV_KAMIKAZE_VIEW_SIGNAL_LOST) | (1u << FPV_KAMIKAZE_VIEW_CUTSCENE),
-                                    (1u << FPV_KAMIKAZE_THEN_RESPAWN) | (1u << FPV_KAMIKAZE_THEN_NOTHING),
-                                    FPV_KAMIKAZE_VIEW_SIGNAL_LOST, FPV_KAMIKAZE_THEN_RESPAWN);
+    if (kamikaze)
+        fpv_kamikaze_set_ending_support((1u << FPV_KAMIKAZE_VIEW_SIGNAL_LOST) | (1u << FPV_KAMIKAZE_VIEW_CUTSCENE),
+                                        (1u << FPV_KAMIKAZE_THEN_RESPAWN) | (1u << FPV_KAMIKAZE_THEN_NOTHING),
+                                        FPV_KAMIKAZE_VIEW_SIGNAL_LOST, FPV_KAMIKAZE_THEN_RESPAWN);
     fpv_kamikaze_config playerConfig{};  // restored after the demo
     playerConfig.struct_size = sizeof playerConfig;
     fpv_kamikaze_get_config(&playerConfig);
-    if (argView >= 0 || argThen >= 0 || argDuration >= 0) {
+    if (kamikaze && (argView >= 0 || argThen >= 0 || argDuration >= 0)) {
         fpv_kamikaze_config kc = playerConfig;
         if (argView >= 0) kc.ending_view = (uint32_t)argView;
         if (argThen >= 0) kc.ending_then = (uint32_t)argThen;
@@ -807,7 +808,6 @@ int main(int argc, char **argv) {
         fpv_kamikaze_get_config(&demo.ending);
         demo.armingDelay = demo.ending.arming_delay;
     }
-#endif
 
     // 3. drone
     fpv_drone_desc dd;
@@ -828,16 +828,13 @@ int main(int argc, char **argv) {
     // a light 0.4 m/s breeze from the west (towards +X, east): the buildings shelter
     // the air behind them. The scripted flights keep still air.
     bool scripted = autopilot;
-#if defined(LIBFPV_KAMIKAZE)
     scripted |= kamikazeDemo;
-#endif
     if (!scripted) {
         fpv_wind wind;
         fpv_wind_defaults(&wind);
         wind.velocity[0] = 0.4f;
         fpv_wind_set(&wind);
     }
-#if defined(LIBFPV_KAMIKAZE)
     // the next drone: a new, safe warhead at the spawn; ends any ending
     auto respawn = [&] {
         fpv_drone_repair(drone);
@@ -846,7 +843,6 @@ int main(int argc, char **argv) {
         ending.respawns++;
         demo.respawned = true;
     };
-#endif
     fpv_frame frame;
     std::memset(&frame, 0, sizeof frame);
     frame.struct_size = sizeof frame;
@@ -945,12 +941,7 @@ int main(int argc, char **argv) {
 #endif
                     if (e.key.key == SDLK_V) camMode = (camMode + 1) % 3;
                     if (e.key.key == SDLK_R) {
-#if defined(LIBFPV_KAMIKAZE)
                         respawn();  // also during the ending view: it cancels the timer
-#else
-                        fpv_drone_repair(drone);
-                        fpv_drone_reset(drone, dd.position, dd.rotation);
-#endif
                     }
                 }
                 break;
@@ -998,17 +989,15 @@ int main(int argc, char **argv) {
             if (!screenshot.empty()) pace.wait();  // real-time pacing for the sim thread
         }
 
-#if defined(LIBFPV_KAMIKAZE)
         fpv_kamikaze_state ks{};
         ks.struct_size = sizeof ks;
         fpv_kamikaze_get_state(drone, &ks);
         if (kamikazeDemo) {
-            float ch[FPV_CHANNEL_COUNT];
+            float ch[FPV_INPUT_CHANNEL_COUNT];
             if (!demo.update(time, frame, ks, ch)) running = false;
-            fpv_input_set_channels(ch, FPV_CHANNEL_COUNT);
+            fpv_input_set_channels(ch, FPV_INPUT_CHANNEL_COUNT);
             if (!screenshot.empty()) pace.wait();
         }
-#endif
 
         // moving platform: up and down 2..6 m. While a replay plays the
         // game's world holds still, as the drone's simulation does, and the
@@ -1056,7 +1045,6 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; i < frame.impact_count; i++)
             if (frame.impacts[i].speed > 4) SDL_Log("impact %.1f m/s", frame.impacts[i].speed);
 
-#if defined(LIBFPV_KAMIKAZE)
         if (demo.wantDetonate) {
             demo.wantDetonate = false;
             fpv_kamikaze_detonate(drone, 1);  // as if shot: goes off even while safe
@@ -1065,7 +1053,7 @@ int main(int argc, char **argv) {
         // ending: the view for its duration, then respawn or nothing
         fpv_detonation det{};
         det.struct_size = sizeof det;
-        while (fpv_kamikaze_poll_detonation(&det)) {
+        while (fpv_kamikaze_next_detonation(&det)) {
             static const char *causes[] = {"impact", "explode switch", "game"};
             V3 at{det.position[0], det.position[1], det.position[2]};
             SDL_Log("BOOM (%s) at %.1f %.1f %.1f, %.0f km/h", causes[det.cause], at.x, at.y, at.z,
@@ -1110,7 +1098,6 @@ int main(int argc, char **argv) {
             demo.wantRespawn = false;
             respawn();
         }
-#endif
 
         int fbw, fbh;
         SDL_GetWindowSizeInPixels(win, &fbw, &fbh);
@@ -1143,7 +1130,6 @@ int main(int argc, char **argv) {
         // scene into the offscreen target
         const fpv_camera *camPtr = camMode == 0 ? &frame.camera : camMode == 1 ? &frame.chase_camera : &frame.los_camera;
         bool cutscene = false;
-#if defined(LIBFPV_KAMIKAZE)
         fpv_camera orbit;
         if (ending.showing && ending.view == FPV_KAMIKAZE_VIEW_CUTSCENE) {
             // explosion cutscene: orbit the blast until the view ends
@@ -1155,7 +1141,6 @@ int main(int argc, char **argv) {
         } else if (ending.showing) {
             camPtr = &frame.camera;  // signal lost: the dead FPV feed, whatever the camera mode
         }
-#endif
         const fpv_camera &cam = *camPtr;
         float aspect = (float)fbw / (float)std::max(1, fbh);
         M4 viewProj = mul(perspective(cam.fov_y_degrees, aspect, std::max(0.01f, cam.near_plane), 2000), viewFromCamera(cam));
@@ -1181,8 +1166,8 @@ int main(int argc, char **argv) {
         // a replay's free camera flies outside the drone, as the chase one does
         bool drawDrone = (camMode == 1 || camMode == 2) || cutscene ||
                          (camMode == 0 && frame.camera_kind == FPV_CAMERA_FREE);
-#if defined(LIBFPV_KAMIKAZE)
         for (const Target &t : targets) {
+            if (!kamikaze) break;
             M4 sc = identity();
             sc.m[0] = t.half.x, sc.m[5] = t.half.y, sc.m[10] = t.half.z;
             M4 tm = mul(translate(t.centre), sc);
@@ -1210,7 +1195,6 @@ int main(int argc, char **argv) {
             glUniform3f(locTint, 1, 1, 1);
         }
         drawDrone = drawDrone && !(frame.flags & FPV_DRONE_DETONATED);  // nothing left of it
-#endif
         if (drawDrone) {  // the FPV camera sits inside the frame
             M4 dm = mul(translate({frame.position[0], frame.position[1], frame.position[2]}), fromQuat(frame.rotation));
             glUniformMatrix4fv(locModel, 1, GL_FALSE, dm.m);
@@ -1248,22 +1232,16 @@ int main(int argc, char **argv) {
         glViewport(0, 0, fbw, fbh);
         glDisable(GL_DEPTH_TEST);
         bool fpv = camMode == 0 && !cutscene;
-#if defined(LIBFPV_KAMIKAZE)
         if (ending.showing && ending.view == FPV_KAMIKAZE_VIEW_SIGNAL_LOST) fpv = true;
-#endif
         float flash = 0;
-#if defined(LIBFPV_KAMIKAZE)
         if (blast.start >= 0 && !fpv) flash = (float)std::fmax(0.0, 0.8 - (time - blast.start) * 3);
-#endif
         glUseProgram(postProg);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, fboTex);
         glUniform1i(glGetUniformLocation(postProg, "scene"), 0);
         glUniform1f(glGetUniformLocation(postProg, "flash"), flash);
         float lost = 0;
-#if defined(LIBFPV_KAMIKAZE)
         if (fpv && (frame.flags & FPV_DRONE_DETONATED)) lost = 1;  // the camera went with the drone
-#endif
         glUniform1f(glGetUniformLocation(postProg, "lost"), lost);
         // the lens: the FPV camera's (a replay's free camera has none)
         bool lens = fpv;
@@ -1317,9 +1295,7 @@ int main(int argc, char **argv) {
 #endif
 
     // 7. shutdown
-#if defined(LIBFPV_KAMIKAZE)
     if (kamikazeDemo) fpv_kamikaze_set_config(&playerConfig);  // the demo's endings were not the player's
-#endif
     if (audio) SDL_DestroyAudioStream(audio);
     fpv_drone_delete(drone);
     fpv_global_terminate();
@@ -1328,11 +1304,9 @@ int main(int argc, char **argv) {
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(win);
     SDL_Quit();
-#if defined(LIBFPV_KAMIKAZE)
     if (kamikazeDemo) {
         SDL_Log("[demo] %s (%d failed)", demo.failures ? "FAILED" : "ALL PASSED", demo.failures);
         return demo.failures ? 1 : 0;
     }
-#endif
     return 0;
 }

@@ -1,4 +1,4 @@
-// libfpv - kamikaze builds: the warhead (DECISIONS D24).
+// libfpv - kamikaze: the warhead (DECISIONS D24).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sim/kamikaze.h"
 

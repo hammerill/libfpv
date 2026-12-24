@@ -1016,93 +1016,63 @@ which one is the server's setting. libfpv does no networking: the game
 carries the state. Until a game does this, treat libfpv cheats as
 single-player only.
 
-## Kamikaze builds
+## Kamikaze
 
-> **Dev-gatekept.** The kamikaze feature is only documented here and in
-> DECISIONS.md, and only exists in builds with `LIBFPV_KAMIKAZE`. Don't
-> mention or enable it anywhere public: not in a README, install guide,
-> mod page, store page or changelog, not in CI/CD or release builds, and not
-> in a game integration's default build. Turn it on only in local
-> development builds until it is cleared for release.
+> **Off by default, never advertised.** Every libfpv has the kamikaze
+> feature, hidden and disabled until the game asks for it. Don't turn it on
+> by default in a game integration or in its release builds, and don't
+> mention it in a README, install guide, mod page, store page or changelog,
+> unless the integration's maintainer decided to.
 
-Build libfpv with `-DLIBFPV_KAMIKAZE=ON` for kamikaze (strike) FPV. The
-drone then carries a warhead, and `libfpv.h` gains the "Kamikaze" section
-(the definition `LIBFPV_KAMIKAZE` comes with `libfpv::fpv`; a host not
-using CMake defines it itself). The rules are in the header and in
-DECISIONS D24.
+For kamikaze (strike) FPV, pass `FPV_INIT_KAMIKAZE` (since 1.13.0) to
+`fpv_global_init`:
 
-### Build the game for the same kind of libfpv
-
-`LIBFPV_KAMIKAZE` changes the ABI, not just the API. `libfpv.h` gives
-`fpv_frame` 12 radio channels in kamikaze builds (`FPV_CHANNEL_COUNT`,
-AUX7 and AUX8) and 10 otherwise. So everything after `channels` sits 8 bytes
-later in a kamikaze frame: `wind`, the portal and cargo fields, and the whole
-`video_feed`. A game compiled with `LIBFPV_KAMIKAZE` that loads a plain
-`libfpv.dll`, or the other way round, reads those fields shifted. No call
-fails and nothing is logged. `struct_size` passes too, because the larger
-frame is always "new enough". The usual symptoms:
-
-- `frame.wind[2]` reads `nan` (it is `last_portal`, -1, read as a float).
-- The video feed freezes about a second after the first flight starts (when
-  the goggles' shaders are ready), because `video_feed.field` seems to stand
-  still. The picture is strongly tinted, often pink or magenta, because the
-  colour fields are read from the wrong place. Only a device reset (Alt+Tab)
-  or a drone impact redraws it.
-- Impacts name the wrong objects, which can crash a game that acts on them.
-
-A game that loads `libfpv.dll` at runtime can't "find out at runtime whether
-the DLL has the kamikaze API" and use one build for both. The frame layout
-is fixed when the game is compiled. Instead:
-
-- **Make kamikaze a build option of the game, off by default**, for example
-  `-D<GAME>_FPV_KAMIKAZE=ON`, which defines `LIBFPV_KAMIKAZE`. Release and CI
-  builds leave it off and ship a plain `libfpv.dll`. On a kamikaze dev machine
-  (`LIBFPV_KAMIKAZE_DEV`, see CLAUDE.md), the option can default to on for
-  local builds. Plain builds of the game must not use the kamikaze types
-  and functions at all. Stub the few types the shared code needs.
-- **Refuse a `libfpv.dll` of the other kind** before `fpv_global_init`. A
-  kamikaze DLL exports `fpv_kamikaze_poll_detonation`, and a plain one
-  doesn't:
-
-  ```c
-  int dll_kamikaze = GetProcAddress(lib, "fpv_kamikaze_poll_detonation") != NULL;
-  #if defined(LIBFPV_KAMIKAZE)
-  int game_kamikaze = 1;
-  #else
-  int game_kamikaze = 0;
-  #endif
-  if (dll_kamikaze != game_kamikaze) {
-      log("libfpv.dll is a %s build, this game was built for a %s one: not loaded",
-          dll_kamikaze ? "kamikaze" : "plain", game_kamikaze ? "kamikaze" : "plain");
-      return 0;  /* play without the drone rather than misread every frame */
-  }
-  ```
-
-- **Check the pair when deploying**, too. A deploy script can grep the DLL
-  for `fpv_kamikaze_poll_detonation` and compare it with the game's build
-  option ([The deploy script](#the-deploy-script)).
-
-### Split builds and the libfpv runtime
-
-From 1.2.1 the libfpv runtime (Split builds) also holds the kamikaze
-server, as `libfpv-server-k.exe` next to the plain one.
-
-```
-%LOCALAPPDATA%\Programs\libfpv\1.2.1\
-    libfpv-server.exe       the plain server
-    libfpv-server-k.exe     the kamikaze server
-    libfpv-fonts\  libfpv-presets\
+```c
+cfg.flags |= FPV_INIT_KAMIKAZE;
 ```
 
-A kamikaze `libfpv.dll` looks for `LIBFPV_SERVER`, then
-`libfpv-server.exe` next to itself, then `libfpv-server-k.exe` in its
-version's runtime folder. It uses the runtime's fonts and presets, which
-are the same for both. So a kamikaze mod that relies on the runtime ships
-only its DLLs, like a plain one, and the game needs no code for it. A plain
-`libfpv-server.exe` left next to a kamikaze `libfpv.dll` still wins and is
-refused (the protocol id differs), so delete it.
+The drone can then carry a warhead, and the "Kamikaze" section of
+`libfpv.h` works. There is one `libfpv.dll`, one `libfpv-server` and one
+runtime for every game: nothing to build differently, and the game can
+decide at each start (a setting, a build option of its own).
 
-The kamikaze build in short:
+Without the flag there is no Kamikaze tab, no bomb and no bomb switch, even
+when the player set them up in another game that shares the data folder
+(those settings are kept for that game). The `fpv_kamikaze_*` functions
+return `FPV_ERROR_NOT_ENABLED`, and `fpv_kamikaze_is_installed` and
+`fpv_kamikaze_next_detonation` return 0. To turn it on or off later, call
+`fpv_global_terminate` and `fpv_global_init` again.
+
+A game that loads `libfpv.dll` at runtime and may meet one older than
+1.13.0 checks for the export `fpv_kamikaze_next_detonation`: without it,
+play without the kamikaze feature.
+
+`FPV_INIT_KAMIKAZE_PROMOTE`, also off by default, is for a mod without the
+feature that has a separate Kamikaze version: the overlay shows a Kamikaze
+tab that only says where to get it. `FPV_INIT_KAMIKAZE` wins over it.
+
+### Moving a game from a kamikaze build of libfpv
+
+Before 1.13.0 the feature was a separate build (`-DLIBFPV_KAMIKAZE=ON`)
+with another `fpv_frame` layout. To move:
+
+- Build libfpv without the option (it only prints a warning now), drop the
+  `LIBFPV_KAMIKAZE` definition from the game, and pass `FPV_INIT_KAMIKAZE`.
+- Rename `fpv_kamikaze_poll_detonation` to `fpv_kamikaze_next_detonation`.
+  The old name is gone, so a game built for the old layout doesn't take the
+  new DLL for its own. If one ticks anyway, `fpv_drone_tick` returns
+  `FPV_ERROR_ABI_MISMATCH` (except for games built with 1.10.0, whose frame
+  has the size of today's).
+- `fpv_frame.channels` always has 10 channels. Read the bomb switches from
+  `fpv_kamikaze_get_state` (`FPV_KAMIKAZE_BOMB_SWITCH`,
+  `FPV_KAMIKAZE_EXPLODE_SWITCH`). A game that flies the drone itself passes
+  up to `FPV_INPUT_CHANNEL_COUNT` (12) channels to `fpv_input_set_channels`.
+- Remove the check that refused a `libfpv.dll` "of the other kind", in the
+  game and in its deploy script, and any `libfpv-server-k.exe`: the plain
+  `libfpv-server.exe` does it all.
+
+### The switches
+
 
 | Switch | Channel | Keyboard | Gamepad |
 |---|---|---|---|
@@ -1110,7 +1080,7 @@ The kamikaze build in short:
 | Explode | AUX8 | X (hold) | right shoulder |
 
 The bomb is not installed by default: until it is, the drone flies like in
-any other build (no extra weight, no warhead OSD, the bomb switches do
+any other game (no extra weight, no warhead OSD, the bomb switches do
 nothing). The player installs it in the overlay (F8 > Kamikaze > "Bomb
 installed"), or the game calls `fpv_kamikaze_set_installed(1)` (a
 kamikaze mission, a drone picked up). The choice is per quad (preset) and
@@ -1142,8 +1112,8 @@ burns. 0 ms gives the blast on the impact itself, as before. The warhead
 weighs something (by default 60 % of the quad), so a loaded drone climbs
 and turns slower.
 
-All kamikaze settings are in the overlay's own tab, F8 > Kamikaze (only in
-kamikaze builds): the bomb, the arming delay, the impact fuse, the ignition delay, the payload,
+All kamikaze settings are in the overlay's own tab, F8 > Kamikaze (only with
+`FPV_INIT_KAMIKAZE`): the bomb, the arming delay, the impact fuse, the ignition delay, the payload,
 the warhead OSD line, the ending (below) and a **Bomb switches** setup.
 That one works like the radio setup in F8 > Radio but binds only AUX7 and
 AUX8, on a radio that is set up already, and merges them into
@@ -1158,7 +1128,7 @@ libfpv tells the game what happened and leaves the consequences to it:
 ```c
 fpv_detonation d;
 d.struct_size = sizeof d;
-while (fpv_kamikaze_poll_detonation(&d)) {
+while (fpv_kamikaze_next_detonation(&d)) {
     play_explosion(d.position);               /* host coords */
     damage_around(d.position, d.object_id);   /* object_id: a direct hit on a surface object */
     /* then one of the endings below */
@@ -1172,7 +1142,7 @@ the drone does not arm. Don't draw the drone model.
 
 Then comes the **ending**, which the player chooses in F8 > Kamikaze (saved
 in `settings.json`). Read it from `fpv_kamikaze_get_config(&c)` at the
-moment `fpv_kamikaze_poll_detonation` returns the detonation:
+moment `fpv_kamikaze_next_detonation` returns the detonation:
 
 1. **View** (`c.ending_view`), what the screen shows:
    - `FPV_KAMIKAZE_VIEW_SIGNAL_LOST` (default): the FPV view, with full
@@ -1234,7 +1204,7 @@ warhead can arm, so a respawn never starts with a live bomb.
 
 The standalone example supports both views and then Respawn (the
 default) or Nothing (it has no pilot to recall to); R respawns at any time, also
-during the view. `fpv_standalone [--view signal|cutscene] [--duration S]
+during the view. `fpv_standalone --kamikaze [--view signal|cutscene] [--duration S]
 [--then respawn|nothing]` sets the ending as the overlay would, and
 `fpv_standalone --kamikaze-demo` flies a scripted strike that checks every
 rule and the ending options (no view, a held view, an early respawn that
@@ -1259,7 +1229,7 @@ payload:
 
 Without `FPV_KAMIKAZE_NO_OSD`, the warhead state is part of `frame.osd`:
 it is Betaflight's "Custom message 1" element, at the bottom left by
-default. Plain builds keep that element hidden and empty, even when the
+default. Without `FPV_INIT_KAMIKAZE` that element stays empty, even when the
 player's (shared) configuration shows it. Players move or hide it like any other element, in the overlay
 (F8 > OSD > "Bomb status") or in the Betaflight Configurator's OSD tab,
 and other elements, the post-flight stats and the OSD disable switch
@@ -1268,7 +1238,7 @@ from `fpv_kamikaze_get_state`.
 
 ### Cheats in a strike game
 
-With cheats ([Cheats](#cheats)) in a kamikaze build:
+With cheats ([Cheats](#cheats)) and `FPV_INIT_KAMIKAZE`:
 
 - While cheats are off, the ending's cutscene view is not offered:
   `fpv_kamikaze_get_config` reads `FPV_KAMIKAZE_VIEW_SIGNAL_LOST` instead of
@@ -2058,18 +2028,12 @@ run from Linux or WSL. What it does, in order:
    build left behind: a build folder that nobody rebuilt is how a stale
    `libfpv.dll` gets in. When a build fails, show its errors and deploy
    nothing, so the previous binaries are never copied as if they were new.
-2. **Pick libfpv's build by kind.** The default folder follows
-   `LIBFPV_KAMIKAZE_DEV` (`build/win32-kamikaze` or `build/win32`,
-   `build/win-split-kamikaze` or `build/win-split`...). `LIBFPV_DIR` (the
+2. **Pick libfpv's build.** `LIBFPV_DIR` (the
    checkout, default `~/Projects/libfpv`), `LIBFPV_BUILD` or `LIBFPV_DLL`
    (another build) and `GAME` (another install) override the defaults. Put
    the variables in the comment at the top of the script.
 3. **Check the pair before copying anything.** Refuse, with the command
    that fixes it, when:
-   - the DLL is of the other kind than the mod: grep it for
-     `fpv_kamikaze_poll_detonation` and compare with the mod's
-     `<GAME>_FPV_KAMIKAZE` in its `CMakeCache.txt`
-     ([Build the game for the same kind of libfpv](#build-the-game-for-the-same-kind-of-libfpv));
    - the DLL isn't the checkout's version, which the mod is compiled
      against: `strings -a libfpv.dll | grep -qx "$VERSION"`, with
      `$VERSION` read from `LIBFPV_VERSION_MAJOR/MINOR/PATCH` in
@@ -2078,7 +2042,7 @@ run from Linux or WSL. What it does, in order:
      round (`LIBFPV_SPLIT_PROCESS` in the build's `CMakeCache.txt`);
    - for a split build that relies on the runtime: the runtime for that
      exact version isn't installed (`%LOCALAPPDATA%\Programs\libfpv\<version>\`
-     with `libfpv-server.exe`, or `libfpv-server-k.exe` for kamikaze, and the
+     with `libfpv-server.exe` and the
      fonts and presets folders). Name the installer to get.
 4. **Replace files the running game holds.** A loaded DLL (the loader,
    `libfpv.dll`, any other library the mod loads once) can't be

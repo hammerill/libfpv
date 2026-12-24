@@ -10,14 +10,15 @@ elseif(UNIX AND NOT APPLE)
 endif()
 add_test(NAME fpv_tests COMMAND fpv_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(fpv_tests PROPERTIES TIMEOUT 900)
+# The same suite in a game that passes FPV_INIT_KAMIKAZE: the feature must
+# not change a drone that carries no bomb. (The kamikaze_* tests always pass it.)
+add_test(NAME fpv_tests_kamikaze COMMAND fpv_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(fpv_tests_kamikaze PROPERTIES TIMEOUT 900 ENVIRONMENT "LIBFPV_TEST_KAMIKAZE=1")
 
 # Radio wizard and switch mapping, without the library (pure logic).
 add_executable(fpv_wizard_tests test_wizard.cpp ${PROJECT_SOURCE_DIR}/src/client/overlay/radio_wizard.cpp)
 target_include_directories(fpv_wizard_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/client ${PROJECT_SOURCE_DIR}/src/shared)
 target_compile_features(fpv_wizard_tests PRIVATE cxx_std_17)
-if(LIBFPV_KAMIKAZE)
-  target_compile_definitions(fpv_wizard_tests PRIVATE LIBFPV_KAMIKAZE=1)
-endif()
 add_test(NAME fpv_wizard_tests COMMAND fpv_wizard_tests)
 
 # The drone sound's synth, without the library: Doppler without the frame rate's wobble.

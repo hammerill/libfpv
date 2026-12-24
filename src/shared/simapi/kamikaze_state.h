@@ -1,4 +1,4 @@
-// libfpv - kamikaze builds (LIBFPV_KAMIKAZE): the warhead's state, settings
+// libfpv - kamikaze (FPV_INIT_KAMIKAZE): the warhead's state, settings
 // and detonations as the client sees them. The warhead itself runs in the
 // simulation (sim/kamikaze.h).
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT

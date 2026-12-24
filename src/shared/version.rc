@@ -4,6 +4,9 @@
 // "Version info in the binaries"). The including .rc defines
 // LIBFPV_RC_FILE_DESCRIPTION, LIBFPV_RC_FILE_NAME, LIBFPV_RC_LICENSE and
 // LIBFPV_RC_FILE_TYPE; build_info_rc.h comes from cmake/BuildInfo.cmake.
+// ProductName and ProductVersion are the same in every signed file, the
+// installer included: SignPath refuses to sign one that differs
+// (tools/runtime/signpath/). The commit is in FileVersion.
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #include <winver.h>
 #include "build_info_rc.h"
@@ -27,7 +30,7 @@ BEGIN
       VALUE "InternalName",     LIBFPV_RC_FILE_NAME
       VALUE "OriginalFilename", LIBFPV_RC_FILE_NAME
       VALUE "ProductName",      "libfpv"
-      VALUE "ProductVersion",   LIBFPV_RC_VERSION
+      VALUE "ProductVersion",   LIBFPV_RC_PRODUCT_VERSION
       VALUE "LegalCopyright",   "Copyright (c) 2026 libfpv contributors. " LIBFPV_RC_LICENSE
       VALUE "Comments",         "FPV drone simulator for games, running real Betaflight firmware. https://libfpv.com"
     END

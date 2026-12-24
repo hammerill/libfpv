@@ -1,4 +1,4 @@
-// libfpv - kamikaze builds (LIBFPV_KAMIKAZE): the warhead carried by the
+// libfpv - kamikaze (FPV_INIT_KAMIKAZE): the warhead carried by the
 // drone. Bomb arm switch on AUX7, explode switch on AUX8. The flight side
 // runs on the simulation thread; detonations are queued for the host.
 // SPDX-License-Identifier: GPL-3.0-or-later

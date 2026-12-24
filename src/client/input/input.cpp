@@ -379,14 +379,12 @@ void InputManager::mapGamepad(const RawDevice &d, float dt, float out[kChannelCo
     out[kAux2] = 1.0f;
     out[kAux3] = (d.padButtons & 2u) ? 1.0f : -1.0f;  // EAST = beeper
     out[kAux4] = m_padTurtle ? 1.0f : -1.0f;
-#if defined(LIBFPV_KAMIKAZE)
     // WEST (X / Square) toggles the bomb arm switch, right shoulder explodes
     bool bombBtn = (d.padButtons & 4u) != 0;  // SDL_GAMEPAD_BUTTON_WEST
     if (bombBtn && !m_padBombPrev) m_padBomb = !m_padBomb;
     m_padBombPrev = bombBtn;
     out[kAux7] = m_padBomb ? 1.0f : -1.0f;
     out[kAux8] = (d.padButtons & (1u << 10)) ? 1.0f : -1.0f;  // SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER
-#endif
 }
 
 // Keyboard hover hold (see mapKeyboard).
@@ -470,14 +468,12 @@ void InputManager::mapKeyboard(float dt, bool radioDetected, float out[kChannelC
     out[kAux2] = 1.0f;
     out[kAux3] = k('B') ? 1.0f : -1.0f;
     out[kAux4] = m_kbTurtle ? 1.0f : -1.0f;
-#if defined(LIBFPV_KAMIKAZE)
     // K toggles the bomb arm switch, X held is the explode switch
     bool bombKey = k('K');
     if (bombKey && !m_kbBombKeyPrev) m_kbBomb = !m_kbBomb;
     m_kbBombKeyPrev = bombKey;
     out[kAux7] = m_kbBomb ? 1.0f : -1.0f;
     out[kAux8] = k('X') ? 1.0f : -1.0f;
-#endif
 }
 
 void InputManager::update(double wallTime, float dt, float out[kChannelCount], bool &radioLost) {
@@ -539,12 +535,10 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
             mapRadio(*radio, *radioMap, ch);
             st.source = InputSource::Radio;
             st.deviceName = radio->name;
-#if defined(LIBFPV_KAMIKAZE)
             if (m_bombRequired) {
                 auto unbound = [](const ChannelBinding &b) { return b.axis < 0 && b.button < 0; };
                 st.bombSwitchesMissing = unbound(radioMap->channels[kAux7]) || unbound(radioMap->channels[kAux8]);
             }
-#endif
             m_activeGuid = radio->guid;
             m_radioWasActive = true;
         } else {
@@ -580,6 +574,10 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
     }
     // the wizard's presses are not the game's
     if (!m_wizardActive) updateControls(controlRadio, controlMap, dt);
+    if (!m_bombSwitches) {
+        ch[kAux7] = ch[kAux8] = -1;
+        m_kbBomb = m_padBomb = false;
+    }
     std::copy(ch, ch + kChannelCount, out);
     if (!radioLost) std::copy(ch, ch + kChannelCount, m_lastOut);
     m_status = st;

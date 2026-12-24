@@ -23,9 +23,7 @@
 #include "simapi/state.h"
 #include "world/collision.h"
 #include "world/wind.h"
-#if defined(LIBFPV_KAMIKAZE)
 #include "simapi/kamikaze_state.h"
-#endif
 
 namespace fpv {
 
@@ -41,6 +39,7 @@ struct ServerConfig {
     bool threaded = true;       // the real-time loop; false = manual stepping (fpv_step)
     float simRateHz = 1000.0f;
     float autoPauseSeconds = 0.5f;  // <= 0 disables
+    bool kamikaze = false;      // FPV_INIT_KAMIKAZE: the warhead state on the quads' OSD
 };
 
 struct ConfiguratorStatus {
@@ -181,12 +180,10 @@ public:
     // logs while armed, a new log at each arm. Call after snapshots().
     virtual void takeBlackbox(std::string &out) = 0;
 
-#if defined(LIBFPV_KAMIKAZE)
     // --- the warhead ------------------------------------------------------------------------
     virtual void setWarhead(const WarheadConfig &config, bool installed, float payloadKg, float payloadDrop) = 0;
     virtual bool pollDetonation(DetonationEvent &out) = 0;
     virtual bool detonate(bool evenIfSafe) = 0;
-#endif
 };
 
 // The server of default builds, in the client's process: steps the

@@ -10,13 +10,10 @@ namespace fpv {
 
 // Channel indices as Betaflight sees them (default map AETR1234).
 enum Channel { kRoll = 0, kPitch = 1, kThrottle = 2, kYaw = 3, kAux1 = 4, kAux2 = 5, kAux3 = 6, kAux4 = 7, kAux5 = 8, kAux6 = 9 };
-#if defined(LIBFPV_KAMIKAZE)
-// kamikaze builds: bomb arm switch on AUX7, explode switch on AUX8
+// the kamikaze switches: bomb arm on AUX7, explode on AUX8 (held low unless
+// the game passed FPV_INIT_KAMIKAZE)
 constexpr int kAux7 = 10, kAux8 = 11;
 constexpr int kChannelCount = 12;
-#else
-constexpr int kChannelCount = 10;
-#endif
 
 // Channel value at rest: sticks centred, throttle idle, every switch off.
 constexpr float idleChannel(int c) { return (c == kThrottle || c >= kAux1) ? -1.0f : 0.0f; }

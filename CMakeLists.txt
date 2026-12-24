@@ -27,12 +27,11 @@ option(LIBFPV_WITH_SDL "Read radios and gamepads with an embedded SDL3" ON)
 option(LIBFPV_WITH_OVERLAY "Build the Dear ImGui overlay" ON)
 option(LIBFPV_BUILD_TESTS "Build the test suite" ON)
 option(LIBFPV_BUILD_EXAMPLES "Build the examples" ON)
-option(LIBFPV_KAMIKAZE "Kamikaze FPV: warhead with bomb arm and explode switches (docs/INTEGRATION.md#kamikaze-builds)" OFF)
 option(LIBFPV_SPLIT_PROCESS "Client-only libfpv: the simulation runs in libfpv-server (docs/DECISIONS.md, D37)" OFF)
-option(LIBFPV_KAMIKAZE_PROMOTE "Kamikaze tab that points to the Kamikaze version instead (docs/INTEGRATION.md#kamikaze-builds)" OFF)
-if(LIBFPV_KAMIKAZE AND LIBFPV_KAMIKAZE_PROMOTE)
-  # both fill the overlay's Kamikaze tab
-  message(FATAL_ERROR "LIBFPV_KAMIKAZE and LIBFPV_KAMIKAZE_PROMOTE can't both be ON: pick one")
+if(LIBFPV_KAMIKAZE OR LIBFPV_KAMIKAZE_PROMOTE)
+  # build options until 1.13.0; every build has the feature now
+  message(WARNING "LIBFPV_KAMIKAZE and LIBFPV_KAMIKAZE_PROMOTE do nothing any more: the game passes "
+    "FPV_INIT_KAMIKAZE or FPV_INIT_KAMIKAZE_PROMOTE in fpv_global_config.flags (docs/INTEGRATION.md, Kamikaze)")
 endif()
 if(EMSCRIPTEN)
   # Browser builds read radios and gamepads through the Gamepad API (docs/WEB.md)
@@ -134,12 +133,6 @@ if(LIBFPV_CONFIGURATOR_ON_DEMAND)
 endif()
 target_include_directories(fpv_options INTERFACE
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/shared)
-if(LIBFPV_KAMIKAZE)
-  target_compile_definitions(fpv_options INTERFACE LIBFPV_KAMIKAZE=1)
-endif()
-if(LIBFPV_KAMIKAZE_PROMOTE)
-  target_compile_definitions(fpv_options INTERFACE LIBFPV_KAMIKAZE_PROMOTE=1)
-endif()
 if(EMSCRIPTEN)
   target_compile_options(fpv_options INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>)
 endif()
@@ -218,11 +211,9 @@ target_compile_definitions(fpv_zstd PRIVATE
 
 add_library(fpv_server OBJECT
   src/server/sim/flight.cpp
+  src/server/sim/kamikaze.cpp
   src/server/sim/runner.cpp
   src/server/sim/sim_server.cpp)
-if(LIBFPV_KAMIKAZE)
-  target_sources(fpv_server PRIVATE src/server/sim/kamikaze.cpp)
-endif()
 libfpv_part(fpv_server)
 target_include_directories(fpv_server PRIVATE
   ${PROJECT_SOURCE_DIR}/src/server
@@ -233,6 +224,7 @@ target_include_directories(fpv_server PRIVATE
 
 set(LIBFPV_CLIENT_SOURCES
   src/client/api.cpp
+  src/client/api_kamikaze.cpp
   src/client/api_present.cpp
   src/client/api_replay.cpp
   src/client/frame.cpp
@@ -307,10 +299,6 @@ target_include_directories(fpv
     ${PROJECT_SOURCE_DIR}/src/client
     ${PROJECT_SOURCE_DIR}/third_party
     ${ZSTD_DIR})
-if(LIBFPV_KAMIKAZE)
-  # public: the kamikaze API in libfpv.h exists only with this definition
-  target_compile_definitions(fpv PUBLIC LIBFPV_KAMIKAZE=1)
-endif()
 if(LIBFPV_SPLIT_PROCESS)
   target_compile_definitions(fpv PRIVATE LIBFPV_SPLIT_PROCESS=1)
   # The OSD fonts and the shipped presets as files in libfpv-fonts/ and
@@ -484,10 +472,6 @@ if(LIBFPV_WITH_OVERLAY)
   endif()
 else()
   target_sources(fpv PRIVATE src/client/overlay/overlay_stub.cpp)
-endif()
-
-if(LIBFPV_KAMIKAZE)
-  target_sources(fpv PRIVATE src/client/api_kamikaze.cpp)
 endif()
 
 if(LIBFPV_WITH_SDL)

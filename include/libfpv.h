@@ -10,10 +10,10 @@
  * (LIBFPV_SPLIT_PROCESS) run Betaflight in libfpv-server instead, and the
  * library itself is then under MIT as well (docs/PUBLISHING.md#licensing).
  *
- * Kamikaze builds (CMake -DLIBFPV_KAMIKAZE=ON, which defines LIBFPV_KAMIKAZE
- * for libfpv and for every target linking libfpv::fpv) add a warhead: bomb
- * arm and explode switches, detonation on impact and a warhead OSD. See the
- * "Kamikaze" section below and docs/INTEGRATION.md#kamikaze-builds.
+ * Every build carries the kamikaze feature (a warhead with bomb arm and
+ * explode switches), hidden and off unless the game passes
+ * FPV_INIT_KAMIKAZE. See the "Kamikaze" section below and
+ * docs/INTEGRATION.md#kamikaze.
  *
  * ---------------------------------------------------------------------------
  * Integration in five calls (see docs/INTEGRATION.md for the full guide):
@@ -57,8 +57,8 @@
 
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
-#define LIBFPV_VERSION_MINOR 12
-#define LIBFPV_VERSION_PATCH 1
+#define LIBFPV_VERSION_MINOR 13
+#define LIBFPV_VERSION_PATCH 0
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -103,7 +103,9 @@ typedef enum fpv_result {
     FPV_ERROR_ABI_MISMATCH = -8,
     FPV_ERROR_PARSE = -9,
     FPV_ERROR_TIMEOUT = -10,
-    FPV_ERROR_INTERNAL = -11
+    FPV_ERROR_INTERNAL = -11,
+    /* The game did not ask for the feature (FPV_INIT_KAMIKAZE). */
+    FPV_ERROR_NOT_ENABLED = -12
 } fpv_result;
 
 FPV_API uint32_t fpv_abi_version(void);
@@ -201,7 +203,16 @@ enum fpv_init_flags {
      * camera's resolution and aspect; docs/renderers/fpv_video_gl3.h). Only
      * then does the overlay offer the player those settings; without it
      * they are shown as unavailable and frame.video_feed.flags stays 0. */
-    FPV_INIT_VIDEO_FEED = 1u << 4
+    FPV_INIT_VIDEO_FEED = 1u << 4,
+    /* Since libfpv 1.13.0. The game uses the kamikaze feature (the
+     * "Kamikaze" section below): the overlay's Kamikaze tab, the bomb
+     * switches and fpv_kamikaze_*. Without it all of that is hidden and
+     * off, whatever the player's saved settings say. An older libfpv
+     * ignores the flag. */
+    FPV_INIT_KAMIKAZE = 1u << 5,
+    /* Since libfpv 1.13.0. Without FPV_INIT_KAMIKAZE, the overlay shows a
+     * Kamikaze tab that only points to the mod's Kamikaze version. */
+    FPV_INIT_KAMIKAZE_PROMOTE = 1u << 6
 };
 
 typedef struct fpv_global_config {
@@ -573,13 +584,10 @@ enum fpv_drone_flags {
      * surfaces, objects or the raycast callback), for 10 s at most. A
      * streaming game loads the area around frame.position meanwhile. See
      * docs/INTEGRATION.md#spawning-flights-and-the-world-around-the-drone. */
-    FPV_DRONE_WAITING_FOR_GROUND = 1u << 14
-#if defined(LIBFPV_KAMIKAZE)
-    ,
-    /* Kamikaze builds: the warhead exploded. The drone is destroyed (frozen
+    FPV_DRONE_WAITING_FOR_GROUND = 1u << 14,
+    /* Kamikaze (FPV_INIT_KAMIKAZE): the warhead exploded. The drone is destroyed (frozen
      * where it exploded, no video signal) until fpv_drone_repair(). */
     FPV_DRONE_DETONATED = 1u << 11
-#endif
 };
 
 typedef struct fpv_impact {
@@ -601,13 +609,11 @@ typedef struct fpv_impact {
  * up to 60 x 22. */
 #define FPV_OSD_MAX_COLS 60
 #define FPV_OSD_MAX_ROWS 22
-#if defined(LIBFPV_KAMIKAZE)
-/* AETR + AUX1..AUX8 (AUX7 bomb arm, AUX8 explode) */
-#define FPV_CHANNEL_COUNT 12
-#else
-/* AETR + AUX1..AUX6 */
+/* fpv_frame.channels: AETR + AUX1..AUX6. */
 #define FPV_CHANNEL_COUNT 10
-#endif
+/* The most fpv_input_set_channels takes: AETR + AUX1..AUX8 (AUX7 bomb arm,
+ * AUX8 explode; both ignored without FPV_INIT_KAMIKAZE). */
+#define FPV_INPUT_CHANNEL_COUNT 12
 
 typedef struct fpv_video_state {
     /* 0 = perfect, 1 = unwatchable. Derived from distance to the pilot,
@@ -783,8 +789,8 @@ typedef struct fpv_frame {
 
     /* Radio channels as Betaflight sees them, AETR + AUX1..6, -1..1:
      * AUX1 arm, AUX2 angle, AUX3 beeper, AUX4 turtle, AUX5 air mode,
-     * AUX6 OSD disable; kamikaze builds add AUX7 bomb arm and AUX8
-     * explode. */
+     * AUX6 OSD disable. The kamikaze switches (AUX7, AUX8) are in
+     * fpv_kamikaze_state.flags. */
     float channels[FPV_CHANNEL_COUNT];
 
     /* The air's velocity at the drone (wind, gusts, rotor downwash, blasts),
@@ -972,17 +978,14 @@ FPV_API uint32_t fpv_sim_get_options(void);
 enum fpv_cheats_flags {
     /* The game has cheats: show "Enable cheats" and apply the locks above
      * while it is off. Without it, the other flags do nothing. */
-    FPV_CHEATS_SUPPORTED = 1u << 0
-#if defined(LIBFPV_KAMIKAZE)
-    ,
-    /* Kamikaze builds. While cheats are off, the ending's cutscene view is
+    FPV_CHEATS_SUPPORTED = 1u << 0,
+    /* Kamikaze (FPV_INIT_KAMIKAZE). While cheats are off, the ending's cutscene view is
      * not offered (fpv_kamikaze_get_config reads signal lost); its respawn
      * stays (the blast spent the drone: a new one, not a repair). The hints
      * offer blowing a dead drone up as well as abandoning it. With this flag, while cheats are off every quad carries the warhead
      * (the overlay's "Bomb installed" is locked on), as in a game whose
      * drones are all strike drones. */
     FPV_CHEATS_BOMB_ALWAYS = 1u << 1
-#endif
 };
 
 /* Says whether the game has cheats (fpv_cheats_flags), once after
@@ -1186,13 +1189,16 @@ FPV_API fpv_result fpv_wind_set_sources(const fpv_wind_source *sources, uint32_t
  * distance (to a fifth at three times it). Once per explosion. */
 FPV_API fpv_result fpv_wind_add_blast(const float position[3], float radius);
 
-#if defined(LIBFPV_KAMIKAZE)
 /* ===========================================================================
- * Kamikaze (only in builds with LIBFPV_KAMIKAZE)
+ * Kamikaze (only with FPV_INIT_KAMIKAZE)
+ *
+ * Off by default: without the flag in fpv_global_config.flags nothing of it
+ * shows or runs, and these functions return FPV_ERROR_NOT_ENABLED (0 for
+ * the ones that return an int).
  *
  * The drone can carry a warhead with two switches: bomb arm (AUX7) and
  * explode (AUX8). The bomb is not installed by default: the drone then
- * flies like in any other build (no extra weight, no warhead OSD, the
+ * flies like in any other game (no extra weight, no warhead OSD, the
  * bomb switches do nothing). The player installs it in the overlay
  * (F8 > Kamikaze), or the game with fpv_kamikaze_set_installed(), on each
  * quad (preset) separately; it is saved, and every new, respawned or repaired
@@ -1232,12 +1238,12 @@ FPV_API fpv_result fpv_wind_add_blast(const float position[3], float radius);
  *     signal_strength 0), and it does not arm. fpv_drone_repair() gives a
  *     new drone with a new, safe warhead (then fpv_drone_reset() to move it).
  *
- * The game reacts to fpv_kamikaze_poll_detonation(): play the explosion
+ * The game reacts to fpv_kamikaze_next_detonation(): play the explosion
  * at its position, damage what is around, then show the ending the player
  * chose (fpv_kamikaze_config: ending_view for ending_duration seconds, then
  * ending_then), timed with the game's own clock. While the view shows, the
  * player's own respawn / recall / move-the-pilot commands work at once and
- * replace ending_then. See docs/INTEGRATION.md#kamikaze-builds.
+ * replace ending_then. See docs/INTEGRATION.md#kamikaze.
  * ======================================================================== */
 
 typedef enum fpv_warhead_state {
@@ -1295,8 +1301,10 @@ typedef struct fpv_detonation {
 
 /* Takes the oldest detonation not returned yet. Returns 1 and fills `out`
  * (struct_size set by the caller), or 0 when there is none. Call it every
- * frame; a detonation is also visible as FPV_DRONE_DETONATED. */
-FPV_API int fpv_kamikaze_poll_detonation(fpv_detonation *out);
+ * frame; a detonation is also visible as FPV_DRONE_DETONATED. (Named
+ * fpv_kamikaze_poll_detonation in the kamikaze builds before libfpv 1.13.0,
+ * whose fpv_frame was laid out differently.) */
+FPV_API int fpv_kamikaze_next_detonation(fpv_detonation *out);
 
 /* Installs (non-zero) or removes (0) the bomb on the current quad (preset),
  * at once, also in flight. Each quad keeps its own choice (none by default),
@@ -1403,7 +1411,6 @@ FPV_API fpv_result fpv_kamikaze_set_ending_support(uint32_t view_mask,
  * player doesn't take off without them. Off by default: they have their
  * own setup in F8 > Kamikaze. Once at startup, after fpv_global_init. */
 FPV_API fpv_result fpv_kamikaze_set_bomb_switch_setup(int in_radio_setup);
-#endif /* LIBFPV_KAMIKAZE */
 
 /* ===========================================================================
  * Flight recording and replay
@@ -1489,11 +1496,8 @@ typedef enum fpv_marker_kind {
     FPV_MARKER_IMPACT = 2,   /* a hard hit; value = its speed, host units / s */
     FPV_MARKER_CRASH = 3,    /* props broken or a motor burned out */
     FPV_MARKER_PORTAL = 4,   /* through a portal */
-    FPV_MARKER_RESPAWN = 5   /* put elsewhere (fpv_drone_reset, a respawn) */
-#if defined(LIBFPV_KAMIKAZE)
-    ,
-    FPV_MARKER_DETONATION = 6  /* kamikaze builds: the warhead went off */
-#endif
+    FPV_MARKER_RESPAWN = 5,  /* put elsewhere (fpv_drone_reset, a respawn) */
+    FPV_MARKER_DETONATION = 6  /* kamikaze: the warhead went off */
 } fpv_marker_kind;
 
 typedef struct fpv_recording_marker {
@@ -1881,14 +1885,11 @@ enum fpv_overlay_notice {
      * Configurator (F8 > Configurator). 1 s after the overlay is closed for
      * the first time in a session; never where the Configurator can't
      * connect (web builds, FPV_INIT_NO_CONFIGURATOR). */
-    FPV_OVERLAY_NOTICE_CONFIGURATOR = 11
-#if defined(LIBFPV_KAMIKAZE)
-    ,
+    FPV_OVERLAY_NOTICE_CONFIGURATOR = 11,
     /* "Bomb switches": the game's radio setup includes them
      * (fpv_kamikaze_set_bomb_switch_setup), and the radio in use is set up
      * without them. */
     FPV_OVERLAY_NOTICE_BOMB_SWITCHES = 9
-#endif
 };
 /* Shows a notice for a few seconds, as the hints show, from the game's own
  * event (FPV_OVERLAY_NOTICE_NO_RESPAWN on its respawn key,

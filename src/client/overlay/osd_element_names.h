@@ -94,11 +94,7 @@ inline const OsdElementName *osdElementNames(int *count) {
         {"osd_ready_mode_pos", "Ready indicator", OSD_GROUP_STATUS},
         {"osd_craft_name_pos", "Quad name", OSD_GROUP_STATUS},
         {"osd_pilot_name_pos", "Pilot name", OSD_GROUP_STATUS},
-#if defined(LIBFPV_KAMIKAZE)
-        {"osd_custom_msg0_pos", "Bomb status", OSD_GROUP_STATUS},  // the warhead state (Flight::step)
-#else
-        {"osd_custom_msg0_pos", "Custom text 1", OSD_GROUP_STATUS},
-#endif
+        {"osd_custom_msg0_pos", "Custom text 1", OSD_GROUP_STATUS},  // the warhead state: osdElementLabel
         {"osd_custom_msg1_pos", "Custom text 2", OSD_GROUP_STATUS},
         {"osd_custom_msg2_pos", "Custom text 3", OSD_GROUP_STATUS},
         {"osd_custom_msg3_pos", "Custom text 4", OSD_GROUP_STATUS},
@@ -169,8 +165,10 @@ inline int osdElementOrder(const std::string &setting) {
 }
 
 // The table's name, or one made from the setting ("osd_foo_bar_pos"
-// becomes "Foo bar").
-inline std::string osdElementLabel(const std::string &setting) {
+// becomes "Foo bar"). In a kamikaze game custom message 1 is the warhead's
+// state (Flight::step).
+inline std::string osdElementLabel(const std::string &setting, bool kamikaze = false) {
+    if (kamikaze && setting == "osd_custom_msg0_pos") return "Bomb status";
     if (const OsdElementName *e = findOsdElementName(setting)) return e->label;
     std::string s = setting;
     if (s.compare(0, 4, "osd_") == 0) s.erase(0, 4);

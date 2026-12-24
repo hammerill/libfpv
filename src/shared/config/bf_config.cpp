@@ -102,8 +102,8 @@ int osdRow(int y, bool ntsc) {
 std::vector<OsdTarget> osdDefaultTargets() {
     std::vector<OsdTarget> v;
     for (bool ntsc : {false, true})
-        for (bool wide : {false, true}) v.push_back({ntsc, wide, 0, 0});
-    v.push_back({false, false, 53, 20});
+        for (bool wide : {false, true}) v.push_back({ntsc, wide, 0, 0, false});
+    v.push_back({false, false, 53, 20, false});
     return v;
 }
 
@@ -111,14 +111,12 @@ std::string betaflightVideoSystem(const OsdTarget &t) {
     return std::string("set vcd_video_system = ") + (t.hd() ? "HD" : t.ntsc ? "NTSC" : "PAL") + "\n";
 }
 
-#if defined(LIBFPV_KAMIKAZE)
 std::string betaflightBombOsdLine(const OsdTarget &t) {
     // 4:3: the bottom left corner; 3:2: centred on row 3, which the wide
     // layout leaves free; HD: the bottom left corner, a column in
     int x = t.hd() ? 2 : t.wide ? 10 : 0, y = t.hd() ? 19 : t.wide ? 3 : 15;
     return "set osd_custom_msg0_pos = " + std::to_string(osdPos(x, t.hd() ? y : osdRow(y, t.ntsc))) + "\n";
 }
-#endif
 
 std::string betaflightOsdLayout(const OsdTarget &t) {
     // The maintainer's own layouts (PAL rows; osdRow moves them for NTSC):
@@ -195,9 +193,7 @@ std::string betaflightFirstRunScript(const OsdTarget &t) {
     s << "set osd_rssi_dbm_alarm = -90\n";
     s << "set craft_name = LIBFPV\n";
     s << "set pilot_name = pilot_name\n";  // a placeholder the player replaces
-#if defined(LIBFPV_KAMIKAZE)
-    s << betaflightBombOsdLine(t);
-#endif
+    if (t.bomb) s << betaflightBombOsdLine(t);
     return s.str();
 }
 

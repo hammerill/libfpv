@@ -3,8 +3,12 @@
      job sign-installer): the runtime's Inno Setup installer, in the ZIP
      GitHub makes of it. Slug "installer". -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <!-- the release's version, passed by runtime.yml -->
+    <parameter name="version" required="true"/>
+  </parameters>
   <zip-file>
-    <pe-file path="libfpv-runtime-*-setup.exe">
+    <pe-file path="libfpv-runtime-${version}-setup.exe" product-name="libfpv" product-version="${version}">
       <authenticode-sign/>
     </pe-file>
   </zip-file>

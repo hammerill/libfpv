@@ -189,16 +189,12 @@ void OsdRenderer::loadHdFont() {
 // (rows / 2 - 1) puts them at the picture's very centre, not half a row
 // above it. Columns need nothing: the default column centres them on an odd
 // count (26 of 53).
-static float hdGlyphDrop(uint8_t g, int row, int col, int rows, int cols) {
+static float hdGlyphDrop(uint8_t g, int row, int col, int rows, int cols, bool aimDot) {
     if (rows % 2 != 0) return 0.0f;
     if (g >= 0x72 && g <= 0x74) return 0.5f;
-#if defined(LIBFPV_KAMIKAZE)
     // the warhead's aiming dot (frame.cpp), in the crosshairs' centre cell:
     // with them, so both dots are the same point
-    if (g == 0x09 && row == (rows - 1) / 2 && col == (cols - 1) / 2) return 0.5f;
-#else
-    (void)row, (void)col, (void)cols;
-#endif
+    if (aimDot && g == 0x09 && row == (rows - 1) / 2 && col == (cols - 1) / 2) return 0.5f;
     return 0.0f;
 }
 
@@ -319,7 +315,7 @@ const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, floa
         for (int col = 0; col < cols; col++) {
             uint8_t g = cells[r * FPV_OSD_MAX_COLS + col];
             if (blank(g)) continue;
-            const float drop = hd ? hdGlyphDrop(g, r, col, rows, cols) * ch : 0.0f;
+            const float drop = hd ? hdGlyphDrop(g, r, col, rows, cols, m_aimDot) * ch : 0.0f;
             float x0 = gx + col * cw, y0 = gy + r * ch + drop;
             float x1 = gx + (col + 1) * cw, y1 = gy + (r + 1) * ch + drop;
             int ax0 = size ? size->glyphX(g) : (g % 16) * glyphW, ay0 = size ? size->glyphY(g) : (g / 16) * glyphH;
@@ -407,7 +403,7 @@ void OsdRenderer::rasterize(const OsdCanvas &c, uint8_t *rgba, uint32_t width, u
                 uint8_t g = c.cells[r * c.stride + col];
                 if (blank(g)) continue;
                 const float ax0 = (float)z.glyphX(g), ay0 = (float)z.glyphY(g);
-                const float x0 = gx + col * cw, y0 = gy + (r + hdGlyphDrop(g, r, col, rows, cols)) * ch;
+                const float x0 = gx + col * cw, y0 = gy + (r + hdGlyphDrop(g, r, col, rows, cols, m_aimDot)) * ch;
                 int px0 = std::max(0, (int)std::ceil(x0 - 0.5f)), px1 = std::min((int)width, (int)std::ceil(x0 + cw - 0.5f));
                 int py0 = std::max(0, (int)std::ceil(y0 - 0.5f)), py1 = std::min((int)height, (int)std::ceil(y0 + ch - 0.5f));
                 for (int py = py0; py < py1; py++) {

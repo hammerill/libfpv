@@ -28,7 +28,7 @@ int g_failures = 0, g_checks = 0;
 // Axes: 0 roll, 1 pitch, 2 throttle, 3 yaw, 4 arm (2-pos), 5 angle (2-pos),
 // 6 beeper + turtle (3-pos: -1 off, 0 beeper, +1 turtle),
 // 7 air mode + OSD disable (3-pos: -1 off, 0 air mode, +1 OSD off),
-// kamikaze builds: 8 bomb arm (2-pos), button 0 explode (momentary), set up
+// kamikaze games: 8 bomb arm (2-pos), button 0 explode (momentary), set up
 // in their own wizard (startBombSwitches).
 struct FakeRadio {
     RawDevice d;
@@ -118,7 +118,6 @@ void testSharedThreePositionSwitch() {
     // plain 2-position switches still work
     CHECK(switchPosition(m, kAux1, 1) == 1 && switchPosition(m, kAux1, -1) == -1, "arm switch");
     CHECK(switchPosition(m, kAux2, 0.8f) == 1 && switchPosition(m, kAux2, -0.8f) == -1, "angle switch");
-#if defined(LIBFPV_KAMIKAZE)
     CHECK(m.channels[kAux7].axis < 0 && m.channels[kAux8].button < 0, "no bomb switches in the full setup");
 
     // the bomb switches' own setup, on top of that mapping
@@ -162,7 +161,6 @@ void testSharedThreePositionSwitch() {
     stick.channels[kRoll].axis = 8;
     RadioWizard::mergeBombSwitches(stick, merged, true);
     CHECK(stick.channels[kAux7].axis < 0, "bomb arm dropped: its axis is a stick now");
-#endif
 }
 
 // A middle-only mapping on a 3-position switch is off at the top.
@@ -212,7 +210,6 @@ void testSkipOptionalSwitches() {
         CHECK(w.mapping().channels[c].axis < 0 && w.mapping().channels[c].button < 0, "AUX%d unbound", c - kAux1 + 1);
     w.back();
     CHECK(w.step() == RadioWizard::Step::OsdSwitch, "back from done returns to OSD");
-#if defined(LIBFPV_KAMIKAZE)
     // the bomb switches' setup: both optional, back from the first one is rest
     RadioWizard b;
     b.startBombSwitches(r.d, w.mapping());
@@ -225,7 +222,6 @@ void testSkipOptionalSwitches() {
     CHECK(b.step() == RadioWizard::Step::ExplodeSwitch && b.canSkip(), "explode optional");
     b.skip();
     CHECK(b.step() == RadioWizard::Step::Done, "bomb setup done after skipping");
-#endif
 }
 
 // Push buttons stand in for switches: pressed and released before Next, the
@@ -586,7 +582,6 @@ void testConflicts() {
     CHECK(f.step() == RadioWizard::Step::AngleSwitch && f.mapping().channels[kAux1].axis == 4,
           "back: arm on axis 5 again");
 
-#if defined(LIBFPV_KAMIKAZE)
     // the bomb switches' setup: the explode button another control uses
     DeviceMapping withBomb = m;
     RadioWizard b;
@@ -622,7 +617,6 @@ void testConflicts() {
     const ChannelBinding &ex = e.mapping().channels[kAux8];
     CHECK(ex.button == 0 && !ex.toggle && !ex.inverted, "explode: button %d, toggle %d, inverted %d", ex.button,
           ex.toggle, ex.inverted);
-#endif
 }
 
 int main() {

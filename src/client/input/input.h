@@ -1,5 +1,5 @@
 // libfpv - input manager: radios, gamepads, keyboard fallback and host
-// channels, mapped to Betaflight's AETR + AUX1..6 (AUX1..8 in kamikaze builds).
+// channels, mapped to Betaflight's AETR + AUX1..6 (AUX7 and 8 with setBombSwitches).
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #pragma once
 
@@ -281,7 +281,10 @@ public:
     std::string preferredGuid();
     // While the wizard is reading raw sticks, flight input is held at idle.
     void setWizardActive(bool active) { m_wizardActive = active; }
-    // The game's radio setup includes the bomb switches (kamikaze builds):
+    // The game uses the bomb switches (FPV_INIT_KAMIKAZE). Without them AUX7
+    // and AUX8 stay low, whatever the radio's saved mapping or the game says.
+    void setBombSwitches(bool on) { m_bombSwitches = on; }
+    // The game's radio setup includes the bomb switches:
     // a set-up radio without them reports bombSwitchesMissing.
     void setBombSwitchesRequired(bool required) { m_bombRequired = required; }
 
@@ -326,10 +329,8 @@ private:
     bool m_kbTurtle = false, m_kbTurtleKeyPrev = false;
     bool m_padArmed = false, m_padArmPrev = false;
     bool m_padTurtle = false, m_padTurtlePrev = false;
-#if defined(LIBFPV_KAMIKAZE)
     bool m_kbBomb = false, m_kbBombKeyPrev = false;
     bool m_padBomb = false, m_padBombPrev = false;
-#endif
     float m_lastOut[kChannelCount];
     // toggle bindings of the active radio: pressed last update, and on/off
     std::array<bool, kChannelCount> m_togglePressed{}, m_toggleOn{};
@@ -340,6 +341,7 @@ private:
     std::map<std::string, int> m_controlKeys;  // the player's keys, by name
 
     InputStatus m_status;
+    std::atomic<bool> m_bombSwitches{false};
     std::atomic<bool> m_bombRequired{false};
     std::string m_activeGuid;
     std::string m_preferredGuid, m_preferredName;

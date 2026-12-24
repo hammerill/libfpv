@@ -202,13 +202,18 @@ void bulletText(const char *fmt, ...) {
 // Text, TextDisabled and TextColored wrap at the window's edge from here.
 void beginWrap() { ImGui::PushTextWrapPos(0.0f); }
 
+// The channels the player sees: AUX7 and AUX8 only in a kamikaze game.
+int shownChannels() { return lib().kamikaze ? kChannelCount : FPV_CHANNEL_COUNT; }
+
+// For a setup in a game without them: a kamikaze game's bomb switches (in
+// the same mappings file) are free to use. They stay in the file.
+void hideBombSwitches(DeviceMapping &m) {
+    if (!lib().kamikaze) m.channels[kAux7] = m.channels[kAux8] = ChannelBinding{};
+}
+
 // The game's radio setup includes the bomb switches (fpv_kamikaze_set_bomb_switch_setup).
 bool bombSwitchesInSetup() {
-#if defined(LIBFPV_KAMIKAZE)
     return lib().bombSwitchSetup;
-#else
-    return false;
-#endif
 }
 
 // Under a setting the game's cheats lock (fpv_cheats_*).
@@ -454,15 +459,16 @@ void Overlay::notifyUnmappedRadio(const std::string &guid) {
 void Overlay::channelBars(const float *ch) {
     static const char *names[kChannelCount] = {"Roll",        "Pitch",       "Throttle",     "Yaw",
                                                "AUX1 arm",    "AUX2 angle",  "AUX3 beeper",  "AUX4 turtle",
-                                               "AUX5 air mode", "AUX6 OSD off"
-#if defined(LIBFPV_KAMIKAZE)
-                                               , "AUX7 bomb arm", "AUX8 explode"
-#endif
-    };
-    for (int i = 0; i < kChannelCount; i++) {
+                                               "AUX5 air mode", "AUX6 OSD off", "AUX7 bomb arm", "AUX8 explode"};
+    // the frame has no AUX7 and AUX8: the simulation's
+    FlightSnapshot prev, cur;
+    double pw, cw;
+    if (lib().kamikaze) lib().server->snapshots(prev, pw, cur, cw);
+    for (int i = 0; i < shownChannels(); i++) {
+        const float v = i < FPV_CHANNEL_COUNT ? ch[i] : cur.channels[i];
         char label[32];
-        snprintf(label, sizeof label, "%d", (int)std::lround(1500 + ch[i] * 500));
-        ImGui::ProgressBar((ch[i] + 1) * 0.5f, ImVec2(ImGui::GetFontSize() * 14, 0), label);
+        snprintf(label, sizeof label, "%d", (int)std::lround(1500 + v * 500));
+        ImGui::ProgressBar((v + 1) * 0.5f, ImVec2(ImGui::GetFontSize() * 14, 0), label);
         ImGui::SameLine();
         ImGui::TextUnformatted(names[i]);
     }
@@ -491,9 +497,7 @@ void Overlay::tabFly() {
             ImGui::TextWrapped("Ready: throttle down, flip the arm switch.");
         }
         if (f.flags & FPV_DRONE_FAILSAFE) ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "FAILSAFE");
-#if defined(LIBFPV_KAMIKAZE)
-        warheadStatus();  // with the bomb (or its wreck); settings: the Kamikaze tab
-#endif
+        if (L.kamikaze) warheadStatus();  // with the bomb (or its wreck); settings: the Kamikaze tab
         if (f.flags & FPV_DRONE_CRASHED)
             ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), "Crashed (broken props or burned motor): press Repair.");
         sectionTitle("Drone");
@@ -520,13 +524,9 @@ void Overlay::tabFly() {
             bool paused = L.server->paused();
             if (ui::checkbox("Pause", &paused)) L.server->setPaused(paused);
         } else {
-#if defined(LIBFPV_KAMIKAZE)
-            ImGui::TextDisabled("No repair, respawn or pause with cheats off: a drone that can't fly is blown up "
-                                "or abandoned (F7 while flying, or hold R, in the PC ports), then a new one launched.");
-#else
-            ImGui::TextDisabled("No repair, respawn or pause with cheats off: a drone that can't fly is abandoned "
-                                "(F7 while flying, or hold R, in the PC ports), then a new one launched.");
-#endif
+            ImGui::TextDisabled("No repair, respawn or pause with cheats off: a drone that can't fly is %sabandoned "
+                                "(F7 while flying, or hold R, in the PC ports), then a new one launched.",
+                                L.kamikaze ? "blown up or " : "");
         }
     }
     cheatsSection();
@@ -564,15 +564,11 @@ void Overlay::tabFly() {
 // includes (fpv_kamikaze_set_bomb_switch_setup): finish them in the Kamikaze
 // tab, or run the full setup again (it asks for them now).
 void Overlay::bombSwitchesPrompt(const InputStatus &st) {
-#if defined(LIBFPV_KAMIKAZE)
     if (!st.bombSwitchesMissing) return;
     ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "The radio's bomb switches are not set up.");
     if (ImGui::SmallButton("Bomb switches")) m_requestTab = &Overlay::tabKamikaze;
     ImGui::SameLine();
     if (ImGui::SmallButton("Full setup")) m_requestTab = &Overlay::tabRadio;
-#else
-    (void)st;
-#endif
 }
 
 // "Enable cheats", in games that have them (fpv_cheats_set_support).
@@ -584,16 +580,13 @@ void Overlay::cheatsSection() {
         applyCheats();
         saveSettings();
     }
-    ImGui::TextDisabled(L.settings.cheats
-                            ? "The game's rules are off: respawn, repair, pause and every simulation setting are "
-                              "yours to change."
-#if defined(LIBFPV_KAMIKAZE)
-                            : "The flight is real: damage, battery, RC link, wind and video noise stay on, and a "
-                              "drone is never repaired. A new one comes after the old one is blown up or abandoned.");
-#else
-                            : "The flight is real: damage, battery, RC link, wind and video noise stay on, and a "
-                              "drone is never repaired. A new one comes after the old one is abandoned.");
-#endif
+    if (L.settings.cheats)
+        ImGui::TextDisabled("The game's rules are off: respawn, repair, pause and every simulation setting are "
+                            "yours to change.");
+    else
+        ImGui::TextDisabled("The flight is real: damage, battery, RC link, wind and video noise stay on, and a drone "
+                            "is never repaired. A new one comes after the old one is %sabandoned.",
+                            L.kamikaze ? "blown up or " : "");
 }
 
 // What the game does with its character, where it supports it (fpv_pilot_*).
@@ -743,11 +736,9 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
             ImGui::SetTooltip("Bind it here and unbind it from what used it (Back undoes it).");
         ImGui::TextDisabled("Or use another switch.");
     }
-#if defined(LIBFPV_KAMIKAZE)
     if (m_wizard.step() == RadioWizard::Step::ExplodeSwitch)
         ImGui::TextDisabled("A push button or a spring-loaded switch: press it once and let go. It explodes while "
                             "pressed (a plain switch: while ON).");
-#endif
     if (m_wizard.momentaryChoice()) {
         bool momentary = m_wizard.momentary();
         if (ui::checkbox("It's a button, not a switch (press it, don't hold it)", &momentary))
@@ -795,13 +786,10 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
                 }
             } else {
                 // a new full setup keeps the game controls (of every game) that still fit
-#if defined(LIBFPV_KAMIKAZE)
                 if (!m_wizard.bombSwitchesOnly())
-#endif
                     RadioWizard::mergeControls(m, m_previousMapping, RadioWizard::controlNames(m_previousMapping),
                                                true);
             }
-#if defined(LIBFPV_KAMIKAZE)
             if (m_wizard.controlsOnly()) {
             } else if (m_wizard.bombSwitchesOnly()) {
                 // only AUX7 / AUX8 change, whatever else is set up now
@@ -815,7 +803,6 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
                 // (one that asked for them has them, or the player skipped them)
                 RadioWizard::mergeBombSwitches(m, m_previousMapping, true);
             }
-#endif
             // what a "Replace" unbound, also outside the part merged above
             m_wizard.applyReplaced(m);
             L.input.setMapping(m);
@@ -830,16 +817,15 @@ void Overlay::wizardUi(const std::vector<RawDevice> &devs) {
             if (m_wizard.controlsOnly()) {
                 DeviceMapping cur;
                 L.input.getMapping(dev->guid, cur);
+                hideBombSwitches(cur);
                 std::vector<ControlDesc> controls = m_wizard.controlsBeingSetUp();
                 m_wizard.startControls(*dev, cur, controls);
             } else
-#if defined(LIBFPV_KAMIKAZE)
             if (m_wizard.bombSwitchesOnly()) {
                 DeviceMapping cur;
                 L.input.getMapping(dev->guid, cur);
                 m_wizard.startBombSwitches(*dev, cur);
             } else
-#endif
             {
                 L.input.forgetMapping(m_wizard.guid());
                 m_wizard.start(*dev, bombSwitchesInSetup());
@@ -904,7 +890,7 @@ int detectMoved(const RawDevice &d) {
 
 void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
     static const char *names[kChannelCount] = {"Roll", "Pitch", "Throttle", "Yaw",  "AUX1",
-                                               "AUX2", "AUX3",  "AUX4",     "AUX5", "AUX6"};
+                                               "AUX2", "AUX3",  "AUX4",     "AUX5", "AUX6", "AUX7", "AUX8"};
     const int axes = (int)d.axes.size(), buttons = (int)d.buttons.size();
     const double now = ImGui::GetTime();
     // changed: saved to the mappings file at once. editing: a slider being
@@ -912,7 +898,7 @@ void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
     bool changed = false, editing = false;
     ImGui::TextDisabled("Your radio sends its sticks, switches and knobs as numbered axes and buttons; its mixer "
                         "decides which. Detect, then move the control, to find it.");
-    for (int c = 0; c < kChannelCount; c++) {
+    for (int c = 0; c < shownChannels(); c++) {
         ChannelBinding &b = m.channels[c];
         ImGui::PushID(c);
         sectionTitle(names[c]);
@@ -1014,20 +1000,16 @@ void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
 void Overlay::tabRadio() {
     Lib &L = lib();
     std::vector<RawDevice> devs = L.input.devicesSnapshot();
-#if defined(LIBFPV_KAMIKAZE)
     // a finished (saved) bomb switch setup only waits for "Finish": it doesn't hold this tab
     if (m_wizard.active() && m_wizard.bombSwitchesOnly() && m_wizard.step() == RadioWizard::Step::Done &&
         m_wizardSaved)
         m_wizard.cancel();
-#endif
     if (m_wizard.active()) {
-#if defined(LIBFPV_KAMIKAZE)
         if (m_wizard.bombSwitchesOnly()) {
             ImGui::TextWrapped("The bomb switches are being set up in the Kamikaze tab.");
             if (ImGui::SmallButton("Go there")) m_requestTab = &Overlay::tabKamikaze;
             return;
         }
-#endif
         wizardUi(devs);
         return;
     }
@@ -1128,6 +1110,7 @@ void Overlay::startControlSetup(const RawDevice &dev, const std::vector<ControlD
     Lib &L = lib();
     DeviceMapping cur;
     if (!L.input.getMapping(dev.guid, cur) || !cur.complete) return;
+    hideBombSwitches(cur);
     m_wizard.startControls(dev, cur, controls);
     m_wizardHint.clear();
     m_wizardSaved = false;
@@ -1237,7 +1220,6 @@ void Overlay::gameControlsSection() {
     (void)st;
 }
 
-#if defined(LIBFPV_KAMIKAZE)
 // The warhead's state, while the bomb is installed or the drone destroyed.
 void Overlay::warheadStatus() {
     Lib &L = lib();
@@ -1436,7 +1418,6 @@ void Overlay::tabKamikaze() {
     }
     ImGui::TextDisabled("Keyboard: K bomb arm switch on / off, X (held) explode.");
 }
-#endif
 
 void Overlay::tabDrone() {
     Lib &L = lib();
@@ -1750,7 +1731,7 @@ void Overlay::tabOsd() {
     std::vector<E> elems;
     for (auto &kv : m_bf.values()) {
         if (!isOsdElementSetting(kv.first)) continue;
-        elems.push_back({kv.first, osdElementLabel(kv.first), osdElementGroup(kv.first), m_bf.num(kv.first, 0)});
+        elems.push_back({kv.first, osdElementLabel(kv.first, lib().kamikaze), osdElementGroup(kv.first), m_bf.num(kv.first, 0)});
     }
     std::sort(elems.begin(), elems.end(), [](const E &a, const E &b) {
         if (a.group != b.group) return a.group < b.group;
@@ -1902,7 +1883,7 @@ void Overlay::tabOsd() {
     }
     if (haveSel) {
         int pos = m_bf.num(m_osdSelected, 0);
-        ImGui::Text("%s: column %d, row %d%s", osdElementLabel(m_osdSelected).c_str(), osdPosColumn(pos),
+        ImGui::Text("%s: column %d, row %d%s", osdElementLabel(m_osdSelected, lib().kamikaze).c_str(), osdPosColumn(pos),
                     osdPosRow(pos), (pos & profileFlag) ? "" : " (hidden)");
     }
     ImGui::EndGroup();
@@ -2113,9 +2094,7 @@ static const char *markerName(uint32_t kind) {
     case FPV_MARKER_CRASH: return "Crash";
     case FPV_MARKER_PORTAL: return "Portal";
     case FPV_MARKER_RESPAWN: return "Respawn";
-#if defined(LIBFPV_KAMIKAZE)
     case FPV_MARKER_DETONATION: return "Detonation";
-#endif
     default: return "Marker";
     }
 }
@@ -2737,9 +2716,8 @@ void Overlay::tabAbout() {
     credit("Zstandard", "BSD-3-Clause", "flight recordings");
 }
 
-#if defined(LIBFPV_KAMIKAZE_PROMOTE)
-// Builds without the kamikaze feature: the tab points to the Kamikaze version.
-void Overlay::tabKamikaze() {
+// FPV_INIT_KAMIKAZE_PROMOTE: the tab points to the mod's Kamikaze version.
+void Overlay::tabKamikazePromote() {
     ImGui::TextWrapped("libfpv is a 100%% open source and free project.");
     ImGui::Spacing();
     ImGui::TextWrapped("To support the creator, you can download the Kamikaze version of this mod on their Patreon.");
@@ -2754,7 +2732,6 @@ void Overlay::tabKamikaze() {
     ImGui::Spacing();
     patreonLink(m_scale);
 }
-#endif
 
 // --- hints and notices -----------------------------------------------------------
 
@@ -2794,7 +2771,7 @@ static const HintDef kHints[] = {
     // only from the game (fpv_overlay_show_notice), each time its respawn key is refused
     {"no_respawn", FPV_OVERLAY_NOTICE_NO_RESPAWN, 1e30f},
     // a set-up radio without the bomb switches the game's setup includes
-    // (kamikaze builds; notice FPV_OVERLAY_NOTICE_BOMB_SWITCHES)
+    // (kamikaze games; notice FPV_OVERLAY_NOTICE_BOMB_SWITCHES)
     {"bomb_switches", 9, 2.0f},
     // only from the game (fpv_overlay_show_notice), each time it abandons a drone
     {"abandoned", FPV_OVERLAY_NOTICE_ABANDONED, 1e30f},
@@ -2821,7 +2798,7 @@ static void openUrl(const char *url) {
 
 void Overlay::showNotice(int notice) {
     for (int i = 0; i < kHintCount; i++) {
-        if (kHints[i].notice != notice) continue;
+        if (kHints[i].notice != notice || (i == kHintBombSwitches && !lib().kamikaze)) continue;
         m_hint[i] = true;
         m_hintToast[i] = kNoticeLinger;
     }
@@ -2829,7 +2806,7 @@ void Overlay::showNotice(int notice) {
 
 void Overlay::previewNotice(int notice) {
     for (int i = 0; i < kHintCount; i++) {
-        if (kHints[i].notice != notice) continue;
+        if (kHints[i].notice != notice || (i == kHintBombSwitches && !lib().kamikaze)) continue;
         m_hint[i] = true;
         m_hintToast[i] = kHintLinger;
         if (i == kHintArming && m_armingWhy.empty())
@@ -2940,14 +2917,9 @@ void Overlay::hintText(int hint) {
                            key, key);
         break;
     case kHintNoRespawn:
-#if defined(LIBFPV_KAMIKAZE)
         ImGui::TextWrapped("No respawns: cheats are off, so a drone is never repaired or respawned. Dispose of it: "
-                           "blow it up (bomb arm switch, then explode) or abandon it (F7 while flying, or hold R, "
-                           "in the PC ports), then launch a new one.");
-#else
-        ImGui::TextWrapped("No respawns: cheats are off, so a drone is never repaired or respawned. Dispose of it: "
-                           "abandon it (F7 while flying, or hold R, in the PC ports), then launch a new one.");
-#endif
+                           "%sabandon it (F7 while flying, or hold R, in the PC ports), then launch a new one.",
+                           lib().kamikaze ? "blow it up (bomb arm switch, then explode) or " : "");
         break;
     case kHintAbandoned:
         ImGui::TextWrapped("Drone abandoned: with cheats off a drone can't be put away in the field. It lost its "
@@ -3023,13 +2995,11 @@ void Overlay::hintSection(int hint) {
     case kHintArming:
         if (ImGui::SmallButton("Fly")) m_requestTab = &Overlay::tabFly;
         break;
-#if defined(LIBFPV_KAMIKAZE)
     case kHintBombSwitches:
         if (ImGui::SmallButton("Bomb switches")) m_requestTab = &Overlay::tabKamikaze;
         ImGui::SameLine();
         if (ImGui::SmallButton("Full setup")) m_requestTab = &Overlay::tabRadio;
         break;
-#endif
     case kHintUpsideDown:
         if (drone && !cheatsLocked() && ImGui::SmallButton("Respawn")) respawnDrone();
         if (drone && !cheatsLocked()) ImGui::SameLine();
@@ -3381,11 +3351,10 @@ void Overlay::buildUi() {
             struct Tab {
                 const char *name;
                 void (Overlay::*fn)();
-            } static const tabs[] = {{"Fly", &Overlay::tabFly},
+            } static const allTabs[] = {{"Fly", &Overlay::tabFly},
                                      {"Radio", &Overlay::tabRadio},
-#if defined(LIBFPV_KAMIKAZE) || defined(LIBFPV_KAMIKAZE_PROMOTE)
                                      {"Kamikaze", &Overlay::tabKamikaze},
-#endif
+                                     {"Kamikaze", &Overlay::tabKamikazePromote},
                                      {"Drone", &Overlay::tabDrone},
                                      {"Rates", &Overlay::tabRates},
                                      {"Tuning", &Overlay::tabTuning},
@@ -3396,7 +3365,14 @@ void Overlay::buildUi() {
                                      {"Controls", &Overlay::tabControls},
                                      {"Configurator", &Overlay::tabConfigurator},
                                      {"About", &Overlay::tabAbout}};
-            constexpr int n = (int)std::size(tabs);
+            // the Kamikaze tab is there only for a game that asked for it
+            Tab tabs[std::size(allTabs)];
+            int n = 0;
+            for (const Tab &t : allTabs) {
+                if (t.fn == &Overlay::tabKamikaze && !L.kamikaze) continue;
+                if (t.fn == &Overlay::tabKamikazePromote && !L.kamikazePromote) continue;
+                tabs[n++] = t;
+            }
             m_tabCount = n;
             // Ctrl+Page Down / Up: the next or previous tab
             if (m_tabStep && !m_requestTab) {
@@ -3409,7 +3385,8 @@ void Overlay::buildUi() {
             // a tab may ask for another one while it draws: kept for the next frame
             TabFn request = m_requestTab;
             m_requestTab = nullptr;
-            for (const Tab &t : tabs) {
+            for (int i = 0; i < n; i++) {
+                const Tab &t = tabs[i];
                 ImGuiTabItemFlags fl = request == t.fn ? ImGuiTabItemFlags_SetSelected : 0;
                 if (ImGui::BeginTabItem(t.name, nullptr, fl)) {
                     if (m_tab != t.fn) m_tabFrames = 0;
