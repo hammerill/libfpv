@@ -41,15 +41,10 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "new=$new" >> "$GITHUB_OUTPUT"
 
-  web:
+  build:
     needs: version
     if: needs.version.outputs.new == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write    # the version tag
-    environment:
-      name: web
-      url: https://libfpv.hammerill.com
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,7 +68,41 @@ jobs:
           source ~/emsdk/emsdk_env.sh
           node build/web/tests/fpv_tests.js
 
+      - name: Package
+        run: cp LICENSE build/web/web/libfpv.LICENSE.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: build/web/web/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Some runners' IPs can't reach the VPS at all (their packets are dropped on
+  # the way), and a runner keeps its IP. So each try is its own job, which gets
+  # a new runner: a try whose sync fails ends green with `unreachable` set,
+  # which starts the next one. Only the last try fails for it.
+  deploy-1:
+    name: Deploy (try 1)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # No deployment record here: a try that couldn't connect would be recorded
+    # as deployed. The `deployed` job makes it.
+    environment: &deploy-environment
+      name: web
+      deployment: false
+    outputs: &deploy-outputs
+      unreachable: ${{ steps.deploy.outputs.unreachable }}
+      deployed: ${{ steps.deploy.outputs.deployed }}
+    steps: &deploy-steps
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
+
       - name: Deploy
+        id: deploy
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
@@ -81,22 +110,100 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          cp LICENSE build/web/web/libfpv.LICENSE.txt
           # rrsync on the VPS maps / to the site's folder.
           # Runners have no IPv6, so force IPv4 (otherwise a failed IPv4
           # connect is reported as the IPv6 "Network is unreachable").
-          # A sync is safe to rerun, so retry any failure, backing off
-          # 30s, 1m, 2m, 4m, 8m, 10m (~25 min): drops can outlast minutes.
-          for i in 1 2 3 4 5 6 7; do
-            rsync -rtvz --delete-after --delay-updates \
-              -e "ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o AddressFamily=inet -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4" \
-              build/web/web/ deploy@hammerill.com:/ && exit 0
-            [ "$i" -eq 7 ] && break
-            delay=$((30 << (i - 1))); [ "$delay" -gt 600 ] && delay=600
-            echo "rsync failed (attempt $i/7), retrying in ${delay}s" >&2
-            sleep "$delay"
-          done
-          exit 1
+          # A sync is safe to rerun, so any failure goes to the next try.
+          rc=0
+          rsync -rtvz --delete-after --delay-updates \
+            -e "ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o AddressFamily=inet -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4" \
+            site/ deploy@hammerill.com:/ || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "deployed=true" >> "$GITHUB_OUTPUT"
+          elif [ "${LAST_TRY:-}" != true ]; then
+            echo "unreachable=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::rsync failed ($rc) from this runner, trying from another one"
+          else
+            exit "$rc"
+          fi
+
+  deploy-2:
+    name: Deploy (try 2)
+    needs: deploy-1
+    if: needs.deploy-1.outputs.unreachable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: *deploy-environment
+    outputs: *deploy-outputs
+    steps: *deploy-steps
+
+  deploy-3:
+    name: Deploy (try 3)
+    needs: deploy-2
+    if: needs.deploy-2.outputs.unreachable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: *deploy-environment
+    outputs: *deploy-outputs
+    steps: *deploy-steps
+
+  deploy-4:
+    name: Deploy (try 4)
+    needs: deploy-3
+    if: needs.deploy-3.outputs.unreachable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: *deploy-environment
+    outputs: *deploy-outputs
+    steps: *deploy-steps
+
+  deploy-5:
+    name: Deploy (try 5)
+    needs: deploy-4
+    if: needs.deploy-4.outputs.unreachable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: *deploy-environment
+    outputs: *deploy-outputs
+    steps: *deploy-steps
+
+  deploy-6:
+    name: Deploy (try 6)
+    needs: deploy-5
+    if: needs.deploy-5.outputs.unreachable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: *deploy-environment
+    outputs: *deploy-outputs
+    steps: *deploy-steps
+
+  deploy-7:
+    name: Deploy (try 7)
+    needs: deploy-6
+    if: needs.deploy-6.outputs.unreachable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      LAST_TRY: true
+    environment: *deploy-environment
+    outputs: *deploy-outputs
+    steps: *deploy-steps
+
+  deployed:
+    name: Deployed
+    needs: [version, deploy-1, deploy-2, deploy-3, deploy-4, deploy-5, deploy-6, deploy-7]
+    # Tries that weren't needed are skipped, which would skip this job too
+    # without a status function here.
+    if: ${{ !cancelled() && contains(needs.*.outputs.deployed, 'true') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write    # the version tag
+    environment:
+      name: web
+      url: https://libfpv.hammerill.com
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.version.outputs.new == 'true'
 
       - name: Tag
         if: needs.version.outputs.new == 'true'
