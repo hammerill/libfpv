@@ -11,8 +11,7 @@ The Windows binaries attached to libfpv's
 this repository's public source:
 
 - the libfpv runtime installer (`libfpv-runtime-<version>-setup.exe`);
-- `libfpv-server.exe` (and `libfpv-server-k.exe` in the folders of versions 1.2.1 to 1.12.1),
-  inside the installer and the runtime's portable ZIP;
+- `libfpv-server.exe`, inside the installer and the runtime's portable ZIP;
 - the split-build `libfpv.dll` (`libfpv-<version>-win64-split.zip`,
   `libfpv-<version>-win32-split.zip`).
 

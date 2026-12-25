@@ -956,6 +956,15 @@ FPV_API fpv_result fpv_surface_object_delete(uint32_t id) {
 // frame's bottom as fpv_drone_create and fpv_drone_reset take it). Cast
 // before the server spawns or moves it there: with libfpv-server the planes
 // are a message, and the drone must not step without them.
+// How far above the frame's bottom the server puts the drone's centre.
+static float centreAbove() {
+    static std::vector<ShapeSphere> shape;  // under lib().mutex; not thread_local (see t_lastError)
+    buildDroneShape(currentPreset(), shape);
+    float rest = 0;
+    for (const ShapeSphere &sp : shape) rest = std::max(rest, sp.radius - sp.local.y);
+    return rest + kSpawnClearance;
+}
+
 static void proxiesAt(Vec3 at, Quat rot) {
     // From the drone's centre, where the server puts it (SimServer::spawn):
     // `at` is usually the host's ground hit itself, and rays from on the
@@ -963,13 +972,9 @@ static void proxiesAt(Vec3 at, Quat rot) {
     // (as some games do), often with no normal. Their planes face the rays, ceilings
     // through the ground point among them, and push the drone into the
     // ground before its first tick (seen in an integration on 1.1.5).
-    static std::vector<ShapeSphere> shape;  // under lib().mutex; not thread_local (see t_lastError)
-    buildDroneShape(currentPreset(), shape);
-    float rest = 0;
-    for (const ShapeSphere &sp : shape) rest = std::max(rest, sp.radius - sp.local.y);
     FlightSnapshot s;
     s.active = true;
-    s.pos = at + rotate(rot, Vec3{0, rest + kSpawnClearance, 0});
+    s.pos = at + rotate(rot, Vec3{0, centreAbove(), 0});
     s.rot = rot;
     refreshRaycastProxies(s);
 }
@@ -989,6 +994,10 @@ static void notePlaced(Vec3 at, Quat rot) {
 }  // extern "C"
 
 namespace fpv {
+Vec3 bottomUnder(Vec3 centre, Quat rot) { return centre - rotate(rot, Vec3{0, centreAbove(), 0}); }
+
+void planesAround(Vec3 bottom, Quat rot) { proxiesAt(bottom, rot); }
+
 void placeDrone(Vec3 pos, Quat rot) {
     Lib &L = lib();
     // the host's hits around the old spot are gone: the planes around the
@@ -1082,6 +1091,7 @@ FPV_API fpv_result fpv_drone_create(const fpv_drone_desc *descIn, fpv_drone **ou
     L.spawnPos = pos;
     L.spawnRot = rot;
     L.groundHold.active = false;
+    L.beforeReplay = {};
     L.windProbe.reset();  // the air around the last drone is not this one's
     L.drone.magic = 0xF9D0u;
     L.chaseValid = false;
@@ -1098,6 +1108,7 @@ FPV_API fpv_result fpv_drone_delete(fpv_drone *d) {
     L.server->despawn();
     L.droneExists = false;
     L.groundHold.active = false;
+    L.beforeReplay = {};
     // the synth would otherwise keep the last frame's sound (a beeper on, the motors) for good
     silenceAudio();
     L.drone.magic = 0;
@@ -1120,9 +1131,11 @@ FPV_API fpv_result fpv_drone_reset(fpv_drone *d, const float position[3], const 
         fwd.y = 0;
         rot = lookRotation(length2(fwd) > 1e-6f ? fwd : Vec3{0, 0, 1}, {0, 1, 0});
     }
-    // a reset by the game (or a second Respawn) ends a ground hold; the
-    // overlay's Respawn starts one right after
+    // a reset by the game (or a second Respawn) ends a ground hold, and the
+    // one a replay playing now would start: the drone is somewhere else now.
+    // The overlay's Respawn starts one right after.
     L.groundHold.active = false;
+    L.beforeReplay.ground = false;
     placeDrone(pos, rot);
     L.recorder.marker(FPV_MARKER_RESPAWN, 0);
     if (L.replay.playing && L.replay.ghost) {

@@ -105,7 +105,13 @@ std::string runtimeDirectory() {
         if (local.empty()) return "";
         dir = pathToUtf8(pathFromUtf8(local) / "Programs");
     }
+#if defined(LIBFPV_DEV_RUNTIME)
+    // a development build (local only): its own folder, filled by the
+    // integration's dev deploy, never a released runtime's version folder
+    return pathToUtf8(pathFromUtf8(dir) / "libfpv-dev");
+#else
     return pathToUtf8(pathFromUtf8(dir) / "libfpv" / LIBFPV_VERSION_STRING);
+#endif
 #else
     return "";
 #endif

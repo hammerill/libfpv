@@ -1,13 +1,15 @@
 # Builds the libfpv runtime for Windows (docs/DECISIONS.md, D42): the 64-bit
 # libfpv-server.exe with its fonts and presets, the split-build libfpv.dll
-# for 32- and 64-bit games, and a per-user installer that holds every
-# released runtime version (tools/runtime/libfpv-runtime.iss).
+# for 32- and 64-bit games, and a per-user installer that holds this
+# version and the earlier ones mods still use (tools/runtime/libfpv-runtime.iss,
+# tools/runtime/earlier-versions.txt).
 #
-# Web (web.yml) tags a new version as vX.Y.Z. A tag pushed with GITHUB_TOKEN
-# starts no other workflow, so this one runs after each Web run on main and
-# publishes the GitHub release vX.Y.Z when that tag exists and has no release
-# yet. Running it by hand builds and tests, and publishes only with
-# "publish" ticked (under the same conditions).
+# Web (web.yml) tags a new version as vX.Y.Z; that's all it does. A runtime
+# release is a manual action: run this workflow by hand on main. It builds
+# and tests, and with "publish" ticked publishes the GitHub release vX.Y.Z
+# when that tag exists and has no release yet. A version never released here
+# has no runtime release, so later installers don't carry it either: the
+# earlier versions come only from the previous release's portable ZIP.
 #
 # Signing (SignPath Foundation) stays off until the repository variable
 # SIGNPATH_ENABLED is "true"; see tools/runtime/signpath/README.md. A
@@ -18,10 +20,6 @@
 name: Runtime
 
 on:
-  workflow_run:
-    workflows: [Web]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       publish:
@@ -38,7 +36,6 @@ concurrency:
 
 jobs:
   version:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -48,14 +45,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0    # the tags
 
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
-          WANT_PUBLISH: ${{ github.event_name == 'workflow_run' || inputs.publish }}
+          WANT_PUBLISH: ${{ inputs.publish }}
         run: |
           version="$(tools/bump-version.sh)"
           tag="v$version"
@@ -68,8 +64,7 @@ jobs:
             publish=true
             ref="$(git rev-parse "$tag^{commit}")"    # the release is built from the tagged commit
           fi
-          build=false
-          if [ "$publish" = true ] || [ "$MANUAL" = true ]; then build=true; fi
+          build=true
           echo "libfpv $version at $ref, build: $build, publish: $publish"
           {
             echo "version=$version"
@@ -294,10 +289,14 @@ jobs:
           name: runtime
           path: binaries/runtime
 
-      # Every earlier version, as the last release with a runtime shipped it
-      # (signed, so they aren't rebuilt). None for the first one.
+      # The earlier versions mods still use, as the last release with a runtime
+      # shipped them (signed, so they aren't rebuilt): every one from 1.13.0
+      # on, and those before it listed in tools/runtime/earlier-versions.txt.
       - name: Earlier versions
         run: |
+          # an array even when the list is empty (piping $null runs a filter once)
+          $listed = @(Get-Content tools\runtime\earlier-versions.txt |
+            ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+\.\d+\.\d+$' })
           New-Item -ItemType Directory -Force stage, earlier | Out-Null
           $tags = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --limit 100 --json tagName --jq '.[].tagName'
           foreach ($tag in $tags) {
@@ -310,8 +309,11 @@ jobs:
             Expand-Archive $zip.FullName earlier\x
             Get-ChildItem earlier\x -Directory |
               Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' -and $_.Name -ne $env:VERSION } |
+              Where-Object { $_.Name -in $listed -or [version]$_.Name -ge [version]'1.13.0' } |
               ForEach-Object { Copy-Item -Recurse $_.FullName stage\ }
           }
+          $missing = @($listed | Where-Object { -not (Test-Path "stage\$_\libfpv-server.exe") })
+          if ($missing.Count) { Write-Error "not in the previous release's portable ZIP: $($missing -join ', ')"; exit 1 }
           Copy-Item -Recurse "binaries\runtime\$env:VERSION" stage\
           Get-ChildItem stage -Directory | ForEach-Object Name
 
@@ -468,7 +470,7 @@ jobs:
           libfpv $VERSION.
 
           - \`libfpv-runtime-$VERSION-setup.exe\`: the libfpv runtime for Windows. Mods that don't ship
-            libfpv-server need it; it holds every released version, so the newest one covers every mod.
+            libfpv-server need it; it holds every version from 1.13.0 on, so the newest one covers every mod built with one.
           - \`libfpv-runtime-$VERSION-portable.zip\`: the same, to unpack into \`%LOCALAPPDATA%\\Programs\\libfpv\`.
           - \`libfpv-$VERSION-win64-split.zip\`, \`libfpv-$VERSION-win32-split.zip\`: the split-build
             \`libfpv.dll\` for 64- and 32-bit games, with \`libfpv.def\` and \`libfpv.h\`.

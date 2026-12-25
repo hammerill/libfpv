@@ -14,11 +14,14 @@ Foundation accepted libfpv in December 2026; what is left goes in this order.
    (`binaries.xml`) and `installer` (`installer.xml`). Both are for the ZIP
    GitHub makes of an artifact.
 
-Both configurations take the parameter `version`, which the workflow passes,
-and refuse a file whose product name isn't `libfpv` or whose product version
-isn't exactly that one (the Foundation's terms). The files get them from
-`src/shared/version.rc` and `libfpv-runtime.iss`. When one of the XML files
-changes here, paste it into SignPath again.
+Both configurations take the parameter `version`, which the workflow passes.
+`binaries` refuses a file whose product name isn't `libfpv` or whose product
+version isn't exactly that one (the Foundation's terms); the files get them
+from `src/shared/version.rc`. `installer` can't: Inno Setup pads the
+installer's version strings with spaces, and SignPath compares them as they
+are, so it only pins the file name to the version. `verify-signatures`
+checks the installer's name and version, trimmed, after signing. When one of
+the XML files changes here, paste it into SignPath again.
 
 ## 2. A test-signed run
 

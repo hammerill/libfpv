@@ -172,7 +172,20 @@ struct Lib {
         Vec3 pos;  // the frame's bottom, internal frame
         Quat rot;
         double since = 0;  // wallSeconds()
+        // Held where a replay left the live drone (not the overlay's
+        // Respawn): no time limit, and the pilot arming lets it go.
+        bool afterReplay = false;
     } groundHold;
+    // The live drone when a replay (not a ghost) started: whether a ray down
+    // found ground under it then, while its world was still loaded. When the
+    // replay ends, a drone that had ground is held there until the ground is
+    // back (the game streamed its world to the replay meanwhile).
+    struct BeforeReplay {
+        bool seen = false;    // a replay is playing and this was taken
+        bool ground = false;
+        Vec3 pos;  // the frame's bottom, internal frame
+        Quat rot;
+    } beforeReplay;
     Vec3 pilotPos;  // where the pilot stands (spawn, fpv_drone_set_pilot_position)
     bool droneExists = false;
 
@@ -504,6 +517,11 @@ void refreshRaycastProxies(const FlightSnapshot &s);
 // Puts the drone at the frame's bottom `pos` again, still, as fpv_drone_reset
 // does, without a replay marker (api.cpp). For the ground hold.
 void placeDrone(Vec3 pos, Quat rot);
+// The frame's bottom (what placeDrone and fpv_drone_reset take) under a
+// snapshot's centre pose, and the host's collision planes cast afresh around
+// a drone at `bottom` (api.cpp).
+Vec3 bottomUnder(Vec3 centre, Quat rot);
+void planesAround(Vec3 bottom, Quat rot);
 
 // Pushes the simulation options (battery drain, damage) to the flight model.
 void applySimOptions();

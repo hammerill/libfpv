@@ -64,6 +64,10 @@ std::string serverMissing(const std::string &path) {
     if (runtime.empty())
         return path + " not found (split builds ship libfpv-server next to libfpv; LIBFPV_SERVER overrides)";
     g_runtimeMissing = true;  // the overlay tells the player (Overlay::runtimeNotice)
+#if defined(LIBFPV_DEV_RUNTIME)
+    return "this is a development build of libfpv (LIBFPV_DEV_RUNTIME): it takes libfpv-server from " + runtime +
+           ", and it isn't there: deploy it there with the integration's dev deploy";
+#endif
     return std::string("this mod needs the libfpv runtime " LIBFPV_VERSION_STRING
                        ": install it from https://github.com/hammerill/libfpv/releases (libfpv-server is "
                        "neither next to libfpv nor in ") +

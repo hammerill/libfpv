@@ -5,8 +5,8 @@ libfpv is a realistic FPV drone simulator that video game mods embed. Some
 mods built on it run the simulation (Betaflight and the flight model) in a
 program of its own, libfpv-server.exe. Mods published where executables
 can't be uploaded leave it out and need this runtime instead: it installs
-libfpv-server for every released libfpv version, and the mod starts the
-one it was built with.
+libfpv-server for every libfpv version from 1.13.0 on, and the mod starts
+the one it was built with.
 
 What gets installed, in %LOCALAPPDATA%\Programs\libfpv (no administrator
 rights needed):
@@ -17,7 +17,7 @@ rights needed):
 
 Nothing runs in the background and nothing is downloaded: libfpv-server
 starts with the game that needs it and ends with it. To update, install
-the newest runtime: it includes every earlier version. Uninstalling (in
+the newest runtime: it includes every earlier version from 1.13.0 on. Uninstalling (in
 Windows' Settings > Apps) removes the libfpv folder above; your settings
 in %APPDATA%\libfpv stay.
 

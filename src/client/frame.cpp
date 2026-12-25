@@ -602,8 +602,42 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     // Time on sticks: the live drone's armed time, never a replay's
     L.timeOnSticks.tick(cur.active && cur.armed && !(L.replay.playing && !L.replay.ghost), cur.simTime);
 
+    // Where a replay leaves the live drone: its world may be streamed out by
+    // the time the replay ends (the game loads the world around the replayed
+    // drone), and it would fall through the map. Before: a ray down, while
+    // that world is still there. After: held until the ground is back.
+    const bool replaying = L.replay.playing && !L.replay.ghost;
+    if (replaying && !L.beforeReplay.seen) {
+        Lib::BeforeReplay &b = L.beforeReplay;
+        b.seen = true;
+        // not stepped since it was placed (a replay right after a launch):
+        // the snapshot is still the old drone's, the placed pose is this one's
+        const bool placed = cur.simTime == L.placedSnapTime;
+        b.rot = placed ? L.placedRot : cur.rot;
+        b.pos = placed ? L.placedPos : bottomUnder(cur.pos, cur.rot);
+        Vec3 up = L.gravityUp();
+        float t;
+        Vec3 n;
+        b.ground = L.droneExists && (placed || cur.active) &&
+                   worldRay(cur.simTime, b.pos + up * kGroundHoldAbove, -up, kGroundHoldAbove + kGroundHoldBelow, t, n);
+    } else if (!replaying && L.beforeReplay.seen) {
+        Lib::BeforeReplay &b = L.beforeReplay;
+        b.seen = false;
+        if (b.ground && cur.active) {
+            // the host's planes from before the replay are still in the
+            // drone's world: cast them again, or the old ground answers the
+            // ray below and the drone falls once they are refreshed
+            planesAround(b.pos, b.rot);
+            L.groundHold.active = true;
+            L.groundHold.afterReplay = true;
+            L.groundHold.pos = b.pos;
+            L.groundHold.rot = b.rot;
+            L.groundHold.since = wallSeconds();
+        }
+    }
+
     // A replay plays instead of the simulation (paused meanwhile, D52).
-    if (L.replay.playing && !L.replay.ghost) {
+    if (replaying) {
         fpv_frame rf;
         std::copy(cur.channels.begin(), cur.channels.end(), L.replay.sticks);
         replayTick(frameDt, rf);
@@ -633,9 +667,11 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     Quat rot = prev.active ? slerp(prev.rot, cur.rot, alpha) : cur.rot;
     Vec3 vel = prev.active ? lerp(prev.vel, cur.vel, alpha) : cur.vel;
 
-    // The overlay's Respawn: held at the spawn point until the game's
-    // collision there shows ground (an open world streams it back in
-    // after a far flight), FPV_DRONE_WAITING_FOR_GROUND meanwhile. Credit:
+    // The overlay's Respawn, and the end of a replay: held where it was put
+    // until the game's collision there shows ground (an open world streams it
+    // back in after a far flight or a replay elsewhere),
+    // FPV_DRONE_WAITING_FOR_GROUND meanwhile. After Respawn for up to 10 s;
+    // after a replay for as long as it takes, or until the pilot arms. Credit:
     // juricabi found the fall through the map and fixed it first, in a pull
     // request to a game integration (docs/DECISIONS.md D56 links it).
     bool waitingForGround = false;
@@ -646,12 +682,16 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         Vec3 n;
         bool ground = worldRay(cur.simTime, g.pos + up * kGroundHoldAbove, -up, kGroundHoldAbove + kGroundHoldBelow, t, n);
         double waited = wallSeconds() - g.since;
-        if (ground || waited > kGroundHoldMax || !cur.active) {
-            if (waited > 0.2)
-                logWrite(LogLevel::Info,
-                         ground ? "respawn: ground at the spawn point after %.1f s"
-                                : "respawn: no ground at the spawn point after %.1f s, let go",
-                         waited);
+        bool letGo = g.afterReplay ? cur.armed : waited > kGroundHoldMax;
+        if (ground || letGo || !cur.active) {
+            const char *what = g.afterReplay ? "after the replay" : "respawn";
+            if (waited > 0.2) {
+                if (ground)
+                    logWrite(LogLevel::Info, "%s: ground under the drone after %.1f s", what, waited);
+                else
+                    logWrite(LogLevel::Info, "%s: no ground under the drone after %.1f s, let go%s", what, waited,
+                             g.afterReplay ? " (armed)" : "");
+            }
             g.active = false;
         } else {
             waitingForGround = true;

@@ -4,11 +4,21 @@
 
 #include "libfpv.h"
 
+#if defined(LIBFPV_DEV_RUNTIME)
+#include "libfpv_dev_build.h"
+#endif
+
 namespace fpv {
 namespace wire {
 
 std::string protocolId() {
     std::string id = "libfpv-wire 7 " LIBFPV_VERSION_STRING;
+#if defined(LIBFPV_DEV_RUNTIME)
+    // A development build keeps the version of the release it follows, and
+    // its messages may differ from that release's: only the server of the
+    // same build tree and configure is accepted.
+    id += " dev " LIBFPV_DEV_BUILD_ID;
+#endif
     // The structs that go as they are must have the same layout on both ends.
     // On Windows a 32-bit game's libfpv talks to the 64-bit libfpv-server:
     // the Windows ABI lays these structs out the same in both (D42). The

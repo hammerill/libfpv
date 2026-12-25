@@ -1347,7 +1347,7 @@ plays them in F8 > Replay, as the goggles showed them (the DVR) or through a
 A replay plays through `fpv_drone_tick`: while one plays, the simulation is
 paused and the frames come from the recording, with
 `FPV_DRONE_REPLAY` set. The game keeps drawing what the frame says, as it
-does live, and does four things.
+does live, and does five things.
 
 **1. Treat replay frames as pictures, not as the flight.** The drone isn't
 there. Don't run game logic on a replay frame: no damage to things it
@@ -1465,6 +1465,33 @@ and prop damage. Draw a second drone there, see-through or tinted so it
 doesn't pass for a real one, and with no collisions: it isn't in the
 simulation. `fpv_drone_reset` (a respawn) starts it again from the
 beginning, so the player races it from the start.
+
+**5. The world under the live drone and the character.** An open world
+that streams its collision around a focus (`SET_FOCUS_POS` in the RAGE
+games, the streaming centre elsewhere) loads the world around the replayed
+drone, which may be far from the live one. By the time the replay ends,
+the ground under the live drone and under the pilot character may be gone,
+and both fall through the map (rdr2-fpv: the drone and the character
+fell through a street after a replay about 400 m away).
+
+- **libfpv holds the live drone.** If a ray down found ground under the
+  drone when the replay started, libfpv holds the drone where it was when
+  the replay ends, still, with `FPV_DRONE_WAITING_FOR_GROUND` in
+  `frame.flags`, until a ray down finds the ground again. There is no time
+  limit: it waits as long as the game takes to load the area. The pilot
+  arming lets it go, and so does `fpv_drone_reset` (a respawn). A drone in
+  the air when the replay started isn't held. This is the same hold as after
+  the overlay's [Respawn](#spawning-flights-and-the-world-around-the-drone)
+  and needs the same handling: while the flag is on, load the area around
+  `frame.position` (move the streaming focus there) and say why the drone
+  waits.
+- **Hold the character yourself.** libfpv doesn't know where the game's
+  character stands. While a replay plays and while the flag is on after
+  it, keep the pilot character (and a stand-in, if the game leaves one at
+  home) where it is: freeze its position (`FREEZE_ENTITY_POSITION`, gravity
+  off, or the engine's equivalent) so it can't fall while its ground
+  isn't loaded, and let it go when the flag clears. If it is far from the
+  drone, also load the area around it before you let go.
 
 **The game's own replay UI.** A game with a replay editor of its own
 (cuts, free cameras, slow motion through its own clock) reads recordings
@@ -1814,7 +1841,7 @@ If your layout needs them elsewhere, the environment variables
 mod platforms refuse uploads that hold an `.exe` (CurseForge, and some
 mod.io games). For those, ship only `libfpv.dll` and ask players to
 install the libfpv runtime (`libfpv-runtime-<version>-setup.exe` on
-libfpv's GitHub releases). It installs every released version's
+libfpv's GitHub releases). It installs, for every version from 1.13.0 on,
 `libfpv-server.exe`, `libfpv-fonts\` and `libfpv-presets\` under
 `%LOCALAPPDATA%\Programs\libfpv\<version>\`, without administrator rights.
 libfpv looks for each of the three in this order:
@@ -2077,6 +2104,54 @@ run from Linux or WSL. What it does, in order:
 Settings for one machine (a flavour, another install) go in a file the
 script sources and git ignores (portal-2-fpv's `tools/deploy.local.sh`),
 not in the script.
+
+#### `--dev`: changing libfpv and the mod together
+
+A split build that relies on the runtime only runs once the runtime for its
+exact version is installed, which means a released libfpv. While you change
+libfpv and the mod at the same time, the checkout is still at the last
+release's version (1.13.0 with a dirty tree, say), so the runtime for "its"
+version is that release's. Copying your server over it would hand every
+mod on the PC a server that isn't 1.13.0's.
+
+A **dev build** of libfpv gets its own runtime folder instead. Configure a
+second split build with `-DLIBFPV_DEV_RUNTIME=ON` (`build/win-split-dev`):
+
+```sh
+cmake -S ~/Projects/libfpv -B ~/Projects/libfpv/build/win-split-dev \
+  -DCMAKE_TOOLCHAIN_FILE=$HOME/Projects/libfpv/cmake/toolchains/mingw-w64-x86_64.cmake \
+  -DCMAKE_BUILD_TYPE=Release -DLIBFPV_SPLIT_PROCESS=ON -DLIBFPV_DEV_RUNTIME=ON \
+  -DLIBFPV_BUILD_TESTS=OFF -DLIBFPV_BUILD_EXAMPLES=OFF
+```
+
+Its `libfpv.dll` keeps the checkout's version (so the mod and its version
+checks see 1.13.0), but takes `libfpv-server.exe`, `libfpv-fonts\` and
+`libfpv-presets\` from `%LOCALAPPDATA%\Programs\libfpv-dev\`, never from
+`Programs\libfpv\<version>\`. It accepts only the server built in the same
+build folder and configure: anything else, a release's server included,
+fails at F7/F8 with "libfpv-server is from another build of libfpv". Never
+ship a dev build.
+
+`deploy.sh --dev` (rdr2-fpv's) is the deploy above with these changes:
+
+- It takes libfpv's dev build (`build/win-split-dev` unless `LIBFPV_BUILD`
+  says otherwise) and refuses one without `LIBFPV_DEV_RUNTIME=ON` in its
+  `CMakeCache.txt`. A deploy without `--dev` refuses a dev build, and the
+  packaging script refuses it too.
+- It builds `libfpv-server` as well as `fpv`: the two must come from the
+  same build.
+- It doesn't check for an installed runtime. It copies the build's
+  `libfpv-server.exe`, `libfpv-fonts/` and `libfpv-presets/` into
+  `libfpv-dev\` (`DEV_RUNTIME` overrides the folder), with the same rename
+  trick for a server that is running (into `libfpv-dev\old\`), and checks
+  the copies.
+- Everything else (the game folder, `libfpv-live/`, the core) is as in a
+  normal deploy, and hot swapping works the same: a new live copy of the
+  DLL also finds `libfpv-dev\`, and the next F7/F8 starts the new server.
+
+Neither the version nor the installed runtimes change, so a dirty tree,
+an unreleased version and the released mods on the same PC all work.
+Go back to the release build with a plain deploy.
 
 **Better still: swap libfpv in the running game.** portal-2-fpv's deploy
 copies each new `libfpv.dll` into `libfpv-live/libfpv-<time>.dll` too,
@@ -2384,6 +2459,42 @@ move (see "Moving surfaces").
 - **Turn hits into `object_id`s** that tell you what was hit, for example
   `kind << 28 | handle` (ped, vehicle, object, building). libfpv returns
   the id in `frame.impacts`, so the game can react to the right entity.
+- **Getting a handle can cost the game something: check what it costs
+  before you take one per ray.** The raycast runs about 1500 times a
+  second, so anything a hit does gets done a million times in a ten-minute
+  flight. In RDR2, `GET_SHAPE_TEST_RESULT` turns whatever the ray hit
+  into a script handle, map buildings and street pieces included. Each
+  handle is a slot in the game's script GUID pool: 1450 slots, shared with
+  every game script, about 990 already in use in a town. A slot lives as
+  long as its entity, and buildings stay loaded, so five minutes over
+  Saint Denis used up the pool. The next game script that needed a handle
+  ended the game with "Unknown error FFFFFFFF". Nothing on the crashing
+  stack was ours: the dialog came from a vanilla script.
+  - Ask for a handle only for what the game can react to (peds, vehicles,
+    props). Give hits on the map `object_id` 0, "static world". rdr2-fpv
+    reads the shape test's result as the native does (the hit physics
+    instance, then the entity it belongs to, then that entity's type)
+    and makes a handle only for kinds that leave the pool when they
+    despawn. Check such a replacement against the native on the same
+    probes: hit, end point, normal, kind and handle should all match.
+  - The same goes for other per-hit work that allocates, registers or
+    logs: entity lookups, "get or create" ids, `GetEntity`-style wrappers
+    that add the entity to a script's list. Find out whether it is freed,
+    and when.
+  - Leaks like this only show over long flights in dense places, so
+    short tests won't catch them. Log the pool's fill (or the game's
+    nearest equivalent) next to `rays/2s`, so it can be watched.
+  - Replays don't run the simulation, so playing one casts no rays. To
+    test the raycast over a real flight, cast rays yourself from each
+    replay frame's position at the live rate (rdr2-fpv's autotest
+    `raysweep`), with the old and the new path (A/B).
+- **A flight that crashed the game can still be replayed.** Its saved
+  chunks are in `flight-in-progress.fpvspill` in the recordings folder,
+  and only the last minutes held in memory are lost. Put a `.fpvrec`
+  header in front of them (`LIBFPVR\0`, format version, header JSON taken
+  from another recording of the same game, `start`/`end` set to the
+  spill's first and last chunk times), and the result plays in F8 >
+  Replay.
 - The callback runs on the host thread inside `fpv_drone_tick`, so engine
   calls that must be made on the game thread are safe there. It also runs
   inside `fpv_drone_create`, `fpv_drone_reset` and
@@ -2823,7 +2934,9 @@ own:
   ground ray, like the launch, so it needs nothing of this. (juricabi found
   the problem in LarpFPV, where the drone fell through the map after Respawn
   far from home, and fixed it there first:
-  [LarpFPV PR #35](https://github.com/Printathan/LarpFPV/pull/35).)
+  [LarpFPV PR #35](https://github.com/Printathan/LarpFPV/pull/35).) The
+  live drone is held the same way, with the same flag, when a replay ends
+  ([Replays](#replays), point 5).
 - **Respawn where the pilot can see it.** By default, R and a respawn put
   the drone back at the launch point. After the player has used the pilot
   view (F), the character may have walked or driven away. gtasa-fpv then

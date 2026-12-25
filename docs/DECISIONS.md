@@ -278,12 +278,21 @@ refuses `.exe`/`.sh`/`.bat`, and mod.io's scanner flags files a game
 doesn't support. The libfpv runtime is a separately installed package that
 holds the server and its GPL assets, so such a mod ships only its DLLs.
 
-* **What it holds:** a folder per released libfpv version under
+* **What it holds:** a folder per libfpv version under
   `%LOCALAPPDATA%\Programs\libfpv\` (`FOLDERID_UserProgramFiles`), each
   with `libfpv-server.exe`, `libfpv-fonts\` and `libfpv-presets\`. Every
-  installer carries every released version, so each mod gets the exact
+  installer carries every version a mod uses, so each mod gets the exact
   server it was built and tested with, and the newest installer covers
-  them all. No compatibility across versions is promised: the wire
+  them all. That is every version from 1.13.0 on, plus any earlier one
+  listed in `tools/runtime/earlier-versions.txt`. The list is empty: until
+  1.13.0 each installer carried the whole history, but only old rdr2-fpv
+  releases (1.2.1, 1.5.1, 1.5.4 and 1.8.0) used versions before it. Those
+  servers were never signed, and rebuilding old tags to sign them would
+  stretch the SignPath Foundation's rule that it signs what CI built from
+  the source, for little gain (SmartScreen checks the signed installer, not
+  the files it installs). So players of those releases update the mod; a
+  runtime they already installed keeps its folders, since installing over
+  it only adds. No compatibility across versions is promised: the wire
   protocol stays tied to one version (`wire::protocolId()`).
 * **Only 64-bit servers.** A 32-bit game's libfpv starts the
   64-bit server. The structs that go over the wire as their bytes lay out
@@ -322,10 +331,21 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
   `AppId`. Installing over an older one adds folders and keeps the others.
   Uninstalling removes the whole `libfpv` folder; the player's settings in
   `%APPDATA%\libfpv` stay.
-* **The pipeline** (`.github/workflows/runtime.yml`) runs after each Web
-  run on main, since the tag web.yml pushes with `GITHUB_TOKEN` starts no
-  other workflow. When `vX.Y.Z` exists without a release, it builds the
-  tagged commit with MinGW: the x64 server, the split `libfpv.dll` for
+* **Dev builds** (`-DLIBFPV_DEV_RUNTIME=ON`, local only) look in
+  `%LOCALAPPDATA%\Programs\libfpv-dev` instead of the version's folder, and
+  add a per-configure id to the wire handshake. A checkout between releases
+  still carries the last release's version, so a dev server put in that
+  version's folder would replace the release's for every mod on the PC, and
+  the handshake (version and struct sizes) wouldn't notice changed
+  messages. The dev folder sits outside `libfpv\`, so the runtime's
+  uninstaller leaves it alone. Integrations' `deploy.sh --dev` fills it
+  (INTEGRATION.md, "The deploy script").
+* **The pipeline** (`.github/workflows/runtime.yml`) runs only by hand
+  (on main, "publish" ticked): a runtime release is the maintainer's call,
+  while web.yml keeps tagging every version. A version never released this
+  way has no folder in any later installer, since the earlier versions come
+  only from the previous release. When `vX.Y.Z` exists without a release,
+  it builds the tagged commit with MinGW: the x64 server, the split `libfpv.dll` for
   i686 and x64 with `libfpv.def`, and a source tarball with every
   submodule. It runs the whole suite on Windows through the server, as a
   64-bit client and as a 32-bit one, and checks the lookup in the
@@ -337,7 +357,9 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
   files are signed before the installer is built, and the installer after.
   SignPath enforces one product name and version in every signed file, so
   `ProductVersion` is the plain version and the commit is only in
-  `FileVersion`. A release needs signatures Windows trusts
+  `FileVersion`. The installer is the exception: Inno Setup pads its version
+  strings with spaces, which SignPath doesn't trim, so its configuration
+  checks only the file name and `verify-signatures` checks the rest. A release needs signatures Windows trusts
   (`verify-signatures`): SignPath's self-signed test certificate, used until
   they import the real one, can't reach a release.
 
@@ -2722,6 +2744,32 @@ which a launch with no ground under it is, falls as before). A game's own
 `fpv_drone_reset` ends the hold: the game put the drone where it found
 ground itself. Only the overlay's Respawn holds, because only there libfpv
 picks the spot; a game's resets come with its own ground ray.
+
+**After a replay too** (user, 2026-12-25). A replay pauses the simulation
+(D52), but the game streams its world around the replayed drone, which can
+be far from the live one. In rdr2-fpv, after a replay about 400 m away, the
+live drone and the character fell through a street that had been
+unloaded. libfpv now holds the live drone at the end of a replay the same
+way, with the same flag, under three conditions:
+- **Only if it had ground under it when the replay started.** On the first
+  replay frame, a ray down from where the drone is (the placed pose if the
+  server hasn't stepped it yet: a replay right after a launch) finds out,
+  while the world there is still loaded. A drone in the air then isn't
+  held: it was going to fall anyway.
+- **No time limit, and arming lets go.** A replay can last any length, and
+  the game may take long to load the area again. 10 s would let go too
+  early for nothing. Instead, the player arming ends the hold: if the
+  drone sat on a wagon that drove off meanwhile, the ground never comes
+  back, and arming is the way out (`fpv_drone_reset` and Respawn too).
+- **The host's planes are cast again when the hold starts.** The drone's
+  world still has the proxy planes cast before the replay (D41). The ray
+  below would hit them and end the hold at once, and the drone would fall
+  as soon as they were refreshed. This was found by the
+  `replay_ground_hold` test.
+
+The character is the game's: libfpv can't hold it, so the integration
+freezes it during the replay and the wait (INTEGRATION.md, Replays,
+point 5).
 
 ### D57. Platforms that carry: `FPV_MATERIAL_CARRIES`
 

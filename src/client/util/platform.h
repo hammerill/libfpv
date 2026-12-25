@@ -19,7 +19,8 @@ std::string userConfigDir();
 std::string libraryDirectory();
 
 // The libfpv runtime's folder for this libfpv version (UTF-8), "" when there
-// is none: %LOCALAPPDATA%\Programs\libfpv\<version> on Windows, nothing
+// is none: %LOCALAPPDATA%\Programs\libfpv\<version> on Windows
+// (%LOCALAPPDATA%\Programs\libfpv-dev in a LIBFPV_DEV_RUNTIME build), nothing
 // elsewhere. Split builds look there for libfpv-server and its asset folders
 // when they aren't next to the library (docs/DECISIONS.md, D42).
 std::string runtimeDirectory();

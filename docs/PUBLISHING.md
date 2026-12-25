@@ -48,7 +48,7 @@ has the same name, two links never change:
   your own build, and link against it (`libfpv.def` gives MSVC an import
   library). Players then install the libfpv runtime once
   (`libfpv-runtime-<version>-setup.exe`, same release page), which holds
-  the server, fonts and presets for every libfpv version. Make it the
+  the server, fonts and presets for every libfpv version from 1.13.0 on. Make it the
   first install step, with the link, and say the newest runtime is always
   fine. Proton players install it into the game's prefix (the runtime's
   README says how). Nexus Mods, Thunderstore, Steam Workshop and GitHub
@@ -383,7 +383,7 @@ in this wording:
 > Requires [libfpv runtime](https://github.com/hammerill/libfpv/releases/latest) by Hammerill (not included)
 
 The link goes to the latest release, not the mod's libfpv version: the newest
-runtime holds every released version. Put the mod's libfpv.com
+runtime holds every version from 1.13.0 on. Put the mod's libfpv.com
 page in the links or homepage field. Bug reports go wherever that page
 says, with the log and F8 > About > "Copy build info" attached.
 

@@ -8,7 +8,11 @@
     <parameter name="version" required="true"/>
   </parameters>
   <zip-file>
-    <pe-file path="libfpv-runtime-${version}-setup.exe" product-name="libfpv" product-version="${version}">
+    <!-- No product-name or product-version here: Inno Setup pads the
+         installer's version strings with spaces ("libfpv      ...") and
+         SignPath compares them untrimmed, so it refused the file. The path
+         pins the version; verify-signatures checks both, trimmed. -->
+    <pe-file path="libfpv-runtime-${version}-setup.exe">
       <authenticode-sign/>
     </pe-file>
   </zip-file>

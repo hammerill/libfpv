@@ -1,0 +1,10 @@
+# The versions before 1.13.0 that the runtime still carries (docs/DECISIONS.md,
+# D42), one a line. Every version from 1.13.0 on is kept as well, without being
+# listed here. .github/workflows/runtime.yml copies these folders from the
+# previous release's portable ZIP and fails if one is missing there.
+#
+# Empty: from the release after 1.13.0 on, the installer carries no version
+# before 1.13.0. Those servers were never signed, and only old rdr2-fpv
+# releases (built with 1.2.1, 1.5.1, 1.5.4 and 1.8.0) used them: players update
+# the mod. Installing a newer runtime over an older one keeps the folders that
+# are there, so installed copies keep working.

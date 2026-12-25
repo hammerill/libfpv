@@ -1,5 +1,5 @@
-; The libfpv runtime's installer (docs/DECISIONS.md, D42): every released
-; libfpv-server.exe, each with its OSD fonts and shipped presets, in a folder
+; The libfpv runtime's installer (docs/DECISIONS.md, D42): the libfpv-server.exe
+; of every version from 1.13.0 on (and those in earlier-versions.txt), each with its OSD fonts and shipped presets, in a folder
 ; per libfpv version under %LOCALAPPDATA%\Programs\libfpv. A split build of
 ; libfpv that finds no libfpv-server next to itself starts the one in its
 ; own version's folder there.
@@ -7,8 +7,8 @@
 ; Built by .github/workflows/runtime.yml, or by hand with Inno Setup 6:
 ;   ISCC.exe /DAppVersion=1.2.3 /DStageDir=<dir> /DOutputDir=<dir> tools\runtime\libfpv-runtime.iss
 ; StageDir holds the version folders (1.2.2\, 1.2.3\, ...) exactly as they
-; are installed. Each installer carries every released version, so the
-; newest one covers every mod.
+; are installed. Each installer carries every version from 1.13.0 on, so the
+; newest one covers every mod built with one.
 ;
 ; Per-user, no administrator rights. Installing a newer one over an older
 ; one adds the new version folders and leaves the others; uninstalling

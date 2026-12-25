@@ -2972,6 +2972,7 @@ static void respawnDrone() {
     // open world may have streamed the take-off point out meanwhile (after
     // juricabi's fix in an integration, see docs/DECISIONS.md D56)
     L.groundHold.active = true;
+    L.groundHold.afterReplay = false;
     L.groundHold.pos = L.spawnPos;
     L.groundHold.rot = L.spawnRot;
     L.groundHold.since = wallSeconds();
@@ -3046,6 +3047,14 @@ void Overlay::runtimeNotice() {
     bool close = false;
     if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
         beginWrap();
+#if defined(LIBFPV_DEV_RUNTIME)
+        // a development build: no released runtime would do
+        ImGui::TextWrapped("This is a development build of libfpv: it takes libfpv-server, its fonts and presets "
+                           "from %s, and they aren't there. Deploy them there with the integration's dev deploy, "
+                           "then fly again.",
+                           dir.c_str());
+        (void)installed;
+#else
         if (installed)
             ImGui::TextWrapped("This mod needs libfpv " LIBFPV_VERSION_STRING ", and the libfpv runtime on this "
                                "computer is older: update it to fly.");
@@ -3061,6 +3070,7 @@ void Overlay::runtimeNotice() {
         ImGui::Spacing();
         if (ImGui::Button("Download the runtime")) openUrl(kRuntimeUrl);
         ImGui::SameLine();
+#endif
         if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) close = true;
         if (close) ImGui::CloseCurrentPopup();
         ImGui::PopTextWrapPos();

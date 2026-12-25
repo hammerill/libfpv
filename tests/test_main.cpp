@@ -5145,6 +5145,59 @@ void testReplayRoundTrip() {
     s.destroy();
 }
 
+// A replay moves the game's world elsewhere (it streams in around the
+// replayed drone): when it ends, the ground under the live drone may be
+// gone. libfpv holds the drone where it was, with
+// FPV_DRONE_WAITING_FOR_GROUND, for as long as it takes, until the ground
+// is back or the pilot arms. A drone in the air when the replay started
+// isn't held.
+void testReplayGroundHold() {
+    {
+        Session rec;
+        flyAndRecord(rec);  // a flight to replay
+        rec.destroy();
+    }
+    fpv_world_set_raycast_callback_ex(raycastLedgeLate, nullptr);
+    for (int pass = 0; pass < 3; pass++) {
+        g_ledgeLoaded = true;
+        Session s;
+        float p[3] = {0, pass == 2 ? 80.0f : 50.0f, 0};
+        s.spawn(p);
+        s.rc.send();
+        if (pass < 2) s.run(1.0f);
+        CHECK(pass == 2 || std::fabs(s.f.position[1] - 50) < 0.1f, "pass %d: rests on the ledge at y %.2f", pass,
+              s.f.position[1]);
+        CHECK(fpv_replay_play(nullptr) == FPV_OK, "pass %d: a replay: %s", pass, fpv_last_error());
+        s.run(0.5f);
+        g_ledgeLoaded = false;  // the world went to the replay
+        s.run(0.5f);
+        fpv_replay_stop();
+        if (pass == 0) {
+            // held past the overlay Respawn's 10 s, still and flagged
+            s.run(12.0f);
+            CHECK(s.f.flags & FPV_DRONE_WAITING_FOR_GROUND, "waits for the ground after the replay");
+            CHECK(std::fabs(s.f.position[1] - 50) < 0.1f, "held where it was: y %.2f", s.f.position[1]);
+            g_ledgeLoaded = true;  // the game loaded it again
+            s.run(1.0f);
+            CHECK(!(s.f.flags & FPV_DRONE_WAITING_FOR_GROUND), "the ground is back: no more waiting");
+            CHECK(std::fabs(s.f.position[1] - 50) < 0.1f, "rests on it at y %.2f", s.f.position[1]);
+        } else if (pass == 1) {
+            s.run(1.0f);
+            CHECK(s.f.flags & FPV_DRONE_WAITING_FOR_GROUND, "pass 1: waits for the ground");
+            s.arm();  // the pilot's call: let go
+            s.run(1.0f);
+            CHECK(!(s.f.flags & FPV_DRONE_WAITING_FOR_GROUND), "arming lets it go");
+            CHECK(s.f.position[1] < 49, "and it falls with no ground (y %.2f)", s.f.position[1]);
+        } else {
+            s.run(1.0f);
+            CHECK(!(s.f.flags & FPV_DRONE_WAITING_FOR_GROUND), "in the air before the replay: not held");
+        }
+        s.destroy();
+    }
+    fpv_world_set_raycast_callback(nullptr, nullptr);
+    g_ledgeLoaded = false;
+}
+
 void testReplayPlayback() {
     Session s;
     flyAndRecord(s);
@@ -6520,6 +6573,7 @@ int main(int argc, char **argv) {
         {"game_controls", testGameControls},
         {"replay_round_trip", testReplayRoundTrip},
         {"replay_playback", testReplayPlayback},
+        {"replay_ground_hold", testReplayGroundHold},
         {"kamikaze_arming_block", testKamikazeArmingBlock},
         {"kamikaze_impact", testKamikazeImpact},
         {"kamikaze_explode_switch", testKamikazeExplodeSwitch},
