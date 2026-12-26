@@ -2677,7 +2677,7 @@ void Overlay::tabAbout() {
     ImGui::TextDisabled("(paste it into bug reports)");
 
     sectionTitle("Supporters");
-    ImGui::TextWrapped("The supporters of libfpv's creator on Patreon:");
+    ImGui::TextWrapped("The supporters of libfpv's creator on Patreon (1 euro / month tier):");
     ImGui::Spacing();
     if (kSupporters[0])
         ImGui::TextWrapped("%s", kSupporters);
