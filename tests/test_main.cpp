@@ -4000,7 +4000,7 @@ void testOsdHdCanvas() {
             chars += g != 0 && g != ' ';
         }
     // a host that never asked for the HD font gets it in the analog font
-    // (every renderer has that texture), font pixel by font pixel
+    // (every renderer has that texture)
     const fpv_draw_data *dd = fpv_osd_draw_data(&s.f, 1920, 1080, FPV_OSD_STYLE_ANALOG);
     CHECK(dd && dd->list_count == 1 && dd->lists[0].command_count == 1 &&
               dd->lists[0].commands[0].texture_id == FPV_TEXTURE_OSD_FONT,
@@ -4155,18 +4155,19 @@ void testOsdAudioOverlay() {
     }
     for (int style = 0; style < 2; style++) {
         const fpv_draw_data *dd = fpv_osd_draw_data(&s.f, 1280, 720, (fpv_osd_style)style);
-        CHECK(dd && dd->list_count == 1 && dd->total_index_count >= (uint32_t)chars * 6, "OSD quads style %d", style);
+        // a quad per glyph, sampling its whole cell of the atlas
+        CHECK(dd && dd->list_count == 1 && dd->total_index_count == (uint32_t)chars * 6,
+              "OSD quads style %d (%u indices, %d glyphs)", style, dd ? dd->total_index_count : 0, chars);
         if (dd && dd->list_count) {
             const fpv_draw_list &l = dd->lists[0];
             CHECK(l.commands[0].texture_id == FPV_TEXTURE_OSD_FONT, "OSD texture id");
-            // font pixel by font pixel: each quad samples one texel's centre,
-            // so filtering never reaches a neighbouring glyph in the atlas
-            bool oneTexel = true;
-            for (uint32_t v = 0; v + 3 < l.vertex_count; v += 4)
-                for (int k = 1; k < 4; k++)
-                    oneTexel = oneTexel && l.vertices[v + k].uv[0] == l.vertices[v].uv[0] &&
-                               l.vertices[v + k].uv[1] == l.vertices[v].uv[1];
-            CHECK(oneTexel, "OSD quads each one font texel (style %d)", style);
+            bool wholeGlyph = true;
+            for (uint32_t v = 0; v + 3 < l.vertex_count; v += 4) {
+                const float du = (l.vertices[v + 2].uv[0] - l.vertices[v].uv[0]) * 192.0f;
+                const float dv = (l.vertices[v + 2].uv[1] - l.vertices[v].uv[1]) * 288.0f;
+                wholeGlyph = wholeGlyph && std::fabs(du - 12.0f) < 0.01f && std::fabs(dv - 18.0f) < 0.01f;
+            }
+            CHECK(wholeGlyph, "OSD quads each one whole glyph (style %d)", style);
         }
     }
     {

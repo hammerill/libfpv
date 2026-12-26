@@ -58,7 +58,7 @@
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
 #define LIBFPV_VERSION_MINOR 13
-#define LIBFPV_VERSION_PATCH 2
+#define LIBFPV_VERSION_PATCH 3
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -1917,11 +1917,10 @@ typedef enum fpv_osd_style {
  * height pixels at the aspect the goggles show it at, centred, so the OSD
  * keeps the proportions it has inside the video feed. Draw it with the
  * overlay renderer.
- *   Analog: textured with FPV_TEXTURE_OSD_FONT, a quad per run of font
- *   pixels, each one texel's colour, so nearest and bilinear filtering draw
- *   the font pixel for pixel alike; the viewport at the aspect the goggles
- *   show the camera's signal at (fpv_video_feed.display_aspect: 4:3, or 3:2
- *   for a 4:3 camera shown as a 720 x 480 DVR does).
+ *   Analog: a quad per glyph of FPV_TEXTURE_OSD_FONT; the viewport at the
+ *   aspect the goggles show the camera's signal at
+ *   (fpv_video_feed.display_aspect: 4:3, or 3:2 for a 4:3 camera shown as
+ *   a 720 x 480 DVR does).
  *   HD (osd_canvas_cols > 30): the goggles' 16:9 screen, a quad per glyph of
  *   FPV_TEXTURE_OSD_FONT_HD (see there; FPV_TEXTURE_OSD_FONT before the host
  *   asked for it). */

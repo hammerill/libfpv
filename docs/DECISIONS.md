@@ -3123,7 +3123,8 @@ path as the web (`LIBFPV_STATIC_BUILD`), with these differences:
   console one quad per glyph, its UVs and corners inset half a texel and
   half a font pixel, and returns the last mesh while the screen, the size
   and the style are unchanged; the desktop's per-pixel runs (crisp at any
-  scale) cost the vitaGL game a frame's worth of vertices. Betaflight
+  scale) cost the vitaGL game a frame's worth of vertices. (Since then
+  every platform draws a quad per glyph: the runs are gone.) Betaflight
   redraws the OSD at most every 0.4 s on the Vita (betaflight patch 0026,
   `SIMITL_OSD_MIN_INTERVAL_US`): the full redraw rate before D15b, which
   the 12 Hz default brought back to a core with no time to spare.

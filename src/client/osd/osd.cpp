@@ -259,24 +259,18 @@ static void pushQuad(DrawListStorage &l, float x0, float y0, float x1, float y1,
     l.indices.insert(l.indices.end(), q, q + 6);
 }
 
-const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, float height, bool runs) {
+const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, float height) {
     const int cols = std::clamp(c.cols, 1, FPV_OSD_MAX_COLS), rows = std::clamp(c.rows, 1, FPV_OSD_MAX_ROWS);
     const bool hd = cols > FPV_OSD_COLS;
     const int visible = hd ? rows : std::clamp(c.visibleRows, 1, std::min(rows, (int)FPV_OSD_ROWS));
-    // the HD font once the host has its texture (never for the CPU raster's runs)
-    const bool hdTexture = hd && m_hdTexture && hdOk() && !runs;
-#if defined(__vita__)
-    const bool glyphs = !runs;
-#else
-    const bool glyphs = hdTexture;
-#endif
+    // the HD font once the host has its texture
+    const bool hdTexture = hd && m_hdTexture && hdOk();
     // the cells, packed in rows of FPV_OSD_MAX_COLS for the key
     uint8_t cells[FPV_OSD_MAX_ROWS * FPV_OSD_MAX_COLS] = {};
     for (int r = 0; r < visible; r++) std::memcpy(cells + r * FPV_OSD_MAX_COLS, c.cells + r * c.stride, cols);
     if (m_data && m_key.width == width && m_key.height == height && m_key.aspect == c.aspect && m_key.cols == cols &&
         m_key.rows == rows && m_key.visibleRows == visible && m_key.ntscLines == c.ntscLines &&
-        m_key.linkWarning == c.linkWarning &&
-        m_key.glyphs == glyphs && m_key.hdTexture == hdTexture && std::memcmp(m_key.cells, cells, sizeof(cells)) == 0)
+        m_key.linkWarning == c.linkWarning && m_key.hdTexture == hdTexture && std::memcmp(m_key.cells, cells, sizeof(cells)) == 0)
         return m_data;
     m_data = nullptr;
     m_buffer.clear();
@@ -304,13 +298,8 @@ const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, floa
     const HdSize *size = hdTexture ? &hdSizeFor(ch) : nullptr;
     const float aw = size ? (float)m_hdW : (float)kAtlasW, ah = size ? (float)m_hdH : (float)kAtlasH;
     const int glyphW = size ? size->glyphW : kGlyphW, glyphH = size ? size->glyphH : kGlyphH;
-    // Each analog glyph goes in font pixel by font pixel, as the analog
-    // video renderers' OSD chip picture does: a quad per run of
-    // same-coloured font pixels in a glyph row, every vertex of it on the
-    // centre of one atlas texel, so any filtering (games sample the atlas
-    // bilinear) gives that texel's exact colour and never reaches into the
-    // neighbouring glyphs. HD glyphs are smooth: a quad per glyph.
-    const float fw = cw / kGlyphW, fh = ch / kGlyphH;
+    // A quad per glyph, sampling its whole cell of the atlas: cheap to draw
+    // on any renderer.
     for (int r = 0; r < visible; r++) {
         for (int col = 0; col < cols; col++) {
             uint8_t g = cells[r * FPV_OSD_MAX_COLS + col];
@@ -319,30 +308,10 @@ const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, floa
             float x0 = gx + col * cw, y0 = gy + r * ch + drop;
             float x1 = gx + (col + 1) * cw, y1 = gy + (r + 1) * ch + drop;
             int ax0 = size ? size->glyphX(g) : (g % 16) * glyphW, ay0 = size ? size->glyphY(g) : (g / 16) * glyphH;
-            if (glyphs) {
-                // the whole cell, the glyph's whole texels: bilinear
-                // filtering at its edge reaches only the slot's border,
-                // the same texels again, never a neighbouring glyph
-                pushQuad(l, x0, y0, x1, y1, ax0 / aw, ay0 / ah, (ax0 + glyphW) / aw, (ay0 + glyphH) / ah);
-                continue;
-            }
-            for (int py = 0; py < kGlyphH; py++) {
-                const uint8_t *row = &m_atlas[((size_t)(ay0 + py) * kAtlasW + ax0) * 4];
-                float top = y0 + py * fh, bottom = py + 1 == kGlyphH ? y1 : y0 + (py + 1) * fh;
-                for (int px = 0; px < kGlyphW;) {
-                    const uint8_t *s = row + px * 4;
-                    if (!s[3]) {
-                        px++;
-                        continue;
-                    }
-                    int end = px + 1;
-                    while (end < kGlyphW && std::memcmp(row + end * 4, s, 4) == 0) end++;
-                    float left = x0 + px * fw, right = end == kGlyphW ? x1 : x0 + end * fw;
-                    float u = (ax0 + px + 0.5f) / kAtlasW, v = (ay0 + py + 0.5f) / kAtlasH;
-                    pushQuad(l, left, top, right, bottom, u, v, u, v);
-                    px = end;
-                }
-            }
+            // the whole cell, the glyph's whole texels (an HD glyph's
+            // bilinear filtering at its edge reaches only the slot's border,
+            // the same texels again)
+            pushQuad(l, x0, y0, x1, y1, ax0 / aw, ay0 / ah, (ax0 + glyphW) / aw, (ay0 + glyphH) / ah);
         }
     }
     if (!l.indices.empty()) {
@@ -382,7 +351,6 @@ const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, floa
     m_key.visibleRows = visible;
     m_key.linkWarning = c.linkWarning;
     m_key.ntscLines = c.ntscLines;
-    m_key.glyphs = glyphs;
     m_key.hdTexture = hdTexture;
     m_data = dd;
     return dd;
@@ -436,24 +404,28 @@ void OsdRenderer::rasterize(const OsdCanvas &c, uint8_t *rgba, uint32_t width, u
         rasterizeLinkBar(c, rgba, width, height, stride);
         return;
     }
-    const fpv_draw_data *dd = drawData(c, (float)width, (float)height, true);
+    // the analog font (here an HD canvas never has the HD one): the glyph
+    // quads, each pixel whose centre lies inside one sampled nearest
+    const fpv_draw_data *dd = drawData(c, (float)width, (float)height);
     rasterizeLinkBar(c, rgba, width, height, stride);
     if (!dd->list_count) return;
     const fpv_draw_list &l = dd->lists[0];
-    // every run of font pixels (and, on an HD canvas without the HD font,
-    // every glyph's font pixel) is an axis-aligned quad of one texel's
-    // colour; it covers the pixels whose centres lie inside it, so
-    // neighbouring quads never overlap or leave gaps
     for (uint32_t q = 0; q + 3 < l.vertex_count; q += 4) {
         const fpv_draw_vertex &a = l.vertices[q], &cc = l.vertices[q + 2];
+        const float qw = cc.pos[0] - a.pos[0], qh = cc.pos[1] - a.pos[1];
+        if (qw <= 0 || qh <= 0) continue;
+        // the glyph's texels, so sampling stays inside it
+        const int gx0 = (int)std::lround(a.uv[0] * kAtlasW), gy0 = (int)std::lround(a.uv[1] * kAtlasH);
         int x0 = (int)std::ceil(a.pos[0] - 0.5f), y0 = (int)std::ceil(a.pos[1] - 0.5f);
         int x1 = (int)std::ceil(cc.pos[0] - 0.5f), y1 = (int)std::ceil(cc.pos[1] - 0.5f);
-        int ax = std::clamp((int)(a.uv[0] * kAtlasW), 0, kAtlasW - 1);
-        int ay = std::clamp((int)(a.uv[1] * kAtlasH), 0, kAtlasH - 1);
-        const uint8_t *s = &m_atlas[((size_t)ay * kAtlasW + ax) * 4];
-        for (int y = std::max(0, y0); y < std::min((int)height, y1); y++)
-            for (int x = std::max(0, x0); x < std::min((int)width, x1); x++)
-                std::memcpy(rgba + (size_t)y * stride + (size_t)x * 4, s, 4);
+        for (int y = std::max(0, y0); y < std::min((int)height, y1); y++) {
+            const int ty = std::clamp((int)((y + 0.5f - a.pos[1]) / qh * kGlyphH), 0, kGlyphH - 1);
+            for (int x = std::max(0, x0); x < std::min((int)width, x1); x++) {
+                const int tx = std::clamp((int)((x + 0.5f - a.pos[0]) / qw * kGlyphW), 0, kGlyphW - 1);
+                const uint8_t *s = &m_atlas[((size_t)(gy0 + ty) * kAtlasW + gx0 + tx) * 4];
+                if (s[3]) std::memcpy(rgba + (size_t)y * stride + (size_t)x * 4, s, 4);
+            }
+        }
     }
 }
 

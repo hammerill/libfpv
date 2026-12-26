@@ -149,8 +149,7 @@ lens that texture. Don't copy the back buffer into a texture with
 which stalls the CPU on the GPU every frame (the FPV view stuttered while
 other cameras ran smoothly).
 
-libfpv draws the OSD as one textured quad per glyph on the console (a
-desktop build draws pixel runs) and keeps the mesh while nothing on
+libfpv draws the OSD as one textured quad per glyph and keeps the mesh while nothing on
 screen changes, and Betaflight redraws it at most every 0.4 s, as it did
 on desktops before (D44). Draw `fpv_osd_draw_data`'s mesh as it comes.
 

@@ -68,13 +68,9 @@ public:
     // Quads for the canvas in a width x height target. The result is kept
     // while the canvas, size and font stay the same: Betaflight redraws its
     // OSD 12 times a second (osd_framerate_hz, as on the DVRs of real
-    // quads, D15), so a frame at the host's rate mostly gets the same
-    // thousands of quads back. (On the PS Vita, and always on an HD canvas,
-    // one quad per glyph, sampling its whole cell of the atlas: the font
-    // pixel runs are more than the console has to draw.)
-    const fpv_draw_data *drawData(const OsdCanvas &c, float width, float height) {
-        return drawData(c, width, height, false);
-    }
+    // quads, D15), so a frame at the host's rate mostly gets the
+    // same quads back: one per glyph, sampling its whole cell of the atlas.
+    const fpv_draw_data *drawData(const OsdCanvas &c, float width, float height);
     void rasterize(const OsdCanvas &c, uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride);
 
     // The canvas's box inside a width x height target: 16:9 for an HD
@@ -90,8 +86,6 @@ public:
     static uint32_t linkBarColor(uint32_t warning);
 
 private:
-    // runs: the font pixel runs whatever the platform (rasterize reads them)
-    const fpv_draw_data *drawData(const OsdCanvas &c, float width, float height, bool runs);
     void loadHdFont();
     void rasterizeLinkBar(const OsdCanvas &c, uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride);
 
@@ -112,7 +106,7 @@ private:
         float width, height, aspect;
         int cols, rows, visibleRows;
         uint32_t linkWarning;
-        bool ntscLines, glyphs, hdTexture;
+        bool ntscLines, hdTexture;
     } m_key{};
     const fpv_draw_data *m_data = nullptr;  // m_buffer holds it, built for m_key, while non-null
 };
