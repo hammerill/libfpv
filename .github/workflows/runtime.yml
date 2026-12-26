@@ -7,7 +7,9 @@
 # Web (web.yml) tags a new version as vX.Y.Z; that's all it does. A runtime
 # release is a manual action: run this workflow by hand on main. It builds
 # and tests, and with "publish" ticked publishes the GitHub release vX.Y.Z
-# when that tag exists and has no release yet. A version never released here
+# when that tag exists and has no release yet or only Web's pre-release
+# (which it fills in, takes out of pre-release and marks as the latest
+# release: the one mods use). A version never released here
 # has no runtime release, so later installers don't carry it either: the
 # earlier versions come only from the previous release's portable ZIP.
 #
@@ -23,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the release vX.Y.Z if its tag exists and has no release yet
+        description: Publish the release vX.Y.Z if its tag exists and has no release yet, or only a pre-release
         type: boolean
         default: false
 
@@ -60,7 +62,8 @@ jobs:
           # a tag from before the runtime existed (its commit has no installer script) is never released
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null &&
              git cat-file -e "$tag:tools/runtime/libfpv-runtime.iss" 2>/dev/null &&
-             ! gh release view "$tag" >/dev/null 2>&1 && [ "$WANT_PUBLISH" = true ]; then
+             [ "$(gh release view "$tag" --json isPrerelease --jq .isPrerelease 2>/dev/null || echo true)" = true ] &&
+             [ "$WANT_PUBLISH" = true ]; then
             publish=true
             ref="$(git rev-parse "$tag^{commit}")"    # the release is built from the tagged commit
           fi
@@ -491,5 +494,12 @@ jobs:
           > **Pending SignPath certificate**. This is a very new installer of the libfpv runtime, and the SignPath certificate still isn't there. SmartScreen might say "unknown publisher", VirusTotal might report false positives. Wait until a version signed with SignPath releases, or review the libfpv source code yourself.
           EOF
           fi
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "libfpv $VERSION" --notes-file notes.md dist/*
+          # Web made it a pre-release when it tagged it: fill that one in
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --title "libfpv $VERSION" \
+              --notes-file notes.md --prerelease=false --latest
+          else
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+              --title "libfpv $VERSION" --notes-file notes.md dist/*
+          fi

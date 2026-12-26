@@ -1,7 +1,9 @@
 # Builds examples/standalone for the web and deploys it to
 # https://libfpv.hammerill.com (docs/WEB.md) when a push to main carries a
 # new libfpv version (include/libfpv.h, tools/bump-version.sh), then tags
-# that commit vX.Y.Z. A version that already has its tag deploys nothing,
+# that commit vX.Y.Z and publishes it as a GitHub pre-release (no files: the
+# Runtime workflow turns it into a full release, runtime.yml). A version that
+# already has its tag deploys nothing,
 # so a README change doesn't redeploy. Running it by hand always deploys.
 # The tag is pushed only after a deploy that went through, so a failed or
 # cancelled run is retried by the next push. The VPS accepts the deploy key
@@ -209,8 +211,13 @@ jobs:
         if: needs.version.outputs.new == 'true'
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             tag -a "v$VERSION" -m "libfpv $VERSION"
           git push origin "v$VERSION"
+          # a pre-release until the Runtime workflow publishes it
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "libfpv $VERSION" \
+            --notes "Development version: no runtime installer or SDK. Mods use the latest release."
