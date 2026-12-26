@@ -1,10 +1,12 @@
 # libfpv - the client/server boundary (docs/DECISIONS.md, D37): the client
-# (src/client) and the shared code (src/shared) reach the simulation only
+# (src/client), the shared code (src/shared) and the bridge (src/bridge,
+# which uses only the public API) reach the simulation only
 # through the Server interface, so they never include Betaflight, SimITL or
 # the server's own headers. Their include roots already leave those out;
 # this also catches a path through third_party/ (the client's root for
 # Dear ImGui and nlohmann/json). Every client and shared file is also under
-# MIT as well as the GPL ("GPL-3.0-or-later OR MIT", LICENSE-MIT).
+# MIT as well as the GPL ("GPL-3.0-or-later OR MIT", LICENSE-MIT); so is
+# every bridge file.
 #
 #   cmake -DSRC=<libfpv source dir> -P tools/check-boundary.cmake
 #
@@ -21,7 +23,7 @@ set(_forbidden
   "^sim/")  # the server's and SimITL's; the client's view of the simulation is simapi/
 
 set(_problems "")
-foreach(_part client shared)
+foreach(_part client shared bridge)
   file(GLOB_RECURSE _files "${SRC}/src/${_part}/*.h" "${SRC}/src/${_part}/*.hpp"
        "${SRC}/src/${_part}/*.c" "${SRC}/src/${_part}/*.cpp")
   foreach(_file ${_files})

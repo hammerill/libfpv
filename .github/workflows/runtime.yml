@@ -1,6 +1,8 @@
 # Builds the libfpv runtime for Windows (docs/DECISIONS.md, D42): the 64-bit
-# libfpv-server.exe with its fonts and presets, the split-build libfpv.dll
-# for 32- and 64-bit games, and a per-user installer that holds this
+# libfpv-server.exe with its fonts and presets, libfpv-bridge.exe with the
+# 64-bit libfpv.dll it loads (for games whose mods can't load native code,
+# D62), the split-build libfpv.dll for 32- and 64-bit games, and a per-user
+# installer that holds this
 # version and the earlier ones mods still use (tools/runtime/libfpv-runtime.iss,
 # tools/runtime/earlier-versions.txt).
 #
@@ -120,10 +122,11 @@ jobs:
 
       - name: Stage
         run: |
-          # the runtime's version folder: the 64-bit server only
+          # the runtime's version folder: the 64-bit server, and the bridge
+          # with the libfpv.dll it loads
           rt="out/runtime/$VERSION"
           mkdir -p "$rt"
-          cp build/x86_64/libfpv-server.exe "$rt/"
+          cp build/x86_64/libfpv-server.exe build/x86_64/libfpv-bridge.exe build/x86_64/libfpv.dll "$rt/"
           cp -r build/x86_64/libfpv-fonts build/x86_64/libfpv-presets "$rt/"
           # what a mod ships: libfpv.dll, plus libfpv.def for MSVC's import library
           for pair in x86_64:win64 i686:win32; do
@@ -137,6 +140,7 @@ jobs:
             mkdir -p "$dir"
             cp "build/$arch/tests/fpv_tests.exe" "build/$arch/libfpv.dll" "$dir/"
           done
+          cp build/x86_64/tests/bridge_client.exe out/tests/x64/
           cp -r tests/diffs out/tests/diffs
           find out -maxdepth 3 | sort
 
@@ -183,8 +187,8 @@ jobs:
       # what SignPath's artifact configurations demand of the files it signs
       - name: Version info
         run: |
-          $files = Get-ChildItem -Recurse -Include libfpv.dll, libfpv-server.exe tests, runtime
-          if ($files.Count -ne 3) { Write-Error "expected 3 files, found $($files.Count)"; exit 1 }
+          $files = Get-ChildItem -Recurse -Include libfpv.dll, libfpv-server.exe, libfpv-bridge.exe tests, runtime
+          if ($files.Count -ne 5) { Write-Error "expected 5 files, found $($files.Count)"; exit 1 }
           foreach ($f in $files) {
             $name = "$($f.VersionInfo.ProductName)".Trim(); $version = "$($f.VersionInfo.ProductVersion)".Trim()
             Write-Output "$($f.FullName): $name $version"
@@ -197,6 +201,13 @@ jobs:
           Copy-Item -Recurse "runtime\$env:VERSION\*" tests\x64\
           Set-Location tests\x64
           .\fpv_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # The bridge from the runtime's folder, as a game's mod talks to it
+      # (tests/bridge_client.c): it starts the bridge on a free port.
+      - name: The bridge
+        run: |
+          .\tests\x64\bridge_client.exe "$PWD\runtime\$env:VERSION\libfpv-bridge.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: 32-bit client, 64-bit server
@@ -404,7 +415,8 @@ jobs:
           path: signed/installer
       - run: |
           $files = Get-ChildItem -Recurse -Include *.exe, *.dll signed
-          if ($files.Count -ne 4) { Write-Error "expected 4 signed files, found $($files.Count)"; exit 1 }
+          # the server, the bridge and its libfpv.dll, the two SDK DLLs, the installer
+          if ($files.Count -ne 6) { Write-Error "expected 6 signed files, found $($files.Count)"; exit 1 }
           $bad = $false; $trusted = $true
           foreach ($f in $files) {
             $sig = Get-AuthenticodeSignature $f.FullName
@@ -474,6 +486,7 @@ jobs:
 
           - \`libfpv-runtime-$VERSION-setup.exe\`: the libfpv runtime for Windows. Mods that don't ship
             libfpv-server need it; it holds every version from 1.13.0 on, so the newest one covers every mod built with one.
+            It also installs the libfpv bridge (in the Start menu), for mods of games that can't load native code.
           - \`libfpv-runtime-$VERSION-portable.zip\`: the same, to unpack into \`%LOCALAPPDATA%\\Programs\\libfpv\`.
           - \`libfpv-$VERSION-win64-split.zip\`, \`libfpv-$VERSION-win32-split.zip\`: the split-build
             \`libfpv.dll\` for 64- and 32-bit games, with \`libfpv.def\` and \`libfpv.h\`.

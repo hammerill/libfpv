@@ -14,9 +14,18 @@ rights needed):
   <version>\libfpv-server.exe   the simulation
   <version>\libfpv-fonts\       Betaflight's OSD fonts
   <version>\libfpv-presets\     the drones and parts libfpv ships
+  <version>\libfpv-bridge.exe   the libfpv bridge, with the libfpv.dll it loads
+                                (from the version that introduced it on)
+
+Some games don't let their mods load libfpv at all. Their mods talk to the
+libfpv bridge instead: start "libfpv bridge" from the Start menu before you
+play, and leave its window open. It waits for the game on 127.0.0.1 (your
+own PC only) and runs libfpv for it; close the window to stop it. A mod
+built for another libfpv version is handed to that version's bridge.
 
 Nothing runs in the background and nothing is downloaded: libfpv-server
-starts with the game that needs it and ends with it. To update, install
+starts with the game that needs it and ends with it, and the bridge runs
+only while you keep it open. To update, install
 the newest runtime: it includes every earlier version from 1.13.0 on. Uninstalling (in
 Windows' Settings > Apps) removes the libfpv folder above; your settings
 in %APPDATA%\libfpv stay.

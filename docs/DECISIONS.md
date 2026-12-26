@@ -384,6 +384,79 @@ Bundling stays the default, and it is still right for Nexus Mods,
 Thunderstore and GitHub, which accept the server. Default (in-process)
 builds don't use any of this.
 
+### D62. The libfpv bridge: libfpv for games whose mods can't load native code
+
+Some games sandbox their mods' scripts: no native library, no FFI function
+calls, only types and loopback sockets. One game's 0.40 update did exactly
+that (`ffi.load` denied, function `ffi.cdef`s rejected), and its
+integration ran libfpv in a companion program of its own, which the mod had
+to ship next to itself as an `.exe`. That kept it off the game's official
+mod repository, where every upload is reviewed and a mod must install by
+dropping its ZIP into the mods folder.
+
+**Decision.** `libfpv-bridge.exe` (`src/bridge/`) is that program, made
+generic and shipped in the runtime (D42), one per libfpv version next to
+`libfpv-server.exe`, with the 64-bit split `libfpv.dll` it loads. The
+player starts it from the Start menu entry the installer adds; the mod then
+holds only scripts. It serves one game at a time on `127.0.0.1:47610`
+(`include/libfpv_bridge.h`).
+
+* **Generic.** Nothing in it names a game (AGENTS.md). The game says hello
+  with what a native integration hard-codes: its coordinates, its About tab
+  (`host_*`), the init flags it may pass (lens, video feed, kamikaze), its
+  materials, its game controls, its overlay buttons, the standard keys it
+  handles itself, the kamikaze endings it supports, the wind floor and how
+  it wants the draw data. Presses come back as bits per entry it named.
+* **Built on the public API only**, like a game: it includes `libfpv.h`
+  and links `libfpv.dll`, so the license boundary (D37) holds, and
+  `tools/check-boundary.cmake` checks `src/bridge` as it checks the client.
+  It is `GPL-3.0-or-later OR MIT` like the client. Windows split builds only:
+  input, focus and sound are Win32 (`GetAsyncKeyState`, `waveOut`).
+* **Draw data for a scripting language.** A sandboxed script pays for every
+  call into the game's renderer (about 1 µs a call in the first game), so
+  axis-aligned quads go as one rect each (`FPV_BRIDGE_RECTS`) and the
+  analog OSD as one rect per character on a glyph atlas of the bridge's own
+  (`FPV_BRIDGE_OSD_GLYPHS`, texture id 4, after libfpv's 1 to 3). Textures
+  go as PNG files into a folder the game names, because a sandboxed game
+  loads textures from files; power-of-two widths can be padded
+  (`FPV_BRIDGE_PAD_POW2`) for a game that shrinks those at low texture
+  quality.
+* **Versions.** The wire structs, `fpv_frame` above all, are one version's
+  (as D42's server protocol). The game names its libfpv version and the
+  sizes of its types in the hello. A bridge of another version starts the
+  one in the runtime's folder for that version (`--port <free> --once`, an
+  inheritable event it sets once it listens) and replies with its port; the
+  game says hello again there. So the header, the hello's head (version and
+  sizes), the status and the magic, port and the two message types the
+  redirect uses are frozen. A `--once` bridge never redirects (no game is
+  passed on twice), and a dev build (`LIBFPV_DEV_RUNTIME`) never does
+  either, so it can't hand a game to a released runtime.
+* **Focus.** Keys and the mouse are read only while the game's window is in
+  front. The game's process is found from the connection itself
+  (`GetExtendedTcpTable`: the process whose local port is the peer's), so
+  the game sends no window or process name.
+* **What it may write**, since a signed program takes paths from a socket:
+  the texture folder must be absolute, its last folder named `libfpv`, not a
+  reparse point; it creates only that folder and its parent, and writes and
+  deletes only `tex*.png` there. Its log, the profile flag and CSV, and the
+  retime switch are in libfpv's shared data folder.
+* **One session per connection.** `fpv_global_init` at the hello,
+  `fpv_global_terminate` when the game disconnects, so the next game gets
+  its own coordinates and About tab. libfpv-server stays up across them
+  (D37), and Betaflight with it.
+* **Not started by the game.** The sandbox is there on purpose; a mod that
+  launched native code anyway (a URL scheme the runtime registers, a file
+  association) would get around it. Whether a game's publisher accepts
+  that is theirs to say, so the installer registers nothing of the kind.
+* **Tested** by `tests/bridge_client.c` (`bridge_protocol`, Windows split
+  builds and `runtime.yml`): the refused hellos (another version, other
+  types, a texture folder not named `libfpv`), then a flight with a
+  respawn, checking every frame's draw lists and the PNGs on disk.
+
+**Reversing it** means dropping `src/bridge`, the header, the test and the
+runtime's staging of the bridge; mods that use it go back to a program of
+their own.
+
 ## Simulation
 
 ### D3. SimITL coordinate frame

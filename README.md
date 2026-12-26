@@ -330,6 +330,10 @@ fpv_global_terminate();                       // on unload / exit
   for OpenGL 2.1 / ES 2.0 / WebGL 1 renderers.
 - `examples/standalone/main.cpp`: a complete integration, with a comment at
   the top listing every hook in order.
+- `include/libfpv_bridge.h` and `src/bridge/`: the libfpv bridge, for games
+  whose mods can't load native code (scripts in a sandbox): the mod talks
+  to `libfpv-bridge.exe` from the libfpv runtime over 127.0.0.1
+  (INTEGRATION.md, "Games that can't load native code: the bridge").
 - `docs/WEB.md`: compiling a game and its mod into a web page.
 - `docs/VITA.md`: libfpv in a PS Vita homebrew game.
 - `docs/PUBLISHING.md`: releasing a finished mod so players only download
@@ -339,16 +343,18 @@ fpv_global_terminate();                       // on unload / exit
 ## Repository layout
 
 ```
-include/      public C API (libfpv.h)
+include/      public C API (libfpv.h) and the bridge's protocol (libfpv_bridge.h)
 src/          library: client/ (C API, overlay, OSD, audio, input), server/ (simulation,
-              Betaflight glue), shared/ (presets, collision, links), web/ (browser runtime)
+              Betaflight glue), shared/ (presets, collision, links), web/ (browser runtime),
+              bridge/ (libfpv-bridge.exe, for sandboxed mods)
 assets/       presets and OSD fonts (embedded into the library at build time)
 patches/      patch series applied to the SimITL and Betaflight submodules
 third_party/  SimITL, Betaflight, libwebsockets, fmt, SDL, Dear ImGui, nlohmann/json, zstd
 examples/     fpv_minimal and fpv_standalone
 tests/        test suite and real-quad `diff all` fixtures
 cmake/        core build, file embedding, toolchains, symbol export lists
-tools/        patch series helper, version bump, WebAssembly symbol localizer
+tools/        patch series helper, version bump, WebAssembly symbol localizer, runtime
+              installer, the bridge's LuaJIT type generator
 ```
 
 ## License

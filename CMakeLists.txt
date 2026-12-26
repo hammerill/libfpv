@@ -478,6 +478,25 @@ if(LIBFPV_SPLIT_PROCESS)
   add_dependencies(fpv libfpv-server)
 endif()
 
+if(LIBFPV_SPLIT_PROCESS AND WIN32)
+  # libfpv-bridge: libfpv for games whose mods can't load native code, over
+  # 127.0.0.1 (include/libfpv_bridge.h, docs/INTEGRATION.md "Games that
+  # can't load native code: the bridge"). Part of the runtime, next to
+  # libfpv.dll and libfpv-server. Only libfpv's public API, like a game.
+  add_executable(libfpv-bridge src/bridge/main.c src/bridge/png_write.c src/bridge/libfpv-bridge.rc)
+  target_link_libraries(libfpv-bridge PRIVATE libfpv::fpv ws2_32 winmm iphlpapi shell32 ole32)
+  # the resource's version.rc and build_info_rc.h; the C code sees only include/
+  target_include_directories(libfpv-bridge PRIVATE
+    $<$<COMPILE_LANGUAGE:RC>:${LIBFPV_GEN_DIR};${PROJECT_SOURCE_DIR}/src/shared>)
+  add_dependencies(libfpv-bridge libfpv_build_info)
+  target_link_options(libfpv-bridge PRIVATE -static-libgcc)
+  if(LIBFPV_DEV_RUNTIME)
+    # never redirects a game to a released runtime's bridge
+    target_compile_definitions(libfpv-bridge PRIVATE LIBFPV_DEV_RUNTIME=1)
+  endif()
+  set_target_properties(libfpv-bridge PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${_fpv_dir})
+endif()
+
 if(LIBFPV_WITH_OVERLAY)
   set(IMGUI_DIR ${PROJECT_SOURCE_DIR}/third_party/imgui)
   target_sources(fpv PRIVATE

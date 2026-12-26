@@ -62,6 +62,12 @@ has the same name, two links never change:
   A mod that used to bundle the server also tells players to delete the
   old `libfpv-server.exe`, `libfpv-fonts/` and `libfpv-presets/`, which
   would win over the runtime.
+- **A mod that talks to the libfpv bridge** (INTEGRATION.md, "Games that
+  can't load native code: the bridge") ships no libfpv file at all, only
+  its scripts and the types it generated. Its install guide's first step
+  is the runtime, as above, and the second is starting "libfpv bridge"
+  from the Start menu before playing, leaving its window open. It's built
+  from a libfpv release's tag too.
 - **Ship libfpv's license** as `libfpv.LICENSE.txt` (see
   [Licensing](#licensing)).
 - **Don't bundle other people's tools** (ASI loaders, script hooks, mod

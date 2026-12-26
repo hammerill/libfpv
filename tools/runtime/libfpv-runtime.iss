@@ -10,6 +10,12 @@
 ; are installed. Each installer carries every version from 1.13.0 on, so the
 ; newest one covers every mod built with one.
 ;
+; Each version folder from the bridge's first release on also holds
+; libfpv-bridge.exe with the libfpv.dll it loads (docs/DECISIONS.md, D62),
+; for mods of games that can't load native code. The Start menu entry
+; "libfpv bridge" (and the desktop one, if ticked) starts this version's;
+; it starts another version's bridge itself when a game asks for one.
+;
 ; Per-user, no administrator rights. Installing a newer one over an older
 ; one adds the new version folders and leaves the others; uninstalling
 ; removes the whole libfpv folder. Player settings live in %APPDATA%\libfpv
@@ -66,6 +72,14 @@ RestartApplications=no
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "README.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+
+[Tasks]
+Name: "desktopicon"; Description: "A desktop shortcut to the libfpv bridge"; Flags: unchecked
+
+[Icons]
+; The player starts it before a game whose mod needs it: the mod can't.
+Name: "{autoprograms}\libfpv bridge"; Filename: "{app}\{#AppVersion}\libfpv-bridge.exe"; WorkingDir: "{app}\{#AppVersion}"; Comment: "libfpv for games whose mods can't load it themselves: leave it open while you play"
+Name: "{autodesktop}\libfpv bridge"; Filename: "{app}\{#AppVersion}\libfpv-bridge.exe"; WorkingDir: "{app}\{#AppVersion}"; Tasks: desktopicon
 
 [UninstallDelete]
 ; the version folders of every runtime installed over this one

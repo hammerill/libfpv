@@ -91,3 +91,15 @@ add_test(NAME fpv_time_on_sticks_tests COMMAND fpv_time_on_sticks_tests)
 # server's headers (docs/DECISIONS.md, D37).
 add_test(NAME license_boundary
   COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -P ${PROJECT_SOURCE_DIR}/tools/check-boundary.cmake)
+
+# libfpv-bridge as a game's mod uses it (tests/bridge_client.c): refused
+# hellos, then a flight. Windows split builds, where the bridge is built.
+if(TARGET libfpv-bridge)
+  add_executable(bridge_client bridge_client.c)
+  target_include_directories(bridge_client PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(bridge_client PRIVATE ws2_32)
+  target_link_options(bridge_client PRIVATE -static-libgcc)
+  add_dependencies(bridge_client libfpv-bridge)
+  add_test(NAME bridge_protocol COMMAND bridge_client $<TARGET_FILE:libfpv-bridge>)
+  set_tests_properties(bridge_protocol PROPERTIES TIMEOUT 120)
+endif()

@@ -1921,6 +1921,86 @@ What changes for the game:
   same amount per step: the test suite, which steps a lot of simulated
   time, runs about four times slower.
 
+## Games that can't load native code: the bridge
+
+Some games sandbox their mods: the scripts can't load a native library or
+call C functions (LuaJIT with `ffi.load` disabled and function `ffi.cdef`s
+refused, say), but they can open a TCP socket to `127.0.0.1`. For those,
+libfpv runs in **`libfpv-bridge.exe`**, a program of the libfpv runtime
+(Windows), and the mod talks to it. The mod then ships no binaries at all:
+the player installs the runtime and starts "libfpv bridge" from the Start
+menu before playing (the mod can't start it). beamng-fpv is built this way.
+
+Everything is in [`include/libfpv_bridge.h`](../include/libfpv_bridge.h):
+the messages, what each field means, and the order. In short, the mod:
+
+1. **Connects to `127.0.0.1:47610`** without blocking the game (a refused
+   connection on Windows can take a second), and keeps retrying every few
+   seconds while it isn't there. Tell the player once that the bridge isn't
+   running, and how to start it.
+2. **Says hello** (`fpv_bridge_hello`): the libfpv version its types are
+   from and their sizes, then what a native integration would pass to
+   libfpv itself: `coords`, the About tab's `host_*`, the `FPV_INIT_*`
+   flags it uses, its materials, its game controls (`fpv_controls_set`),
+   its overlay buttons (`fpv_overlay_set_action`), the standard keys it
+   handles itself (F7, F...), and where to write the textures. The reply
+   is an `fpv_bridge_status`:
+   - `result` 0: go on.
+   - `redirect_port` non-zero: this bridge is another libfpv version's.
+     It started the one for yours; close the connection and say hello
+     again on that port.
+   - an error: `message` is meant for the player as it is ("this mod needs
+     the libfpv runtime X.Y.Z or newer: install it from ...").
+3. **Sends a tick every rendered frame** (`fpv_bridge_tick`): dt, the
+   viewport, the view, the game's state (paused, wind, water, the pilot
+   and listener), its raycast hits around the drone and its moving objects
+   (boxes, or meshes sent once with `FPV_BRIDGE_MESH`). The reply
+   (`fpv_bridge_frame`) has `fpv_frame` (the cameras, the drone's pose,
+   everything a native integration reads), the presses of its keys,
+   controls and buttons, and the draw lists for the OSD and the overlay.
+   Draw them with the game's 2D renderer, with the PNGs the bridge writes
+   into `texture_dir` as textures (`tex<id>_<revision>.png`, a new name
+   for every revision).
+4. **Creates and removes the drone** with `FPV_BRIDGE_START`,
+   `FPV_BRIDGE_RESPAWN` and `FPV_BRIDGE_STOP`.
+
+The rest of this document applies as it is: the bridge only moves the
+calls into another process. What it does by itself:
+
+- **Input.** It reads the keyboard and mouse while the game's window is in
+  front (it finds the game's process from the connection), radios and
+  gamepads always. Stop the game's own use of the keys while the overlay
+  wants input (`FPV_BRIDGE_FRAME_OVERLAY_WANTS_INPUT`) and in flight.
+- **Sound.** The drone's sound plays from the bridge through Windows'
+  default output, not through the game's audio.
+- **Collision.** libfpv's rays are answered from the hits the game sends
+  with each tick, one frame late: cast a fan of rays around the drone (and
+  along its velocity) every frame.
+- **Retiming.** It moves the pose from the wall time onto the game's own
+  frame clock (the sum of the ticks' dt), so the picture doesn't judder
+  when the game's frames are uneven.
+
+**Types for a scripting language.** All structs are plain C without
+pointers, laid out as on Windows x64. For LuaJIT,
+`tools/bridge/gen_luajit_cdef.py` writes them as a module of `ffi.cdef`
+types only, which a sandbox that refuses functions accepts. Generate it
+from the headers of the libfpv release you build against, and fill
+`hello.sizes` with `ffi.sizeof` of the same types. Take enum values from
+the module's `const` table (`const.FPV_INIT_VIDEO_FEED`), not from
+`tonumber(ffi.cast('enum ...', 'NAME'))`: stock LuaJIT converts the name,
+BeamNG 0.41's gives nil.
+
+**Build from a release.** As for [split builds that use the
+runtime](#split-builds-the-simulation-in-its-own-process), the bridge of a
+version exists only once that version's runtime is released. Develop with a
+dev build (`-DLIBFPV_DEV_RUNTIME=ON`): it builds `libfpv-bridge.exe` too;
+copy it with `libfpv.dll`, the server, fonts and presets into
+`%LOCALAPPDATA%\Programs\libfpv-dev\` and start it from there. A dev bridge
+serves only its own checkout's version and never redirects.
+
+`tests/bridge_client.c` is a complete client in C (the `bridge_protocol`
+test).
+
 ## Seeing the collision
 
 F8 > Camera & sound > "Show collision" shows what libfpv collides the drone

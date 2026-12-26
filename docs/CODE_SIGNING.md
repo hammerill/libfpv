@@ -12,6 +12,8 @@ this repository's public source:
 
 - the libfpv runtime installer (`libfpv-runtime-<version>-setup.exe`);
 - `libfpv-server.exe`, inside the installer and the runtime's portable ZIP;
+- `libfpv-bridge.exe` and the `libfpv.dll` beside it, inside the installer
+  and the runtime's portable ZIP;
 - the split-build `libfpv.dll` (`libfpv-<version>-win64-split.zip`,
   `libfpv-<version>-win32-split.zip`).
 
@@ -31,4 +33,6 @@ This program will not transfer any information to other networked systems
 unless specifically requested by the user or the person installing or
 operating it. libfpv-server talks only to the game's own process, over the
 loopback interface (127.0.0.1), and serves the Betaflight Configurator on
-that same address.
+that same address. libfpv-bridge, which the player starts from the Start
+menu, listens only on that same address, for the game on the same PC, and
+sends nothing anywhere else.
