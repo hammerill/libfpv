@@ -31,7 +31,7 @@ engine or mod loader.
 
 ## Supporters
 
-Here goes the list of my supporters on [Patreon](https://patreon.com/Hammerill):
+Here goes the list of my supporters on [Patreon](https://patreon.com/Hammerill) (€1 / month tier):
 
 <!-- supporters -->
 _None for now. You can become the first one!_
