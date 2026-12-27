@@ -358,6 +358,8 @@ void main() {
   o = vec4(col, 1.0);
 })";
 
+#include "car.h"
+
 // --- input mapping ----------------------------------------------------------------------
 
 // Scancodes, not keycodes: libfpv's letter keys are physical positions (W/A/S/D
@@ -650,6 +652,7 @@ int main(int argc, char **argv) {
     // the ending chosen on the command line (-1 = the player's, F8 > Kamikaze)
     int argView = -1, argThen = -1;
     float argDuration = -1;
+    std::string carOpen;  // --car-open: the car's parts open at the start (their keys)
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto nextArg = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -669,6 +672,7 @@ int main(int argc, char **argv) {
         else if (a == "--view") argView = nextArg() == "cutscene" ? FPV_KAMIKAZE_VIEW_CUTSCENE : FPV_KAMIKAZE_VIEW_SIGNAL_LOST;
         else if (a == "--then") argThen = nextArg() == "respawn" ? FPV_KAMIKAZE_THEN_RESPAWN : FPV_KAMIKAZE_THEN_NOTHING;
         else if (a == "--duration") argDuration = (float)std::atof(nextArg().c_str());
+        else if (a == "--car-open") carOpen = nextArg();
         else if (a == "--camera") {
             std::string c = nextArg();
             camMode = c == "chase" ? 1 : c == "los" ? 2 : 0;
@@ -746,8 +750,23 @@ int main(int argc, char **argv) {
     Mesh level;
     buildLevel(level);
     level.upload();
-    fpv_mesh lm = level.collision();
-    fpv_static_surfaces_load(&lm, 1);
+    // the car (docs/models/clio3), parked by the spawn, nose away from it
+    Car car;
+#if defined(__EMSCRIPTEN__)
+    std::string carPath = "/clio3.glb";  // embedded in the page
+#else
+    std::string carPath = std::string(SDL_GetBasePath() ? SDL_GetBasePath() : "") + "clio3.glb";  // copied by the build
+#endif
+    if (car.load(carPath)) {
+        car.placement = mul(translate({-5.5f, 0, -7}), rotY(3.14159265f + 0.3f));
+        car.initRenderer(kGlslVersion);
+        for (char c : carOpen) car.key(c);
+        for (Car::Node &n : car.nodes) n.value = n.target;
+    }
+    std::vector<fpv_mesh> statics{level.collision()};
+    car.createCollision(statics);
+    fpv_static_surfaces_load(statics.data(), (uint32_t)statics.size());
+    const uint32_t kCarTag = 0x43415220u;  // "CAR ": its parts' openings, for replays
     Mesh platform;
     platform.box({0, 0, 0}, {2.0f, 0.15f, 2.0f}, 0, {0.2f, 0.45f, 0.9f});
     platform.upload();
@@ -934,12 +953,16 @@ int main(int argc, char **argv) {
                     }
                     break;
                 }
+                // asked before fpv_input_key: Esc closes the overlay in that
+                // call, and the same press must not then quit the game too
+                bool overlayInput = fpv_overlay_wants_input();
                 if (k != FPV_KEY_NONE && !e.key.repeat) fpv_input_key(k, down);
-                if (down && !fpv_overlay_wants_input()) {  // the game's own keys
+                if (down && !overlayInput) {  // the game's own keys
 #if !defined(__EMSCRIPTEN__)
                     if (e.key.key == SDLK_ESCAPE) running = false;  // a web page has nothing to quit
 #endif
                     if (e.key.key == SDLK_V) camMode = (camMode + 1) % 3;
+                    if (k >= '0' && k <= '9' && !e.key.repeat) car.key(k);  // the car's doors and windows
                     if (e.key.key == SDLK_R) {
                         respawn();  // also during the ending view: it cancels the timer
                     }
@@ -1011,6 +1034,11 @@ int main(int argc, char **argv) {
             fpv_surface_object_move(platformId, &pt);
             // the game's own state goes into the recording with the frame
             fpv_record_host_data(kPlatformTag, &pt.position[1], sizeof(float));
+            // the car's doors and windows as they open, moved before the tick
+            car.update(dt);
+            std::vector<float> open;
+            for (const Car::Node &n : car.nodes) open.push_back(n.value);
+            if (!open.empty()) fpv_record_host_data(kCarTag, open.data(), (uint32_t)(open.size() * sizeof(float)));
         }
 
         // 4. tick
@@ -1039,6 +1067,12 @@ int main(int argc, char **argv) {
             // a replay: the drone as recorded; the platform as it was then
             float y;
             if (fpv_replay_host_data(nullptr, 0, kPlatformTag, &y, sizeof y) == sizeof y) platformY = y;
+            std::vector<float> open(car.nodes.size());
+            if (!open.empty() && fpv_replay_host_data(nullptr, 0, kCarTag, open.data(), (uint32_t)(open.size() * sizeof(float))) ==
+                                     open.size() * sizeof(float)) {
+                for (size_t i = 0; i < open.size(); i++) car.nodes[i].value = open[i];
+                car.update(0);
+            }
         }
         for (int i = 0; i < 4; i++)
             propAngle[i] += frame.motors[i].rpm / 60.0 * 6.2831853 * dt * frame.motors[i].spin_direction;
@@ -1226,6 +1260,8 @@ int main(int argc, char **argv) {
             }
             glUniform3f(locTint, 1, 1, 1);
         }
+
+        car.draw(viewProj, {cam.position[0], cam.position[1], cam.position[2]});
 
         // post-process to the window
         glBindFramebuffer(GL_FRAMEBUFFER, 0);

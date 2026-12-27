@@ -349,7 +349,7 @@ src/          library: client/ (C API, overlay, OSD, audio, input), server/ (sim
               bridge/ (libfpv-bridge.exe, for sandboxed mods)
 assets/       presets and OSD fonts (embedded into the library at build time)
 patches/      patch series applied to the SimITL and Betaflight submodules
-third_party/  SimITL, Betaflight, libwebsockets, fmt, SDL, Dear ImGui, nlohmann/json, zstd
+third_party/  SimITL, Betaflight, libwebsockets, fmt, SDL, Dear ImGui, nlohmann/json, stb_image, zstd
 examples/     fpv_minimal and fpv_standalone
 tests/        test suite and real-quad `diff all` fixtures
 cmake/        core build, file embedding, toolchains, symbol export lists

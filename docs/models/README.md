@@ -52,6 +52,49 @@ mirrored model fails the build.
   No textures, so a converter only needs one small texture per colour if
   the engine requires textures.
 
+## Other models
+
+| Model | What it is | Files |
+|---|---|---|
+| `clio3` | The Hammerill's car: a white 2008 Renault Clio 3 phase 1, 5 doors, TCe 1.2, reconstructed from two 4K60 orbit videos (doors closed, doors open). Each door, window and the tailgate opens; full cabin; real hubcaps and texture; the licence plates' characters are blanked (the F/EU band and the "17" stay). fpv_standalone shows it next to the spawn. | [clio3/](clio3/) |
+
+`clio3/clio3.glb` is a single glTF binary in the same frame as the drones
+(metres, +Z nose, +Y up, +X left), its origin on the ground under the
+car's centre. Its parts are nodes, and what moves says so in the node's
+`extras` (read by `examples/standalone/car.h`):
+
+- `{"part": "door", "axis": [x,y,z], "open_deg": a, "seconds": t, "key": k}`
+  turns about the node's origin (the hinge) around `axis`: the four doors
+  (keys 1 to 4: front left, front right, rear left, rear right) and the
+  tailgate (key 5, hinged at the roof).
+- `{"part": "window", "travel": [x,y,z], "seconds": t, "key": k}` slides by
+  `travel` inside its door, its parent node (keys 6 to 9, same order).
+- `{"collision_mesh": n}`: collide with mesh `n` (a lighter, untextured
+  copy) instead of the drawn one. Every node without `part` is the body,
+  static.
+
+Glass is `alphaMode: BLEND`. The asset's `extras` hold the id, the
+description and the key map.
+
+The scale is fixed by the wheelbase (2,575 mm); measured on the model:
+length 4.01 m, height 1.49 m, track 1.47 m, tyres 165/65 R15. The underside
+was never filmed: it's a flat floor at the usual ground clearance.
+Two parts the camera only saw badly are modelled instead: the door mirrors
+(their glass faces backwards, so the reconstruction made a lump; they are
+black housings with glass, sized from the reconstruction) and the roof's
+shape and paint (filmed only at grazing angles from hand height; it is a
+smooth surface fitted to the reconstruction, painted its own average colour,
+with the antenna base kept).
+
+`clio3/pipeline/` holds the scripts that made it, for when it is reshot:
+COLMAP (`sfm.py`), a Gaussian splat trained with Brush for the silhouettes
+(`splat_masks.py`), the visual hull and Poisson surface (`carve.py`,
+`compose_body.py`), the texture baked from the frames (`bake.py`), then
+`build_model.py` cuts the doors and glass, adds the cabin and wheels and
+writes the .glb. `ab.py` checks it against video frames through the
+iPhone's lens model. They expect the working folder `data/clio3-recon/`
+(git-ignored), which holds the frames and intermediate files.
+
 ## Converting for a game
 
 The importer's axis settings are where models go wrong

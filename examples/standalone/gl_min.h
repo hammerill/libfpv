@@ -52,6 +52,8 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_NEAREST 0x2600
 #define GL_LINEAR 0x2601
 #define GL_CLAMP_TO_EDGE 0x812F
+#define GL_REPEAT 0x2901
+#define GL_LINEAR_MIPMAP_LINEAR 0x2703
 #define GL_RGBA 0x1908
 #define GL_RGBA8 0x8058
 #define GL_RGB 0x1907
@@ -82,6 +84,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glDisable, (GLenum))                                                                                \
     X(GLboolean, glIsEnabled, (GLenum))                                                                         \
     X(void, glDepthFunc, (GLenum))                                                                              \
+    X(void, glDepthMask, (GLboolean))                                                                           \
     X(void, glViewport, (GLint, GLint, GLsizei, GLsizei))                                                       \
     X(void, glScissor, (GLint, GLint, GLsizei, GLsizei))                                                        \
     X(void, glGetIntegerv, (GLenum, GLint *))                                                                   \
@@ -94,6 +97,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glActiveTexture, (GLenum))                                                                          \
     X(void, glTexParameteri, (GLenum, GLenum, GLint))                                                           \
     X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *))        \
+    X(void, glGenerateMipmap, (GLenum))                                                                         \
     X(GLuint, glCreateShader, (GLenum))                                                                         \
     X(void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *))                            \
     X(void, glCompileShader, (GLuint))                                                                          \
