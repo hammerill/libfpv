@@ -89,6 +89,13 @@ StateInit toStateInit(const PhysicsParams &p) {
     s.quadInvInertia = toVec3F(p.quadInvInertia);
     s.maxVoltageSag = p.maxVoltageSag;
     s.batInternalResistance = p.batInternalResistance;
+    s.batVoltageCurvePoints = 0;
+    for (const auto &pt : p.batVoltageCurve) {
+        if (s.batVoltageCurvePoints >= StateInit::BAT_VOLTAGE_CURVE_MAX) break;
+        s.batVoltageCurve[s.batVoltageCurvePoints][0] = pt[0];
+        s.batVoltageCurve[s.batVoltageCurvePoints][1] = pt[1];
+        s.batVoltageCurvePoints++;
+    }
     s.quadBatCellCount = p.quadBatCellCount;
     s.quadBatCapacityCharged = p.quadBatCapacityCharged;
     s.quadBatCapacity = p.quadBatCapacity;

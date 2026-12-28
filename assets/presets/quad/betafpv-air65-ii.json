@@ -3,16 +3,16 @@
     "name": "BetaFPV Air65 II Freestyle",
     "fileName": "betafpv-air65-ii",
     "buildIn": true,
-    "description": "BetaFPV Air65 II Freestyle: 65 mm 1S brushless whoop with 0702 25000kV motors, Gemfan 1219S props, a C03 camera (1200TVL, 4:3) and the Matrix 1S AIO's analog VTX at 25 mW, on a LAVA II 1S 320mAh. 17.8 g dry, 26 g ready to fly, about 4:1 thrust to weight with its ducts. Calibrated against a pilot's own Air65 II: blackbox logs and goggle DVR of indoor flights.",
+    "description": "BetaFPV Air65 II Freestyle: 65 mm 1S brushless whoop with 0702 25000kV motors, Gemfan 1219S props, a C03 camera (1200TVL, 4:3) and the Matrix 1S AIO's analog VTX at 25 mW, on a LAVA II 1S 320mAh. 17.8 g dry, 26 g ready to fly, about 4:1 thrust to weight with its ducts. Calibrated against a pilot's own Air65 II: blackbox logs and goggle DVR of indoor flights, then trained on two outdoor sessions (blackbox, DVR and the pilot's audio) replayed whole in libfpv; its drag comes from four batteries flown around a car whose place in every frame gives the quad's path.",
     "frameDragArea": {
         "x": 0.0022,
         "y": 0.0045,
         "z": 0.0022
     },
-    "frameDragConstant": 1.2,
-    "rotorDragFactor": 1.0,
+    "frameDragConstant": 0.67,
+    "rotorDragFactor": 0.62,
     "ductThrustGain": 0.3,
-    "electronicsPower": 2.0,
+    "electronicsPower": 3.9,
     "mass": 0.0111,
     "invInertia": {
         "x": 83000.0,

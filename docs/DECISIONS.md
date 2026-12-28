@@ -120,6 +120,9 @@ for v1.
 * `0031-dshot-motors.patch`: DShot ESCs for the simITL target. The rpm
   telemetry of `0021` only comes back with bidirectional DShot
   (`dshot_bidir = ON`), as from real ESCs (D48).
+* `0034-battery-voltage-curve.patch`: `StateInit::batVoltageCurve`, a
+  pack's own open-circuit curve from its preset (`"voltageCurve"`), and the
+  electronics' current capped at 2.5 V a cell (D63).
 
 ### D37. Client, server and shared code
 
@@ -3736,3 +3739,135 @@ integration.
   overwritten.
 - `fpv_tests` sets `LIBFPV_DATA_DIR` to its own folder, so test flights
   never reach the player's file.
+
+### D63. Air65 II trained on whole outdoor sessions
+
+D38 calibrated the Air65 II on indoor blackbox logs alone. Two outdoor
+sessions (2026-12-26 and -27: 13 flights, 10.5 minutes of blackbox, goggle
+DVR, the pilot's audio on the second day) were synced (`docs/SESSIONS.md`)
+and every log of every battery replayed whole in libfpv
+(`tools/sessions/training`, "Physics training" in `docs/SESSIONS.md`).
+
+**The replay.** A harness flies the logged sticks (rcCommand turned back
+into channels) through the public API, the quad's own tune being the
+preset's. Lava FPV's method, adapted to a quad with no GPS: wherever the
+real quad rests, the simulated one is put down in the same attitude; once
+a second in calm flight its attitude is set to the real one (the gyro
+integrated from each rest) and it keeps its own velocity. With no ground in
+the way, its height where the real quad lands is the whole hop's error in
+vertical force.
+
+**What the shipped preset did.** On the same sticks its motors spun 12-22 %
+faster than the real ones, its pack read 0.12-0.39 V high and drew 1-2 A
+more, and it was 60-250 m above the spot where the real quad landed. Most
+of it was the battery: fed the measured voltage, the old motor model was
+only 2 % fast (offline fit below).
+
+**What changed** (each fitted to every sample of every flight; the
+defective pack of the 27th, which browned out, only where its measured
+voltage is the input):
+
+* Pack (LAVA II 1S): a battery preset can now carry its own open-circuit
+  curve, `"voltageCurve": [[share used, volts per cell], ...]` (SimITL
+  `0034`; SimITL's one generic curve sits 0.2 V over this pack all the way
+  down). 57 mOhm (was 45). Starts at its curve's full point
+  (`batCapacityCharged` = capacity). Voltage error over six whole
+  discharges: 0.04 V RMS (was 0.24 V, all of it bias).
+* Motor (0702): 26900 kV, 0.41 Ohm, 0.135 A (was 25000, 0.226, 0.25),
+  with prop torque factor 0.00493 and rotor inertia 1.31e-8 kg m² (were
+  0.0065 and 2.2e-8). Pack current error 0.9 A RMS, no bias (was 1.7 A,
+  +0.6 A).
+* Electronics: 3.9 W (was 2): the logs draw 0.55-0.9 A disarmed, more with
+  the VTX at 100 mW.
+* Prop thrust: unchanged here, raised later with the drag (below). With the
+  above, the replays' hops balance to 0.04 % of the weight (7 hops, 6-100 s
+  each).
+* Inertia: unchanged (D38's flip fit). A torque-against-angular-acceleration
+  fit over outdoor flight is too noisy (r 0.2-0.4), and scaling the
+  inertia 0.5-2x moves the replays' rate tracking by under 1 deg/s.
+* SimITL `0034` also caps the electronics' current at 2.5 V a cell: an
+  emptied pack (the old preset, replaying the 27th's longest battery) drew
+  90 A through `electronicsPower / volts`.
+
+**After.** rpm within 1-3.5 % of the real motors on every battery (RMS
+about 10 %, mostly the real quad's unequal motors: fitted free, this
+quad's four differ by -14 % to +15 % in effective kV), voltage within
+0.03 V, current within 0.2 A, and the landings within 7-22 m of the
+ground over hops of up to 100 s.
+
+**Not identifiable from these data.** The frame drag and the wind: only
+the distance from the pilot is known (from the audio), the replay's
+heading drifts from the real one, and a fitted wind made the distance
+match worse. A position reference (GPS, or DVR frames matched to the
+mapped field) is the next step.
+
+**Checked against a real path (2026-12-28).** One battery of the 27th was
+placed around the pilot's car to a few centimetres (`docs/SESSIONS.md`,
+"Points on the car") and replayed Lava's way, everything reset each second.
+26 of 33 binned metrics are within 10 %.
+
+**Drag, thrust and torque from four batteries (2026-12-28).** Three more
+batteries placed the same way, fitted together, one wind per battery, moments
+where the car's outline didn't fit the picture left out (`car_outline.py`):
+`frameDragConstant` 0.67 (was 1.2), `rotorDragFactor` 0.62 (1.0),
+`propThrustFactor.z` 0.167 (0.1506), `propTorqueFactor` 0.00507 (0.00493).
+On each battery left out of its own fit, the median drift after 1 s goes from
+0.55 to 0.51 m, 0.49 to 0.38, 0.75 to 0.49 and 1.02 to 0.51, and the worst
+tenth shrinks on all four. Bins within 10 %: 28 of 32 before and after. Better:
+sideways acceleration at 35-60 degrees of tilt (-14 to -4 %); worse: at 5-15
+(+5 to +27 %, under 0.1 m/s2) and 15-25 (+3 to +15 %). Refitted after the pilot reviewed the outlines, the four values
+move less than their spread between batteries. The
+accelerometer still feels less sideways drag than this (-0.62 against
+-0.93 m/s2 per m/s; -1.33 before). The whole-flight hops above still balance
+(0.15 % of the weight), with rpm within 2.5 % on every healthy pack. They
+balance as well with the old thrust and the new drag (-0.1 %), so the thrust
+rests on the four placed batteries. One quad on one December day.
+
+The D63 presets, before these four values, reach just under 20 km/h 0.25 s into a punch and fly hard for
+96 s, under the tests' old limits (20 km/h, 110 s). The logs side with the
+presets, but a cold December pack sags more than a warm one, so the
+maintainer had `flight_realism` and `battery_endurance` accept both: from
+18 km/h, and 90 to 165 s.
+
+### D64. A camera's real lens, measured
+
+The generic fisheye (a 100 degree vertical field and the slider's 0.5)
+drew a direction 21 px RMS away from where the Air65 II's real camera puts
+it, in a 720 x 480 picture. The C03's lens is now in its preset, measured on
+a pilot's goggle DVR: 416 points and about 9500 edges of a car of known
+shape in 27 frames, solved with every frame's pose (`docs/SESSIONS.md`).
+The angle from the axis is `r (1 - 0.176 r^2 + 0.0501 r^4)`, r in units of
+0.408 picture widths: 119 x 89.5 degrees, 148 corner to corner (the maker's
+"160" is the bare lens). Solved on either half of the frames, the fields
+agree within 2 degrees. The picture is 1.40:1, not 4:3.
+
+* **Same post-process.** `"lens": {renderFovYDeg, k1, k2}` in the camera's
+  JSON are that curve fitted with the two coefficients every game already
+  draws: 4 px RMS, 14 px in the very corners. A third would fit better and
+  need every game rebuilt.
+* **On by default, only with "Camera resolution and aspect".** The centre
+  is magnified 1.9 times, which a 720 x 480 raster hides and a sharp
+  full-screen picture wouldn't. Without the video feed, with that option or
+  "Real camera lens" off, or for a camera nobody measured, the generic
+  lens stays. `fpv_camera_set_fov` turns the real lens off, 0 back on.
+* The real optical axis sits 2.6 % right of the picture's centre and 1.5 %
+  above it: this one camera's assembly, so it's left out.
+* `CameraSettings` crosses the wire: protocol version 8.
+
+### D65. The PID profile for the pack's cells, and its repair
+
+The Air65 II's tune has `auto_profile_cell_count = 1` on PID profile 0: when
+Betaflight counts the battery's cells it goes to the profile made for them.
+libfpv ran the new quad's Betaflight for a moment before giving it the new
+battery, so it counted the previous quad's: after a 5-inch, Betaflight went to
+profile 1, untouched defaults whose count of 0 means "stay", and never came
+back. On a new install, picking the Air65 II was enough to fly it on default
+PIDs, and it was saved.
+
+* `SimServer::activateEepromFor` applies the preset before
+  `warmUpBetaflight()`.
+* **Repair, once per EEPROM** (`pid-profile-7`, `pidProfileRepair`): if the
+  selected profile has no setting of its own and the preset's profile for this
+  cell count is still in the EEPROM, select that one. A profile the player
+  changed anything in, or one without the preset's cell count, is left alone.
+* The `pid_profile_cells` test covers both.

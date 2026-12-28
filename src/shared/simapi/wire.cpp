@@ -12,7 +12,7 @@ namespace fpv {
 namespace wire {
 
 std::string protocolId() {
-    std::string id = "libfpv-wire 7 " LIBFPV_VERSION_STRING;
+    std::string id = "libfpv-wire 8 " LIBFPV_VERSION_STRING;
 #if defined(LIBFPV_DEV_RUNTIME)
     // A development build keeps the version of the release it follows, and
     // its messages may differ from that release's: only the server of the
@@ -55,11 +55,11 @@ void get(Reader &r, std::string &s) {
 
 void put(Writer &w, const CameraSettings &c) {
     pack(w, c.uptiltDeg, c.fovYDeg, c.aspect, c.k1, c.k2, c.zoom, c.offset, c.model, c.tvl, c.system, c.sharpening,
-         c.displayAspect, c.osdRows);
+         c.displayAspect, c.osdRows, c.lensFovYDeg, c.lensK1, c.lensK2);
 }
 void get(Reader &r, CameraSettings &c) {
     unpack(r, c.uptiltDeg, c.fovYDeg, c.aspect, c.k1, c.k2, c.zoom, c.offset, c.model, c.tvl, c.system, c.sharpening,
-           c.displayAspect, c.osdRows);
+           c.displayAspect, c.osdRows, c.lensFovYDeg, c.lensK1, c.lensK2);
 }
 
 void put(Writer &w, const VtxSettings &v) {

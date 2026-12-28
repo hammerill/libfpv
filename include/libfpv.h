@@ -58,7 +58,7 @@
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
 #define LIBFPV_VERSION_MINOR 14
-#define LIBFPV_VERSION_PATCH 1
+#define LIBFPV_VERSION_PATCH 2
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -1931,8 +1931,10 @@ FPV_API fpv_result fpv_osd_render_rgba(const fpv_frame *frame, uint8_t *rgba, ui
                                        uint32_t height, uint32_t stride_bytes, fpv_osd_style style);
 
 /* The FPV camera's vertical field of view in degrees: the player's setting
- * (the overlay's Camera page) or the quad preset's. The setter takes 60 to
- * 150 and saves it in settings.json; 0 goes back to the preset's. Any thread. */
+ * (the overlay's Camera page), the camera's own measured lens ("Real camera
+ * lens" there, on by default) or the quad preset's. The setter takes 60 to
+ * 150, turns that lens off and saves both in settings.json; 0 goes back to
+ * the camera's or the preset's. Any thread. */
 FPV_API float fpv_camera_get_fov(void);
 FPV_API fpv_result fpv_camera_set_fov(float degrees);
 

@@ -15,6 +15,9 @@
 > reading this file. Use `nearZ`, `away`, `little`... See
 > ["Windows macros"](#windows-macros), and build `build/win`
 > before calling any change done.
+>
+> Follow this silently: don't mention the rule, the check or its result in
+> your replies unless the user brings it up, or a hit needs their decision.
 
 ## Git
 
@@ -27,6 +30,14 @@
   only what a game has to know or do. Don't fill it with libfpv internals,
   preset authoring or other things a game never touches; those go in
   `docs/DECISIONS.md` (or code comments).
+
+## Real flight sessions
+
+- When the user provides session data (blackbox `.bbl`, goggles DVR,
+  pilot audio, usually in `data/sessions/`), follow `docs/SESSIONS.md`: it
+  holds the procedure to sync them, the markers to find and what earlier
+  sessions taught. Update it with anything new you learn, and with the
+  physics training once that's done.
 
 ## New platforms
 
@@ -87,7 +98,8 @@ builds fine on Linux: `near`, `far`, `min`, `max`, `small`, `interface`,
 > `small`** (use `nearZ`, `away`, `little`...), in `src/`, `examples/`
 > and `tests/` alike. Before calling a change done, search what you added:
 > `git diff -U0 | grep -nE '^\+.*\b(near|far|small)\b'`. Every hit
-> outside a comment or string is a broken Windows build.
+> outside a comment or string is a broken Windows build. Fix any hit
+> yourself; a clean check isn't worth a line in your reply.
 
 - Nothing defines `NOMINMAX`. If `std::min`/`std::max` fail to compile
   in a file that includes a Windows header, write `(std::min)(a, b)`.

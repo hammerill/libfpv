@@ -19,4 +19,6 @@ function(libfpv_embed_files out prefix base)
   string(APPEND _body "extern const EmbeddedFile ${prefix}[] = {\n${_table}};\nextern const size_t ${prefix}Count = ${_i};\n}\n")
   file(WRITE "${out}.tmp" "${_body}")
   execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different "${out}.tmp" "${out}")
+  # embedded when configuring: an edited file has to configure again, or a build keeps the old one
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ARGN})
 endfunction()

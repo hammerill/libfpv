@@ -31,6 +31,9 @@
 // Verification flags: --autopilot (scripted flight), --screenshot out.ppm
 // --frames N (save the N-th frame and exit), --overlay (open it), --camera,
 // --pilot X,Z (the pilot stands X, Z metres from the spawn: the video range).
+// --scene field.glb flies a glTF scene instead of the test level (a real flying
+// spot rebuilt by tools/sessions/scene: ground, trees, cars; collision from its
+// triangles), spawning at its origin.
 // --notice-keys: F7 shows the dialog a split build shows when the libfpv
 // runtime is missing, F6 the overlay's hints, the next one each press
 // (fpv_overlay_preview_notice).
@@ -653,6 +656,7 @@ int main(int argc, char **argv) {
     int argView = -1, argThen = -1;
     float argDuration = -1;
     std::string carOpen;  // --car-open: the car's parts open at the start (their keys)
+    std::string scenePath;  // --scene: a glTF scene instead of the test level
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto nextArg = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -673,6 +677,7 @@ int main(int argc, char **argv) {
         else if (a == "--then") argThen = nextArg() == "respawn" ? FPV_KAMIKAZE_THEN_RESPAWN : FPV_KAMIKAZE_THEN_NOTHING;
         else if (a == "--duration") argDuration = (float)std::atof(nextArg().c_str());
         else if (a == "--car-open") carOpen = nextArg();
+        else if (a == "--scene") scenePath = nextArg();
         else if (a == "--camera") {
             std::string c = nextArg();
             camMode = c == "chase" ? 1 : c == "los" ? 2 : 0;
@@ -748,23 +753,33 @@ int main(int argc, char **argv) {
 
     // 2. world
     Mesh level;
-    buildLevel(level);
-    level.upload();
-    // the car (docs/models/clio3), parked by the spawn, nose away from it
+    const bool testLevel = scenePath.empty();
+    Car field;  // --scene: drawn and collided like the car's body (car.h reads any such glTF)
+    if (testLevel) {
+        buildLevel(level);
+        level.upload();
+    } else if (field.load(scenePath)) {
+        field.initRenderer(kGlslVersion);
+    } else {
+        return 1;
+    }
+    // the car (docs/models/clio3), parked by the spawn, nose away from it (a scene has its own)
     Car car;
 #if defined(__EMSCRIPTEN__)
     std::string carPath = "/clio3.glb";  // embedded in the page
 #else
     std::string carPath = std::string(SDL_GetBasePath() ? SDL_GetBasePath() : "") + "clio3.glb";  // copied by the build
 #endif
-    if (car.load(carPath)) {
+    if (testLevel && car.load(carPath)) {
         car.placement = mul(translate({-5.5f, 0, -7}), rotY(3.14159265f + 0.3f));
         car.initRenderer(kGlslVersion);
         for (char c : carOpen) car.key(c);
         for (Car::Node &n : car.nodes) n.value = n.target;
     }
-    std::vector<fpv_mesh> statics{level.collision()};
+    std::vector<fpv_mesh> statics;
+    if (testLevel) statics.push_back(level.collision());
     car.createCollision(statics);
+    field.createCollision(statics);
     fpv_static_surfaces_load(statics.data(), (uint32_t)statics.size());
     const uint32_t kCarTag = 0x43415220u;  // "CAR ": its parts' openings, for replays
     Mesh platform;
@@ -775,7 +790,7 @@ int main(int argc, char **argv) {
     pt.position[0] = 12, pt.position[1] = 2, pt.position[2] = -25;
     uint32_t platformId = 0;
     fpv_mesh pm = platform.collision();
-    fpv_surface_object_create(&pm, &pt, &platformId);
+    if (testLevel) fpv_surface_object_create(&pm, &pt, &platformId);
     // the platform's clock, and its height's tag in the recordings
     // (fpv_record_host_data): the game's own state a replay needs
     double platformTime = 0;
@@ -1031,7 +1046,7 @@ int main(int argc, char **argv) {
         if (!rs.playing) {
             platformTime += dt;
             pt.position[1] = 4 + 2 * (float)std::sin(platformTime * 0.6);
-            fpv_surface_object_move(platformId, &pt);
+            if (platformId) fpv_surface_object_move(platformId, &pt);
             // the game's own state goes into the recording with the frame
             fpv_record_host_data(kPlatformTag, &pt.position[1], sizeof(float));
             // the car's doors and windows as they open, moved before the tick
@@ -1193,10 +1208,12 @@ int main(int argc, char **argv) {
         glUniform1f(locEmissive, 0);
         M4 I = identity();
         glUniformMatrix4fv(locModel, 1, GL_FALSE, I.m);
-        level.draw();
-        M4 pmod = translate({pt.position[0], platformY, pt.position[2]});
-        glUniformMatrix4fv(locModel, 1, GL_FALSE, pmod.m);
-        platform.draw();
+        if (testLevel) {
+            level.draw();
+            M4 pmod = translate({pt.position[0], platformY, pt.position[2]});
+            glUniformMatrix4fv(locModel, 1, GL_FALSE, pmod.m);
+            platform.draw();
+        }
         // a replay's free camera flies outside the drone, as the chase one does
         bool drawDrone = (camMode == 1 || camMode == 2) || cutscene ||
                          (camMode == 0 && frame.camera_kind == FPV_CAMERA_FREE);
@@ -1262,6 +1279,7 @@ int main(int argc, char **argv) {
         }
 
         car.draw(viewProj, {cam.position[0], cam.position[1], cam.position[2]});
+        field.draw(viewProj, {cam.position[0], cam.position[1], cam.position[2]});
 
         // post-process to the window
         glBindFramebuffer(GL_FRAMEBUFFER, 0);

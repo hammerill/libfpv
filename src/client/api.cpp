@@ -72,6 +72,7 @@ void loadSettings() {
         s.cameraUptilt = j.value("cameraUptilt", s.cameraUptilt);
         s.cameraFov = j.value("cameraFov", s.cameraFov);
         s.cameraFisheye = std::clamp(j.value("cameraFisheye", s.cameraFisheye), 0.0f, 1.0f);
+        s.cameraRealLens = j.value("cameraRealLens", s.cameraRealLens);
         s.chaseSmoothing = j.value("chaseSmoothing", s.chaseSmoothing);
         s.videoNoise = j.value("videoNoise", s.videoNoise);
         s.videoResolution = j.value("videoResolution", s.videoResolution);
@@ -163,6 +164,7 @@ void saveSettings() {
               {"cameraUptilt", s.cameraUptilt},
               {"cameraFov", s.cameraFov},
               {"cameraFisheye", s.cameraFisheye},
+              {"cameraRealLens", s.cameraRealLens},
               {"chaseSmoothing", s.chaseSmoothing},
               {"videoNoise", s.videoNoise},
               {"videoResolution", s.videoResolution},
@@ -430,6 +432,23 @@ float effGravityScale() {
 Vec3 Lib::effGravity() const { return gravity * effGravityScale(); }
 bool effVideoNoise() { return cheatsLocked() || lib().settings.videoNoise; }
 bool effVideoResolution() { return cheatsLocked() || lib().settings.videoResolution; }
+
+bool usesRealLens() {
+    const Lib &L = lib();
+    const uint32_t flags = L.config.flags;
+    return L.settings.cameraRealLens && currentPreset().camera.lensFovYDeg > 0 && (flags & FPV_INIT_VIDEO_FEED) &&
+           !(flags & FPV_INIT_NO_LENS_DISTORTION) && effVideoResolution();
+}
+
+float shownFovY() {
+    const Lib &L = lib();
+    const CameraSettings &c = currentPreset().camera;
+    if (!usesRealLens()) return L.settings.cameraFov > 0 ? L.settings.cameraFov : c.fovYDeg;
+    // where the picture's top edge samples the rendered image
+    float r2 = 1 / (1 + c.aspect * c.aspect);
+    float edge = (1 + c.lensK1 * r2 + c.lensK2 * r2 * r2) / (1 + c.lensK1 + c.lensK2);
+    return std::atan(std::tan(c.lensFovYDeg * kPi / 360.0f) * edge) * 360.0f / kPi;
+}
 
 void applyCheats() {
     Lib &L = lib();

@@ -30,7 +30,7 @@ namespace {
 // later edits are never undone.
 const char *const kEepromUpgrades[] = {"turtle-2", "air-osd-3",
                                        "bomb-osd-4",  // now ensureBombOsd, with its own marker
-                                       "crashflip-tune-5", "dshot-bidir-6"};
+                                       "crashflip-tune-5", "dshot-bidir-6", "pid-profile-7"};
 // Index of the upgrade called `name`.
 size_t upgradeIndex(const char *name) {
     for (size_t i = 0; i < std::size(kEepromUpgrades); i++)
@@ -467,6 +467,8 @@ void SimServer::ensureEssentials(const DronePreset &p, bool reboot) {
         if (cliRun("get motor_pwm_protocol").find("= PWM") != std::string::npos)
             script += "set motor_pwm_protocol = DSHOT600\nset dshot_bidir = ON\n";
     }
+    // moved to a default PID profile by the previous quad's battery (D65)
+    script += pidProfileRepair(p.betaflightDiff, cliRun("diff all"), p.physics.quadBatCellCount);
     if (!script.empty()) {
         FPV_LOGI("upgrading Betaflight configuration for new switches and OSD elements");
         cliRun(script + "save noreboot");
@@ -489,6 +491,9 @@ void SimServer::activateEepromFor(const DronePreset &p) {
     // quad's
     ensureEssentials(p, true);
     recordImport();
+    // the new quad's battery before Betaflight runs: it counts the cells once,
+    // and picks the PID profile made for them (auto_profile_cell_count, D65)
+    m_flight.applyPreset(p);
     warmUpBetaflight();  // reading an EEPROM suspends RX briefly
 }
 

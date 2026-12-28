@@ -3,15 +3,20 @@
     "name": "BetaFPV C03",
     "fileName": "betafpv-c03",
     "buildIn": true,
-    "description": "BetaFPV C03 micro camera (Air65 II): 1/3\" CMOS, 1200TVL, global WDR, 2.1 mm M7 lens (160 degrees), NTSC 4:3 (shown at 3:2 with 13 OSD rows, as a 720 x 480 DVR records it), 1.45 g.",
+    "description": "BetaFPV C03 micro camera (Air65 II): 1/3\" CMOS, 1200TVL, global WDR, 2.1 mm M7 lens (160 degrees; 119 x 89 degrees of it in the picture, 148 corner to corner, measured on a pilot's goggle DVR), NTSC 4:3 (shown at 3:2 with 13 OSD rows, as a 720 x 480 DVR records it), 1.45 g.",
     "type": "analog",
     "sensor": "1/3\" CMOS",
     "tvl": 1200,
-    "aspect": "4:3",
+    "aspect": 1.4035,
     "displayAspect": "3:2",
     "system": "NTSC",
     "osdRows": 13,
     "lensMm": 2.1,
     "fovDeg": 160,
+    "lens": {
+        "renderFovYDeg": 122.37,
+        "k1": -0.3973,
+        "k2": 1.2958
+    },
     "sharpening": 0.6
 }

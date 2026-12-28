@@ -197,6 +197,41 @@ std::string betaflightFirstRunScript(const OsdTarget &t) {
     return s.str();
 }
 
+std::string pidProfileRepair(const std::string &tune, const std::string &diffAll, int cells) {
+    // each PID profile's `set` lines, and the profile selected last
+    struct Profiles {
+        std::map<int, std::vector<std::string>> sets;
+        int last = 0;
+    };
+    auto read = [](const std::string &text) {
+        Profiles out;
+        bool inProfile = false;
+        for (const std::string &raw : splitLines(text)) {
+            std::vector<std::string> w = splitWords(trim(raw));
+            if (w.empty()) continue;
+            if (w[0] == "profile" && w.size() > 1) {
+                out.last = std::atoi(w[1].c_str());
+                inProfile = true;
+            } else if (w[0] == "rateprofile") {
+                inProfile = false;
+            } else if (inProfile && w[0] == "set") {
+                out.sets[out.last].push_back(trim(raw));
+            }
+        }
+        return out;
+    };
+    const std::string own = "set auto_profile_cell_count = " + std::to_string(cells);
+    auto has = [&own](const std::vector<std::string> &lines) {
+        return std::find(lines.begin(), lines.end(), own) != lines.end();
+    };
+    const Profiles wanted = read(tune);
+    Profiles now = read(diffAll);
+    if (!now.sets[now.last].empty()) return "";
+    for (const auto &[profile, lines] : wanted.sets)
+        if (profile != now.last && has(lines) && has(now.sets[profile])) return "profile " + std::to_string(profile) + "\n";
+    return "";
+}
+
 std::string betaflightSwitchMigration(const std::string &auxDump, const std::vector<ModeSwitch> &modes) {
     struct Slot {
         int slot, mode, channel;

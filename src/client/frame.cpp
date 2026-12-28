@@ -776,7 +776,13 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     float k1 = p.camera.k1, k2 = p.camera.k2, zoom = p.camera.zoom;
     bool lens = !(L.config.flags & FPV_INIT_NO_LENS_DISTORTION);
     if (!lens) k1 = k2 = 0, zoom = 1;
-    if (lens && L.settings.cameraFisheye > 0) {
+    if (usesRealLens()) {
+        // the camera's own lens, as measured (D64): fov is the render's
+        fov = p.camera.lensFovYDeg;
+        k1 = p.camera.lensK1;
+        k2 = p.camera.lensK2;
+        zoom = 1 + k1 + k2;
+    } else if (lens && L.settings.cameraFisheye > 0) {
         // Barrel lens filling the whole frame: the corners (r = 1) sample
         // the corners of the rendered image, so there are no black borders.
         float s = std::min(L.settings.cameraFisheye, 1.0f);

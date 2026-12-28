@@ -3,11 +3,12 @@
     "name": "BetaFPV LAVA II 1S 320mAh",
     "fileName": "betafpv-lava-ii-1s-320mah",
     "buildIn": true,
-    "description": "BetaFPV LAVA II 1S 320mAh 95C LiHV with a BT2.0 plug, 8.2 g. Charged to 4.35 V. 45 mOhm with the plug and leads, as a flying Air65 II's blackbox logs show: about 0.1 V of sag at hover and 0.5 V on a punch.",
+    "description": "BetaFPV LAVA II 1S 320mAh 95C LiHV with a BT2.0 plug, 8.2 g. The open-circuit curve and 57 mOhm (plug and leads included) are fitted to six whole discharges of outdoor flights: 4.1 V at rest when charged, 3.45 V loaded at hover by mid-pack, about 3.0 V on a punch. Past 60 % used, where no flight went, the curve follows the usual knee.",
     "maxVoltageSag": 0.4,
-    "internalResistance": 0.045,
+    "internalResistance": 0.057,
+    "voltageCurve": [[0.0, 4.122], [0.05, 4.019], [0.1, 4.019], [0.2, 3.841], [0.3, 3.787], [0.4, 3.683], [0.5, 3.627], [0.6, 3.535], [0.8, 3.455], [0.9, 3.375], [1.0, 3.185], [1.05, 2.885]],
     "batCellCount": 1,
-    "batCapacityCharged": 336.0,
+    "batCapacityCharged": 320.0,
     "batCapacity": 320.0,
     "mass": 0.0082
 }

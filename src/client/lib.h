@@ -51,6 +51,9 @@ struct Settings {
     // camera overrides (< 0 = use the preset's value)
     float cameraUptilt = -1, cameraFov = -1;
     float cameraFisheye = 0.5f;  // lens strength 0..1, 0 = off (the preset's own k1/k2)
+    // the camera model's measured lens instead of the two above, where the
+    // picture is drawn at the camera's resolution and aspect (usesRealLens)
+    bool cameraRealLens = true;
     bool chaseSmoothing = true;
     // the video feed post-process (frame.video_feed), on by default in games that draw it
     bool videoNoise = true;        // the link's noise
@@ -493,6 +496,10 @@ float effWindStrength();
 float effGravityScale();
 bool effVideoNoise();
 bool effVideoResolution();
+// The FPV view goes through the camera model's measured lens (D64).
+bool usesRealLens();
+// The vertical field of view the FPV picture shows, degrees.
+float shownFovY();
 // Cheats changed (or the game's support): re-apply what they lock.
 void applyCheats();
 

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Outline check</title>
+<meta name="claude:search" content="A frame-by-frame review of car outlines drawn over goggles footage. One large picture at a time, with zoom, an outline on/off button and three verdict buttons; the answers collect in a box to copy. Like a photo labelling tool, in a dark theme.">
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#14171a;color:#e8eaec;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1000px;margin:auto;padding:16px}h1{font-size:1.3rem;margin:.2em 0}p{margin:.4em 0;color:#b4bbc2}
+.v{position:relative;aspect-ratio:4/3;overflow:hidden;background:#000;border-radius:8px;touch-action:manipulation}
+.v>div{position:absolute;inset:0;transform-origin:var(--x,50%) var(--y,50%)}.v.z>div{transform:scale(3)}
+img,svg{position:absolute;inset:0;width:100%;height:100%}polygon{fill:none;stroke-width:1.2;vector-effect:non-scaling-stroke}.off svg{display:none}
+.r{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}button{font:inherit;min-height:44px;padding:8px 14px;border:1px solid #48515a;border-radius:8px;background:#22272c;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #ff9d2e}button[aria-pressed=true]{background:#ff9d2e;color:#14171a;border-color:#ff9d2e}
+textarea{width:100%;min-height:90px;background:#1c2024;color:inherit;border:1px solid #48515a;border-radius:8px;padding:8px;font:14px/1.4 ui-monospace,monospace}b{color:#fff}
+</style></head><body><main><h1>Does the outline sit on the car?</h1>
+<p>Orange is the car's edge, blue the glass, green the wheels' grey disks, all drawn from the tracked path. Tap the picture to zoom in there, tap again to zoom out. Mirrors and the front door's glass are drawn a little wrong by the 3D model itself: ignore those.</p>
+<p id="t"></p><div class="v" id="v"><div><img id="i" alt="DVR frame"><svg id="s" viewBox="0 0 960 720"></svg></div></div>
+<div class="r"><button id="o">Hide outline</button><button id="p">Previous</button><button id="n">Next</button></div>
+<div class="r" id="a"><button data-a="fits">Fits</button><button data-a="slightly off">Slightly off</button><button data-a="wrong">Wrong</button></div>
+<p>Your answers, to paste back to Claude:</p><textarea id="x" readonly></textarea><div class="r"><button id="c">Copy answers</button></div></main>
+<script>
+const I=/*ITEMS*/[],A=(()=>{try{return JSON.parse(localStorage.outline||'{}')}catch(e){return {}}})(),$=i=>document.getElementById(i);let k=0;
+function show(){const f=I[k],v=$('v');v.classList.remove('z','off');$('o').textContent='Hide outline';$('i').src='data:image/jpeg;base64,'+f.jpg;$('s').innerHTML=f.svg;
+$('t').innerHTML='<b>'+(k+1)+' of '+I.length+'</b>: VID'+f.id+' s. '+(f.why=='off'?'The check says it is off'+(f.px==null?'':' by about '+f.px.toFixed(0)+' px')+' from '+f.a.toFixed(1)+' to '+f.b.toFixed(1)+' s.':f.why=='asked'?'A moment you or Claude asked to see.':'The check cannot tell here.');
+for(const b of $('a').children)b.setAttribute('aria-pressed',A[f.id]==b.dataset.a);
+$('x').value=I.filter(q=>A[q.id]).map(q=>q.id+': '+A[q.id]).join('\n')}
+function go(d){k=(k+d+I.length)%I.length;show()}
+$('n').onclick=()=>go(1);$('p').onclick=()=>go(-1);$('o').onclick=()=>{$('o').textContent=$('v').classList.toggle('off')?'Show outline':'Hide outline'};
+$('v').onclick=e=>{const v=$('v'),r=v.getBoundingClientRect();v.style.setProperty('--x',(e.clientX-r.left)/r.width*100+'%');v.style.setProperty('--y',(e.clientY-r.top)/r.height*100+'%');v.classList.toggle('z')};
+for(const b of $('a').children)b.onclick=()=>{A[I[k].id]=b.dataset.a;try{localStorage.outline=JSON.stringify(A)}catch(e){}show();if(k<I.length-1)setTimeout(()=>go(1),250)};
+$('c').onclick=()=>{$('x').select();(navigator.clipboard?navigator.clipboard.writeText($('x').value):Promise.reject()).catch(()=>document.execCommand('copy'));$('c').textContent='Copied'};
+show();
+</script></body></html>

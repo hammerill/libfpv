@@ -205,6 +205,18 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
     json b = findByName(root / "battery", str(q, "battery"));
     s.maxVoltageSag = num(b, "maxVoltageSag", 1.3f);
     s.batInternalResistance = num(b, "internalResistance", 0.0f);
+    // "voltageCurve": [[used, volts per cell], ...], used rising from 0 (full)
+    if (b.contains("voltageCurve") && b["voltageCurve"].is_array()) {
+        for (const json &pt : b["voltageCurve"]) {
+            if (!pt.is_array() || pt.size() != 2 || !pt[0].is_number() || !pt[1].is_number()) continue;
+            float used = pt[0].get<float>(), volts = pt[1].get<float>();
+            if (!std::isfinite(used) || !std::isfinite(volts) || volts <= 0.0f) continue;
+            if (!s.batVoltageCurve.empty() && used <= s.batVoltageCurve.back()[0]) continue;
+            if (s.batVoltageCurve.size() >= 16) break;
+            s.batVoltageCurve.push_back({used, volts});
+        }
+        if (s.batVoltageCurve.size() < 2) s.batVoltageCurve.clear();
+    }
     s.quadBatCellCount = (uint8_t)num(b, "batCellCount", 4);
     s.quadBatCapacityCharged = num(b, "batCapacityCharged", 850.0f);
     s.quadBatCapacity = num(b, "batCapacity", 850.0f);
@@ -284,6 +296,17 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
                 p.camera.system = str(m, "system", "NTSC") == "PAL" ? FPV_VIDEO_PAL : FPV_VIDEO_NTSC;
                 p.camera.osdRows = (int)num(m, "osdRows", (float)p.camera.osdRows);
                 p.camera.sharpening = num(m, "sharpening", p.camera.sharpening);
+                if (m.contains("lens") && m["lens"].is_object()) {
+                    const json &l = m["lens"];
+                    float fov = num(l, "renderFovYDeg", 0.0f), k1 = num(l, "k1", 0.0f), k2 = num(l, "k2", 0.0f);
+                    // a lens the post-process can draw: a wide frustum, and
+                    // the picture's corners inside the rendered image
+                    if (fov >= 30 && fov <= 170 && 1 + k1 + k2 > 0.1f) {
+                        p.camera.lensFovYDeg = fov;
+                        p.camera.lensK1 = k1;
+                        p.camera.lensK2 = k2;
+                    }
+                }
                 // a digital camera sets the mode it streams in
                 if (p.vtx.digital) {
                     p.vtx.height = (int)num(m, "height", (float)p.vtx.height);

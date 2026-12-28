@@ -294,7 +294,7 @@ FPV_API fpv_result fpv_texture_get(uint64_t id, fpv_texture *out) {
 FPV_API float fpv_camera_get_fov(void) {
     Lib &L = lib();
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
-    return L.settings.cameraFov > 0 ? L.settings.cameraFov : currentPreset().camera.fovYDeg;
+    return shownFovY();
 }
 
 FPV_API fpv_result fpv_camera_set_fov(float degrees) {
@@ -302,8 +302,13 @@ FPV_API fpv_result fpv_camera_set_fov(float degrees) {
     std::lock_guard<std::recursive_mutex> lock(L.mutex);
     if (degrees != 0 && !(degrees >= 60 && degrees <= 150))
         return setError(FPV_ERROR_INVALID_ARGUMENT, "field of view %.1f outside 60..150", degrees);
-    if (degrees == L.settings.cameraFov || (degrees == 0 && L.settings.cameraFov < 0)) return FPV_OK;
-    L.settings.cameraFov = degrees == 0 ? -1 : degrees;
+    // a chosen field of view turns the camera's measured lens off, 0 back on
+    const float fov = degrees == 0 ? -1 : degrees;
+    const bool real = degrees == 0 || (usesRealLens() && std::fabs(degrees - shownFovY()) < 0.01f);
+    if (real == L.settings.cameraRealLens && (real || fov == L.settings.cameraFov) && (degrees != 0 || L.settings.cameraFov < 0))
+        return FPV_OK;
+    L.settings.cameraRealLens = real;
+    if (!real || degrees == 0) L.settings.cameraFov = fov;
     saveSettings();
     return FPV_OK;
 }

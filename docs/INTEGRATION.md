@@ -155,7 +155,13 @@ widens `fov_y_degrees` so the top and bottom edges of the distorted image
 still show the FOV the player chose. This widening uses the camera's
 `aspect_hint`, so the vertical FOV is only exact when the output has that
 aspect. When the slider is at 0, the preset's own `camera.k1` / `k2` / `zoom`
-are used (normally none). A game that skips the post-process still works, but
+are used (normally none).
+
+A camera whose real lens was measured (the Air65 II's BetaFPV C03) uses it
+by default instead of that slider and FOV ("Real camera lens"), in games that
+draw the [video feed](#the-video-feed), while its "Camera resolution and
+aspect" is on. The game does nothing for it: the same fields carry it, with a
+wider `fov_y_degrees` (122 for the C03) and a `distortion_k1` below 0. A game that skips the post-process still works, but
 shows a slightly wider, undistorted view.
 
 ## The video feed

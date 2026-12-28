@@ -56,6 +56,13 @@ constexpr ModeSwitch kOsdSwitch{19, 5};      // OSD DISABLE on AUX6
 // is configured already or its channel is used by another mode.
 std::string betaflightSwitchMigration(const std::string &auxDump, const std::vector<ModeSwitch> &modes);
 
+// For EEPROMs that libfpv up to 1.14.1 moved off the quad's own PID profile
+// (Betaflight picked it by the previous quad's cell count, D65): given the
+// quad's tune and the CLI's `diff all`, the line that selects the profile the
+// tune made for `cells`, or nothing. Only from a profile nobody touched (all
+// defaults), so a profile the player set up and chose stays.
+std::string pidProfileRepair(const std::string &tune, const std::string &diffAll, int cells);
+
 struct CliFilterResult {
     std::string script;                 // what to run
     std::vector<std::string> refused;   // "<line>: <reason>"

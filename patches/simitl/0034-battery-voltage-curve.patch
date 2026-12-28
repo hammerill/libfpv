@@ -1,0 +1,81 @@
+diff --git a/src/network/packets.h b/src/network/packets.h
+index 7637e1e..81a8210 100644
+--- a/src/network/packets.h
++++ b/src/network/packets.h
+@@ -84,6 +84,12 @@ struct StateInit{
+   // maxVoltageSag * throttle^2. 0 keeps SimITL's sag.
+   float batInternalResistance = 0.0f;
+   uint8_t quadBatCellCount = 1;
++  // libfpv: the pack's own open-circuit curve, volts per cell against the
++  // share of quadBatCapacity used (rising), in place of SimITL's generic
++  // one. batVoltageCurvePoints < 2 keeps SimITL's.
++  static constexpr int BAT_VOLTAGE_CURVE_MAX = 16;
++  float batVoltageCurve[BAT_VOLTAGE_CURVE_MAX][2] = {};
++  uint8_t batVoltageCurvePoints = 0;
+   //charged up capacity, can be lower or higher than quadBatCapacity
+   float quadBatCapacityCharged  = 0.0f;
+   //battery capacacity rating
+diff --git a/src/sim/physics.cpp b/src/sim/physics.cpp
+index e64a9a1..c973bb4 100644
+--- a/src/sim/physics.cpp
++++ b/src/sim/physics.cpp
+@@ -393,9 +393,30 @@ float Physics::motorTorque(float volts, float rpm, float kV, float R, float I0)
+     return propThrust(rpm, vel) * mSimState->stateInit.propTorqueFactor;
+   }
+ 
++  // libfpv: volts per cell at rest with `used` of the capacity drawn: the
++  // pack's own curve when its preset has one (clamped at its ends, then
++  // falling on past the last point at its last slope), else SimITL's.
++  float Physics::batteryCellVoltage(float used) {
++    const auto &init = mSimState->stateInit;
++    const int n = std::min<int>(init.batVoltageCurvePoints, StateInit::BAT_VOLTAGE_CURVE_MAX);
++    if (n < 2) return mBatVoltageCurve.sample(used);
++    const auto &c = init.batVoltageCurve;
++    if (used <= c[0][0]) return c[0][1];
++    for (int i = 1; i < n; i++) {
++      if (used <= c[i][0]) {
++        const float span = std::max(c[i][0] - c[i - 1][0], 1e-6f);
++        return c[i - 1][1] + (c[i][1] - c[i - 1][1]) * (used - c[i - 1][0]) / span;
++      }
++    }
++    const float span = std::max(c[n - 1][0] - c[n - 2][0], 1e-6f);
++    const float slope = (c[n - 1][1] - c[n - 2][1]) / span;
++    return std::max(0.0f, c[n - 1][1] + slope * (used - c[n - 1][0]));
++  }
++
+   void Physics::updateBat(double dt) {
+     const double batCapacityFull = std::max(mSimState->stateInit.quadBatCapacity, 1.0f);
+-    mSimState->batteryState.batVoltage = mBatVoltageCurve.sample(1.0f - (mSimState->batteryState.batCapacity / batCapacityFull)) * mSimState->stateInit.quadBatCellCount;
++    const float used = static_cast<float>(1.0 - (mSimState->batteryState.batCapacity / batCapacityFull));
++    mSimState->batteryState.batVoltage = batteryCellVoltage(used) * mSimState->stateInit.quadBatCellCount;
+     mSimState->batteryState.batVoltage = std::max(mSimState->batteryState.batVoltage, 0.1f);
+ 
+     float pwmSum = 0.0f;
+@@ -437,7 +458,12 @@ float Physics::motorTorque(float volts, float rpm, float kV, float R, float I0)
+     // 5 W as a floor, which hid the motors' draw at hover on a 1S whoop),
+     // with a 5 % fluctuation
+     const float electronicsPower = mSimState->stateInit.electronicsPower * (1.0f + randf() * 0.05f);
+-    batteryCurrent += electronicsPower / std::max(mSimState->batteryState.batVoltageSag, 0.01f);
++    // (constant power, so more current as the pack sags; but the electronics
++    // brown out below about 2.5 V a cell: no more than that current, else an
++    // emptied pack draws hundreds of amps)
++    const float electronicsVolts = std::max(mSimState->batteryState.batVoltageSag,
++                                            2.5f * std::max<float>(mSimState->stateInit.quadBatCellCount, 1.0f));
++    batteryCurrent += electronicsPower / electronicsVolts;
+ 
+ 
+     // 1W = 1V * 1A
+diff --git a/src/sim/physics.h b/src/sim/physics.h
+index c03f11c..3ec0bf2 100644
+--- a/src/sim/physics.h
++++ b/src/sim/physics.h
+@@ -64,7 +64,8 @@ namespace SimITL{
+       float propThrust(float rpm, float vel);
+       float propTorque(float rpm, float vel);
+ 
+-      void updateBat(double dt);
++      void updateBat(double dt);
++      float batteryCellVoltage(float used);
+       float shiftedPhase(const double dt, float hz, float phase);
+       mat3 motorNoise(const double dt, MotorState& motorState);
+       void updateGyroNoise(const StateInput& state, vec3& angularNoise);

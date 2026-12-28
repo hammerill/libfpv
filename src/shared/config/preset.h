@@ -22,6 +22,10 @@ struct CameraSettings {
     float k1 = 0.0f, k2 = 0.0f; // Brown-Conrady radial distortion, r = 1 at the corners
                                 // (used when the player turns the fisheye slider off)
     float zoom = 1.0f;
+    // The camera model's own lens, measured on real footage ("lens" in
+    // presets/camera). The scene is rendered at lensFovYDeg and drawn with
+    // lensK1/K2, zoom = 1 + k1 + k2, at `aspect`. 0 = not measured.
+    float lensFovYDeg = 0.0f, lensK1 = 0.0f, lensK2 = 0.0f;
     Vec3 offset{0.0f, 0.02f, 0.03f};  // from the centre of mass, metres
     // the camera model (presets/camera, "model" in the quad's camera object)
     std::string model;

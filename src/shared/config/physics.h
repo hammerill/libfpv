@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <vector>
 
 #include "fpv_math.h"
 
@@ -47,6 +49,9 @@ struct PhysicsParams {
     // battery
     float maxVoltageSag = 0.0f;
     float batInternalResistance = 0.0f;
+    // the pack's open-circuit curve: {share of quadBatCapacity used, volts
+    // per cell}, rising share; empty = SimITL's generic curve
+    std::vector<std::array<float, 2>> batVoltageCurve;
     uint8_t quadBatCellCount = 1;
     float quadBatCapacityCharged = 0.0f;  // mAh at the start
     float quadBatCapacity = 0.0f;         // mAh rating

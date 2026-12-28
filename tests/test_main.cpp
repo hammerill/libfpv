@@ -247,6 +247,55 @@ void testCameraFov() {
     CHECK(fpv_camera_set_fov(0) == FPV_OK && fpv_camera_get_fov() == preset, "0 back to the preset's");
 }
 
+// The Air65 II's camera carries its lens as measured on a pilot's DVR (D64):
+// where a direction lands in the picture must match the real camera's, whose
+// angle from the axis is r (1 - 0.176 r^2 + 0.0501 r^4), r in units of 0.4081
+// picture widths. Only in games that draw the video feed; a chosen field of
+// view turns it off, 0 back on.
+void testRealLens() {
+    fpv_global_terminate();
+    fpv_global_config cfg;
+    fpv_global_config_defaults(&cfg);
+    cfg.data_dir = g_dataDir.c_str();
+    cfg.coords = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1);
+    cfg.timing = FPV_TIMING_MANUAL;
+    cfg.log = logCb;
+    for (int feed = 1; feed >= 0; feed--) {
+        cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | (feed ? FPV_INIT_VIDEO_FEED : 0);
+        CHECK(fpv_global_init(&cfg) == FPV_OK, "init: %s", fpv_last_error());
+        loadWorld(makeLevel(Host(cfg.coords), 100, 0));
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p, "betafpv-air65-ii");
+        s.run(0.1f);
+        const fpv_camera c = s.f.camera;
+        auto k1 = [&] { s.run(0.02f); return s.f.camera.distortion_k1; };
+        if (!feed) {
+            CHECK(c.distortion_k1 > 0, "a game with no video feed keeps the generic lens, k1 %.3f", c.distortion_k1);
+        } else {
+            const float a = c.aspect_hint, corner = 0.5f * std::sqrt(1 + 1 / (a * a));  // picture widths
+            const float top = std::tan(c.fov_y_degrees * 3.14159265f / 360) * std::sqrt(1 + a * a);
+            float worst = 0;
+            for (float r = 0.05f; r <= 0.9f; r += 0.05f) {
+                float shown = std::atan(top * r * (1 + c.distortion_k1 * r * r + c.distortion_k2 * r * r * r * r) /
+                                        c.distortion_zoom);
+                float q = r * corner / 0.4081f;
+                worst = std::max(worst, std::fabs(shown - q * (1 - 0.176f * q * q + 0.0501f * q * q * q * q)));
+            }
+            CHECK(worst < 0.03f, "the lens is %.3f rad off the measured one", worst);
+            const float seen = fpv_camera_get_fov();
+            CHECK(seen > 86 && seen < 93, "it shows %.1f degrees up and down (real 89.5)", seen);
+            CHECK(fpv_camera_set_fov(seen) == FPV_OK && k1() < 0, "its own FOV keeps it");
+            CHECK(fpv_camera_set_fov(100) == FPV_OK && fpv_camera_get_fov() == 100 && k1() > 0,
+                  "a chosen FOV turns it off");
+            CHECK(fpv_camera_set_fov(0) == FPV_OK && k1() < 0, "0 turns it back on");
+        }
+        s.destroy();
+        fpv_global_terminate();
+    }
+    init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));  // as the other tests have it
+}
+
 // The chase camera sits chaseDistance behind and chaseHeight above the drone
 // (settings.json, the overlay's Camera page), within the sliders' ranges.
 void testChaseCamera() {
@@ -922,6 +971,65 @@ void testEepromUpgrade() {
     CHECK(features.find("GPS") != std::string::npos, "GPS feature restored: %s", features.c_str());
 }
 
+// A quad whose tune is made for 1S (auto_profile_cell_count) flies it after a
+// quad with a bigger pack too; an EEPROM an older libfpv moved to a default
+// PID profile gets it back once, and one the player chose stays.
+void testPidProfileByCells() {
+    namespace fs = std::filesystem;
+    auto cli = [](const char *cmd) {
+        char *o = nullptr;
+        fpv_cli_exec(cmd, &o);
+        std::string r = o ? o : "";
+        fpv_free(o);
+        return r;
+    };
+    auto activate = [](const char *preset) {
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p, preset);
+        s.run(0.05f);
+        s.destroy();
+    };
+    // the profile in use: `get` reads its value
+    auto pRoll = [&cli](const char *value) { return cli("get p_roll").find(std::string("p_roll = ") + value) != std::string::npos; };
+    const char *tuned = "betafpv-air65-ii", *other = "freestyler-5";
+    fs::path eeprom = fs::path(g_dataDir) / "eeprom" / (std::string(tuned) + ".eeprom");
+    fs::path marker = eeprom.string() + ".upgrade";
+    auto forget = [&] {
+        activate(other);
+        fs::remove(eeprom);
+        fs::remove(marker);
+        fs::remove(eeprom.parent_path() / (std::string(tuned) + ".diff.txt"));
+    };
+    forget();
+    activate(tuned);
+    CHECK(pRoll("49"), "new EEPROM after a bigger pack: the 1S tune: %s", cli("get p_roll").c_str());
+    activate(other);
+    activate(tuned);
+    CHECK(pRoll("49"), "back from a bigger pack: still the 1S tune: %s", cli("get p_roll").c_str());
+
+    // as an older libfpv left it
+    cli("profile 1\nsave");
+    activate(other);
+    { std::ofstream(marker, std::ios::binary | std::ios::trunc) << "dshot-bidir-6"; }
+    activate(tuned);
+    CHECK(pRoll("49"), "an old EEPROM on a default profile gets the tune back: %s", cli("get p_roll").c_str());
+
+    // the player's own choice, made since
+    cli("profile 1\nsave");
+    activate(other);
+    activate(tuned);
+    CHECK(!pRoll("49"), "a profile chosen after the repair stays");
+    // and one set up before it
+    cli("set p_roll = 61\nsave");
+    activate(other);
+    { std::ofstream(marker, std::ios::binary | std::ios::trunc) << "dshot-bidir-6"; }
+    activate(tuned);
+    CHECK(pRoll("61"), "a profile the player tuned stays: %s", cli("get p_roll").c_str());
+    // later tests fly this quad on libfpv's own configuration
+    forget();
+}
+
 // The game's default diff goes on top of a new EEPROM, keeping the preset's
 // own tune; existing EEPROMs are left alone.
 void testDefaultDiff() {
@@ -1285,7 +1393,8 @@ void testFlightRealism() {
     loadWorld(makeLevel(h, 300, 0));
     const RealismBand bands[] = {
         {"freestyler-5", 15, 30, 3.5f, 80, 170, 55, 110, 180, 2.5f},
-        {"betafpv-air65-ii", 20, 45, 3.0f, 40, 110, 20, 45, 85, 1.5f},
+        // 18 km/h at 0.25 s: the preset trained on December flights gives just under 20 (D63)
+        {"betafpv-air65-ii", 20, 45, 3.0f, 40, 110, 18, 45, 85, 1.5f},
         {"nomade-7", 15, 40, 3.5f, 50, 150, 30, 100, 180, 3.5f},
     };
     for (const RealismBand &b : bands) {
@@ -1551,7 +1660,8 @@ void testBatteryEndurance() {
     loadWorld(makeLevel(h, 300, 0));
     const BatteryBand bands[] = {
         {"freestyler-5", 3, 8, 60, 130, 100, 240},
-        {"betafpv-air65-ii", 1.8f, 3.5f, 12, 22, 110, 165},
+        // from 90 s, a cold pack in December (D63), to 165 s, a warm one
+        {"betafpv-air65-ii", 1.8f, 3.5f, 12, 22, 90, 165},
         {"nomade-7", 5, 14, 35, 130, 200, 600},
     };
     for (const BatteryBand &b : bands) {
@@ -6496,6 +6606,7 @@ int main(int argc, char **argv) {
         {"turtle_disarmed", testTurtleDisarmed},
         {"camera_clearance", testCameraClearance},
         {"eeprom_upgrade", testEepromUpgrade},
+        {"pid_profile_cells", testPidProfileByCells},
         {"default_diff", testDefaultDiff},
         {"diff_transfer", testDiffTransfer},
         {"first_run_small_angle_camera_angle", testFirstRunSmallAngleCameraAngle},
@@ -6556,6 +6667,7 @@ int main(int argc, char **argv) {
         {"pilot_ears_z_up_right_in", [] { testPilotEars(FPV_COORDS_Z_UP_RIGHT_HANDED, 39.37f); }},
         {"replace_props", testReplaceProps},
         {"camera_fov", testCameraFov},
+        {"real_lens", testRealLens},
         {"chase_camera", testChaseCamera},
         {"overlay_embedded", testOverlayEmbedded},
         {"overlay_layout", testOverlayLayout},

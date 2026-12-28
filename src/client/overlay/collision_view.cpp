@@ -95,7 +95,8 @@ void CollisionView::Projection::screen(Vec3 v, float &x, float &y) const {
     float dx = v.x / z / tanX * 0.5f, dy = v.y / z / tanY * 0.5f;  // -0.5..0.5 across the picture
     if (lens) {
         // The post-process samples the scene at c (1 + k1 r^2 + k2 r^4) / zoom
-        // for the output's c: invert it (monotonic for k1, k2 >= 0)
+        // for the output's c: invert it (monotonic for k1, k2 >= 0
+        // and for the measured lenses in presets/camera)
         float ex = dx * scaleX, ey = dy * scaleY;
         float re = std::sqrt(ex * ex + ey * ey);
         if (re > 1e-6f) {

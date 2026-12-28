@@ -1943,26 +1943,35 @@ void Overlay::tabCamera() {
     Lib &L = lib();
     const DronePreset &p = currentPreset();
     float tilt = L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg;
-    float fov = L.settings.cameraFov > 0 ? L.settings.cameraFov : p.camera.fovYDeg;
     bool changed = ui::sliderFloat("Camera uptilt (deg)", &tilt, 0, 70, "%.0f");
     bool done = ImGui::IsItemDeactivatedAfterEdit();
-    changed |= ui::sliderFloat("Field of view (vertical, deg)", &fov, 60, 150, "%.0f");
-    done |= ImGui::IsItemDeactivatedAfterEdit();
-    if (changed) {
-        L.settings.cameraUptilt = tilt;
-        L.settings.cameraFov = fov;
+    if (changed) L.settings.cameraUptilt = tilt;
+    const bool noLens = (L.config.flags & FPV_INIT_NO_LENS_DISTORTION) != 0;
+    if (p.camera.lensFovYDeg > 0 && !noLens && (L.config.flags & FPV_INIT_VIDEO_FEED)) {
+        done |= ui::checkbox("Real camera lens", &L.settings.cameraRealLens);
+        ImGui::TextDisabled("This camera's own field of view and distortion, measured on real footage.");
+        if (L.settings.cameraRealLens && !effVideoResolution())
+            ImGui::TextDisabled("Needs \"Camera resolution and aspect\" (Video feed, below).");
     }
-    if (L.config.flags & FPV_INIT_NO_LENS_DISTORTION) {
+    const bool real = usesRealLens();
+    float fov = shownFovY(), fisheye = L.settings.cameraFisheye;
+    ImGui::BeginDisabled(real);
+    if (ui::sliderFloat("Field of view (vertical, deg)", &fov, 60, 150, "%.0f") && !real) L.settings.cameraFov = fov;
+    done |= ImGui::IsItemDeactivatedAfterEdit();
+    if (noLens) {
         ImGui::TextDisabled("Fisheye lens: not drawn by this game");
     } else {
-        ui::sliderFloat("Fisheye lens", &L.settings.cameraFisheye, 0, 1, L.settings.cameraFisheye > 0 ? "%.2f" : "off");
+        if (ui::sliderFloat("Fisheye lens", &fisheye, 0, 1, real ? "real" : fisheye > 0 ? "%.2f" : "off") && !real)
+            L.settings.cameraFisheye = fisheye;
         done |= ImGui::IsItemDeactivatedAfterEdit();
     }
+    ImGui::EndDisabled();
     if (done) saveSettings();
     if (ImGui::Button("Use the drone's defaults")) {
         L.settings.cameraUptilt = -1;
         L.settings.cameraFov = -1;
         L.settings.cameraFisheye = Settings{}.cameraFisheye;
+        L.settings.cameraRealLens = true;
         saveSettings();
         done = true;
     }
