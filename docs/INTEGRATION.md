@@ -72,6 +72,9 @@ Every game:
   they face, not a third-person camera, and not turned by an animation
   that watches the drone.
 - [Game controls](#game-controls) for anything the pilot does besides flying.
+- **The mod's texts say "a radio", not "your own radio"**: README, install
+  guide, mod pages and in-game text ("fly it with a radio, gamepad or
+  keyboard"). If the mod already has "your own radio", replace it.
 - **[Replays play](#replays) in every view, whatever else the
   integration does with them.** A game that doesn't replay its own world
   (as the SM64 one does through `fpv_record_host_data`) still must draw

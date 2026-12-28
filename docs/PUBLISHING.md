@@ -335,7 +335,7 @@ characters, the limit of Thunderstore and mod.io). Start with libfpv.com's
 headline, then name the game and what the player can do:
 
 > Real Betaflight firmware flying across the games you know well. libfpv
-> puts an FPV drone into Red Dead Redemption 2: fly it with your own radio,
+> puts an FPV drone into Red Dead Redemption 2: fly it with a radio,
 > gamepad or keyboard, and tune it in Betaflight Configurator like a real
 > quad.
 
@@ -347,7 +347,7 @@ List only the ways of flying the mod supports.
 2. The game's blurb from its libfpv.com page ("Arthur puts a quad down on
    the ground in front of him. Chase wagons across the plains...").
 3. A short feature list: libfpv's features first (real Betaflight
-   firmware, your own radio, a gamepad or the keyboard, Betaflight
+   firmware, a radio, a gamepad or the keyboard, Betaflight
    Configurator at `ws://localhost:5761`, the OSD, rates, presets and
    cameras in the F8 overlay), then one or two of the game's own (what the
    mod hooks: traffic, people, water, police).

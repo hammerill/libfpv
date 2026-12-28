@@ -31,6 +31,17 @@
   preset authoring or other things a game never touches; those go in
   `docs/DECISIONS.md` (or code comments).
 
+### Wording: "a radio", never "your own radio"
+
+Never write "your own radio" (or "your own transmitter") anywhere a user
+reads: docs, the overlay, the website, integrations, mod pages, release
+notes. Write "a radio": "fly it with a radio, gamepad or keyboard".
+Stressing that the player owns a radio is odd and reads as AI slop.
+
+This is only about the radio. "Your own X" is fine where the ownership is
+the point ("replays of your own driving"), and so is a plain "your radio"
+in instructions ("move a stick on your radio").
+
 ## Real flight sessions
 
 - When the user provides session data (blackbox `.bbl`, goggles DVR,
