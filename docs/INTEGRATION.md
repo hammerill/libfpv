@@ -97,7 +97,9 @@ Every game:
   test's cleanup timeout.
 - [A deploy script](#the-deploy-script) that builds what it deploys,
   checks libfpv's kind and version, replaces the files the running game
-  holds and fails when the game folder doesn't end up with the new build.
+  holds and fails when the game folder doesn't end up with the new build,
+  at the repository's root with `build.sh` and `package.sh`
+  ([Where the scripts go](#where-the-scripts-go)).
 
 With a character:
 - [The pilot](#the-pilot): the F key, the RC and video links from the
@@ -2130,10 +2132,29 @@ closed, so the script printed "libfpv.dll in use, kept the running one" and
 finished as if it had worked. Both times the mod refused the DLL ("too
 old"), so F7 and F8 did nothing and nothing on screen said why.
 
+### Where the scripts go
+
+Put the scripts the user runs all the time at the root of the game's
+repository, so `./deploy.sh` is the first thing they see and type:
+
+- `build.sh`: builds libfpv and the mod (when the deploy doesn't build by
+  itself, or to check a build without deploying it);
+- `deploy.sh`: [the deploy script](#the-deploy-script), with `--dev`;
+- `package.sh`: the release ZIP, as CI makes it
+  ([Other scripts worth having](#other-scripts-worth-having)).
+
+Everything else (generators, game-version setters, agent tools, test-task
+registrations) goes in `tools/`. Keep one name per job: the same three
+names in every integration, so a user switching between games types the
+same commands. Each takes `--dev` the same way (below) and says in its
+header comment what it does, its options and its variables. beamng-fpv
+does this; integrations with these scripts in `tools/` move them when
+they're next changed, and fix the paths in CI and the README.
+
 ### The deploy script
 
-A `deploy.sh` (or `tools/deploy.sh`) at the root of the game's repository,
-run from Linux or WSL. What it does, in order:
+A `deploy.sh` at the root of the game's repository ([Where the scripts
+go](#where-the-scripts-go)), run from Linux or WSL. What it does, in order:
 
 1. **Build what it deploys.** Run `cmake --build` on the libfpv build
    folder (`--target fpv` is enough) and on the mod's own build, then copy.
@@ -2283,8 +2304,13 @@ talks to the running mod beats a set of one-off commands:
 
 ### Other scripts worth having
 
-- **Packaging** (`tools/package.sh`): builds the release ZIP from a libfpv
-  release's tag, as CI does ([PUBLISHING.md](PUBLISHING.md)).
+- **Packaging** (`package.sh`, at the root): builds the release ZIP from a
+  libfpv release's tag, as CI does ([PUBLISHING.md](PUBLISHING.md)), and
+  refuses a dev build. Make it check what the ZIP's mod was built from, not
+  only the checkout: beamng-fpv's `build.sh` records the kind (release or
+  dev), the version and libfpv's commit next to the generated code, and
+  `package.sh` refuses anything but the release kind of the pinned
+  version, locally as well as in CI.
 - **A libfpv check without the game**: reVC-mac-fpv's
   `tools/check_libfpv.cpp` loads a libfpv build the way the mod does and
   fails if a function the mod needs is missing or the ABI differs from the
@@ -2299,9 +2325,9 @@ talks to the running mod beats a set of one-off commands:
   `tools/set_beamng_version.sh` changes it in one place (`BEAMNG_VERSION`),
   which the build line in the About tab then reads.
 - **Generated bindings**: generate tables that follow a header or a
-  database from it, never by hand: beamng-fpv's `tools/gen_cdef.py` (the
-  LuaJIT FFI declarations from `libfpv.h`), rdr2-fpv's and vodka-fpv's
-  `tools/gen_natives.py` (the game's natives).
+  database from it, never by hand: beamng-fpv's `build.sh` (the LuaJIT
+  FFI declarations, with libfpv's `tools/bridge/gen_luajit_cdef.py`),
+  rdr2-fpv's and vodka-fpv's `tools/gen_natives.py` (the game's natives).
 
 ### Who does it best
 
@@ -2311,7 +2337,7 @@ talks to the running mod beats a set of one-off commands:
 | vodka-fpv | Renames held files and swaps libfpv in the running game, copies only what changed, libfpv before the core, checks split or whole and the kind, cleans up leftovers. Doesn't build. | `tools/gen_natives.py` |
 | rdr2-fpv | Builds libfpv and the mod, checks the kind, the version and the runtime, renames held files, `cmp`s the result, swaps libfpv in the running game (the new build is checked before the running one is terminated; a failed check keeps the running one). | `tools/at.sh`, `tools/update-scripthook.sh`, `tools/package.sh` |
 | reVC-mac-fpv | `deploy-win.sh` builds the mod and refuses a libfpv build that isn't the checkout's version. Keeps the old DLL when it's held. | `tools/check_libfpv.cpp`, the release check of every function the mod needs |
-| beamng-fpv | `tools/build.sh` builds libfpv and the host; `tools/deploy.sh` copies the mod and the host. | `tools/bng.py`, `tools/win_tasks.ps1`, `tools/set_beamng_version.sh` |
+| beamng-fpv | `build.sh`, `deploy.sh` and `package.sh` at the root. The plain deploy makes the mod's Lua from the pinned release's tag (read with `git archive`, the checkout untouched) and refuses unless that runtime is installed; `--dev` builds libfpv's dev bridge (`-j4`), checks the DLL's version, renames held files. Both say which bridge to start or close. `package.sh` takes the release kind only. | `tools/bng.py`, `tools/win_tasks.ps1`, `tools/set_beamng_version.sh` |
 | gtaiv-fpv, gtasa-fpv, codmw2-fpv | Build libfpv and the mod, check the kind and the version, rename held files, `cmp` the result. No live libfpv swap. gtaiv-fpv removes the names from before the libfpv label. | |
 
 When you write or fix a deploy script, start from portal-2-fpv's.
