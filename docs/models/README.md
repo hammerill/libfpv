@@ -84,7 +84,8 @@ Two parts the camera only saw badly are modelled instead: the door mirrors
 black housings with glass, sized from the reconstruction) and the roof's
 shape and paint (filmed only at grazing angles from hand height; it is a
 smooth surface fitted to the reconstruction, painted its own average colour,
-with the antenna base kept).
+with the antenna base kept). The roof antenna was triangulated from three
+frames: 39 cm long, leaning 32° back and 3 cm to the right.
 
 `clio3/pipeline/` holds the scripts that made it, for when it is reshot:
 COLMAP (`sfm.py`), a Gaussian splat trained with Brush for the silhouettes

@@ -169,6 +169,8 @@ void get(Reader &r, std::vector<T> &v) {
 
 // The structs with strings or vectors inside. A field added to one of them
 // must be added to its put/get in wire.cpp too.
+void put(Writer &w, const PhysicsParams &p);
+void get(Reader &r, PhysicsParams &p);
 void put(Writer &w, const CameraSettings &c);
 void get(Reader &r, CameraSettings &c);
 void put(Writer &w, const VtxSettings &v);

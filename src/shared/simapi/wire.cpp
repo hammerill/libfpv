@@ -53,6 +53,27 @@ void get(Reader &r, std::string &s) {
     r.left -= n;
 }
 
+// PhysicsParams holds a vector (the battery's voltage curve), so it goes field
+// by field like the structs below.
+void put(Writer &w, const PhysicsParams &p) {
+    pack(w, p.motorKV, p.motorR, p.motorI0, p.motorRth, p.motorCth, p.motorMaxT, p.propBladeCount, p.propMaxRpm,
+         p.propAFactor, p.propTorqueFactor, p.propInertia, p.propThrustFactor, p.propHarmonic1Amp, p.propHarmonic2Amp,
+         p.propPitch, p.propDiameter, p.rotorDragFactor, p.ductThrustGain, p.electronicsPower, p.rotorTurbulence,
+         p.frameDragArea, p.frameDragConstant, p.quadMass, p.quadInvInertia, p.quadMotorPos, p.quadMotorDir,
+         p.maxVoltageSag, p.batInternalResistance, p.batVoltageCurve, p.quadBatCellCount, p.quadBatCapacityCharged,
+         p.quadBatCapacity, p.minPropWashSpeed, p.maxPropWashSpeed, p.propWashAngleOfAttack, p.propWashFactor,
+         p.ambientTemp);
+}
+void get(Reader &r, PhysicsParams &p) {
+    unpack(r, p.motorKV, p.motorR, p.motorI0, p.motorRth, p.motorCth, p.motorMaxT, p.propBladeCount, p.propMaxRpm,
+           p.propAFactor, p.propTorqueFactor, p.propInertia, p.propThrustFactor, p.propHarmonic1Amp, p.propHarmonic2Amp,
+           p.propPitch, p.propDiameter, p.rotorDragFactor, p.ductThrustGain, p.electronicsPower, p.rotorTurbulence,
+           p.frameDragArea, p.frameDragConstant, p.quadMass, p.quadInvInertia, p.quadMotorPos, p.quadMotorDir,
+           p.maxVoltageSag, p.batInternalResistance, p.batVoltageCurve, p.quadBatCellCount, p.quadBatCapacityCharged,
+           p.quadBatCapacity, p.minPropWashSpeed, p.maxPropWashSpeed, p.propWashAngleOfAttack, p.propWashFactor,
+           p.ambientTemp);
+}
+
 void put(Writer &w, const CameraSettings &c) {
     pack(w, c.uptiltDeg, c.fovYDeg, c.aspect, c.k1, c.k2, c.zoom, c.offset, c.model, c.tvl, c.system, c.sharpening,
          c.displayAspect, c.osdRows, c.lensFovYDeg, c.lensK1, c.lensK2);

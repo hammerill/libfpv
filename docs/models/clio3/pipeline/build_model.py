@@ -494,6 +494,14 @@ for sx in (1, -1):  # front seats: cushion, backrest, headrest (tan covers)
               box((x, 1.17, -0.33), (0.26, 0.18, 0.10), m_seat, rx=-0.32),
               cyl((x, 1.07, -0.30), (0, 1, 0.3), 0.008, 0.10, m_silver)]
 body_prims += inter
+# roof antenna: base (the dark spot on the roof texture) and tip triangulated from
+# frames c00881, c00888 and c02881 (tip residual 2 mm; the closed splat agrees):
+# 39 cm long, leaning 32 deg back and 3 cm to the right. Rubber boot + thin mast.
+ant_b = np.array([-0.008, 1.447, -1.249]); ant_t = np.array([-0.039, 1.785, -1.460])
+ant_d = (ant_t - ant_b) / np.linalg.norm(ant_t - ant_b)
+body_prims += [cyl(ant_b + ant_d * 0.0225, ant_d, 0.017, 0.055, m_rubber, seg=16, r2=0.006),
+               cyl((ant_b + 0.045 * ant_d + ant_t) / 2, ant_d, 0.0032, np.linalg.norm(ant_t - ant_b) - 0.045, m_rubber,
+                   seg=8)]
 # the cluster's face (texture after the owner's photo), facing the driver
 cn = np.array([0, 0.30, -1.0]); cn /= np.linalg.norm(cn); cu_ = np.array([-1.0, 0, 0]); cv2_ = np.cross(cn, cu_)
 cc_ = np.array([DRV, 0.955, 0.535]); hw_, hh_ = 0.15, 0.056

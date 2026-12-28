@@ -107,6 +107,25 @@ builds fine on Linux: `near`, `far`, `min`, `max`, `small`, `interface`,
   MinGW one too (`build/win`, see "Windows builds") before
   calling it done.
 
+## Split builds: structs sent to the server
+
+The split builds (`LIBFPV_SPLIT_PROCESS`, e.g. `build/win-split-dev`) send
+presets, settings and state between `libfpv.dll` and `libfpv-server.exe`
+through `src/shared/simapi/wire.{h,cpp}`. A struct that is trivially
+copyable goes over as raw bytes; one holding a `std::string`,
+`std::vector` or other non-trivial member needs its own `put`/`get`
+there, field by field. The in-process build never runs that code, so it
+builds fine while the split builds stop compiling.
+
+- Adding a string or vector member to a struct that crosses the wire
+  (`PhysicsParams`, `DronePreset`, `CameraSettings`, `ServerConfig`...)
+  makes it non-trivial: give it a `put`/`get` in `wire.cpp` if it has
+  none.
+- Adding any field to a struct that already has a `put`/`get`: add it
+  there too, or the server silently keeps the default value.
+- After changing one of these structs, build a split build too
+  (`build/win-split-dev`).
+
 ## Windows builds
 
 - Build 64-bit by default: the `cmake/toolchains/mingw-w64-x86_64.cmake`
