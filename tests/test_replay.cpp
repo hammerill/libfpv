@@ -108,6 +108,43 @@ static void testRecords() {
     });
     CHECK(ok && n == 5, "every record walked (%d)", n);
 
+    // The quad's measured sound travels with the flight's; a file from before
+    // it ends earlier, and plays the generic drone.
+    rec::AudioRec a;
+    a.simTime = 3;
+    a.p.rpm[2] = 27000;
+    a.p.hearing.onboardReverb = 0.25f;
+    a.p.hearing.axis = -0.5f;
+    a.p.sound.gain = 13;
+    a.p.sound.tones = 2, a.p.sound.bands = 1;
+    a.p.sound.tone[0] = {3, -54, 2, 0};
+    a.p.sound.tone[1] = {6, -62, 3.6f, 0.8f};
+    a.p.sound.band[0] = {4800, 2.9f, -83};
+    rec::Out ao;
+    rec::put(ao, a);
+    rec::In ai(ao.b.data(), ao.b.size());
+    rec::AudioRec back;
+    rec::get(ai, back);
+    CHECK(ai.ok && ai.left == 0 && back.p.hearing.axis == -0.5f && back.p.sound.gain == 13 && back.p.sound.tones == 2 &&
+              back.p.sound.tone[1].order == 6 && back.p.sound.tone[1].axial == 0.8f && back.p.sound.band[0].hz == 4800,
+          "the measured sound reads back");
+    rec::AudioRec damaged = a;
+    damaged.p.sound.tone[1].order = 200;  // past the synth's tables
+    rec::Out bo;
+    rec::put(bo, damaged);
+    rec::In bi(bo.b.data(), bo.b.size());
+    rec::get(bi, back);
+    CHECK(!back.p.sound.measured(), "a damaged sound is left out");
+    rec::AudioRec plain = a;
+    plain.p.sound = MotorSound{};
+    rec::Out po;
+    rec::put(po, plain);
+    std::string before = po.b.substr(0, po.b.size() - 8);  // without the axis and the sound
+    rec::In pi(before.data(), before.size());
+    rec::get(pi, back);
+    CHECK(!back.p.sound.measured() && back.p.rpm[2] == 27000 && back.p.hearing.onboardReverb == 0.25f,
+          "an older sound record: the generic drone");
+
     // An older libfpv's record: shorter. The fields it lacks read as zero.
     rec::Out o;
     rec::put(o, f);

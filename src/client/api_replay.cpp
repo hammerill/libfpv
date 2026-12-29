@@ -29,7 +29,8 @@ namespace fpv {
 namespace fs = std::filesystem;
 
 AudioSynth &audioSynth();  // api_present.cpp
-Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3 droneVel, const Hearing &recorded);
+Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3 droneVel, Quat droneRot,
+                  const Hearing &recorded);
 
 // --- settings and folders ------------------------------------------------------------
 
@@ -436,7 +437,7 @@ static void sampleReplay(Recording &rec, double t, int camera, bool live, float 
             // facing north; else onboard
             if (freeEar && L.replay.freeValid) {
                 ap.hearing = hearingAt(L.replay.freePos, L.replay.freeForward, L.replay.freeRight, pose.pos, pose.vel,
-                                       a->p.hearing);
+                                       pose.rot, a->p.hearing);
             } else if (hearsFromPilot()) {
                 Vec3 eye = fr.pilotPos + up * kPilotEarHeight;
                 bool los = L.view == FPV_VIEW_LOS;
@@ -457,7 +458,7 @@ static void sampleReplay(Recording &rec, double t, int camera, bool live, float 
                 } else {
                     pilotFacing(up, fwd, right);
                 }
-                ap.hearing = hearingAt(ear, fwd, right, pose.pos, pose.vel, a->p.hearing);
+                ap.hearing = hearingAt(ear, fwd, right, pose.pos, pose.vel, pose.rot, a->p.hearing);
             } else {
                 Hearing onboard;
                 onboard.onboardReverb = a->p.hearing.onboardReverb;

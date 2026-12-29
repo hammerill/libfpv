@@ -94,7 +94,7 @@ bool hearsFromPilot() {
 
 // How the drone sounds at the ear (internal frame, metres). See
 // docs/DECISIONS.md "Hearing the drone from the pilot".
-static Hearing hearing(Vec3 dronePos, Vec3 droneVel) {
+static Hearing hearing(Vec3 dronePos, Vec3 droneVel, Quat droneRot) {
     Lib &L = lib();
     const Lib::HearingProbe &pr = L.hearingProbe;
     Hearing h;
@@ -128,6 +128,7 @@ static Hearing hearing(Vec3 dronePos, Vec3 droneVel) {
         float side = std::min(1.0f, r / kNoSideWithin);
         h.pan = std::clamp(dir.x * side, -1.0f, 1.0f);
         h.front = std::clamp(dir.z * side + (1 - side), -1.0f, 1.0f);
+        h.axis = -dot(d / r, rotate(droneRot, {0, 1, 0}));
     }
     // the ground's reflection (an image source under the ground below the
     // ear): a copy that arrives a little later, comb-filtering the direct
@@ -164,7 +165,8 @@ static Hearing hearing(Vec3 dronePos, Vec3 droneVel) {
 // travel time (and Doppler from its change), spreading, the air, the
 // direction; the room's reverberation stays the recorded one, its walls,
 // echoes and ground aren't probed from there.
-Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3 droneVel, const Hearing &recorded) {
+Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3 droneVel, Quat droneRot,
+                  const Hearing &recorded) {
     Hearing h;
     h.fromPilot = 1;
     Vec3 d = dronePos - ear;
@@ -179,6 +181,7 @@ Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3 
         float side = std::min(1.0f, r / kNoSideWithin);
         h.pan = std::clamp(dot(u, earRight) * side, -1.0f, 1.0f);
         h.front = std::clamp(dot(u, earForward) * side + (1 - side), -1.0f, 1.0f);
+        h.axis = -dot(u, rotate(droneRot, {0, 1, 0}));
     }
     h.reverb = recorded.reverb * std::min(1.0f, std::sqrt(kReferenceDistance / rr));
     h.reverbTime = recorded.reverbTime;
@@ -221,8 +224,8 @@ void knockForImpacts(const fpv_impact *impacts, uint32_t count, double simTime) 
 }
 
 // Called by fpv_drone_tick with the API mutex held.
-void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
-                        AudioParams *out) {
+void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Quat droneRot, Vec3 wind,
+                        bool beeperSwitch, AudioParams *out) {
     Lib &L = lib();
     const DronePreset &p = currentPreset();
     AudioParams ap;
@@ -236,6 +239,7 @@ void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 w
     }
     ap.maxRpm = p.soundMaxRpm;
     ap.blades = p.propBladeCount;
+    ap.sound = p.motorSound;
     ap.beeper = (f.flags & FPV_DRONE_BEEPER) != 0;
     ap.motorBeep = ap.beeper && beeperSwitch;
     ap.paused = (f.flags & FPV_DRONE_PAUSED) != 0;
@@ -252,7 +256,7 @@ void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 w
     Vec3 air = droneVel - wind;
     ap.airflow = std::sqrt(dot(air, air) + wash2);
     ap.windNoise = {p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb};
-    ap.hearing = hearing(dronePos, droneVel);
+    ap.hearing = hearing(dronePos, droneVel, droneRot);
     audioSynth().setParams(ap);
     if (out) *out = ap;  // for the recorder
     audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);

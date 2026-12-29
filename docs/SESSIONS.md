@@ -18,7 +18,7 @@ of this is ever committed):
 |---|---|
 | `btfl_<session>.bbl` | A dump of the flight controller's whole 16 MB flash. It holds **every** log since the flash was last erased, one log per arm. |
 | `<session> VID000NN.mov` | Goggles DVR, 720x480, nominal 60 fps, H.264. **One file per FC power-up** (a battery). The audio track is silent. The file dates are wrong (the DVR's clock isn't set). |
-| `<session>.m4a` (optional) | The pilot's phone recording (Voice Memos): their voice, the motors and a lot of wind. |
+| `<session>.m4a` (optional) | The pilot's phone recording (Voice Memos): their voice, the motors and a lot of wind. On day 27 the phone lay on the car's roof, over the driver. |
 
 ## Tools
 
@@ -280,7 +280,9 @@ whose changes agree with its Doppler (they're the same radial speed). Where
 the sound is clear the two agree within 0.4 m/s (median). Day 27's range
 push goes out to about 120 m and back. The audio map's intercept was fitted
 on close flying, so distances are relative to the take-off spot beside the
-pilot.
+pilot. **Don't use it for close flying:** around the car it says 8-25 m where
+the DVR's path puts the quad 1-5 m away. Its far distances haven't been checked against
+a path.
 
 **Results.** See D63. In short: the battery model was most of the error
 (the old preset read 0.12-0.39 V high, so the motors spun 12-22 % fast and
@@ -299,9 +301,8 @@ field (scene reconstruction).
 
 ### To do (not yet)
 
-- **Motor sound.** Match the Air65's motor synth to the pilot's recording
-  (day 27): the blade-pass lines and harmonics at known rpm are in
-  `audio_track.py`'s spectra.
+- **Motor sound.** Done (2026-12-29): see "Motor sound" below and
+  `docs/DECISIONS.md` D66.
 - **OSD with analog effects.** Update the OSD rendering with the analog
   effects on, against the DVR's look (the goggles' OSD through the analog
   link).
@@ -391,6 +392,46 @@ field (scene reconstruction).
           frame-to-frame rotation, which held well over 1/30 s.
   - GeoTracker for Blender (KeenTools, commercial, about $20 a month)
     is a semi-manual fallback for one clip.
+
+## Motor sound
+
+The synth's whoop sound was measured in day 27's recording (`docs/DECISIONS.md`
+D66). It needs a path in the car's frame (`car_smooth.py`'s
+`flight_<video>_l<log>.npz`) and the phone's place. In
+`tools/sessions/training/`:
+
+| File | What |
+|---|---|
+| `roof_view.py SESSION --scene DIR --out DIR [--each]` | The car's roof from straight above, out of every DVR frame that sees it: shows where the phone lay. Its place goes into `notes.json` as `"phone": {"pos": [nose, left, up]}` (metres, the car's frame). |
+| `sound_data.py` | The recording cut into 43 ms frames, each with the motors' rpm and rotor phases, the distance and both directions. |
+| `sound_measure.py clock SESSION` | The audio map's leftover offset per log, from the blades' tones. |
+| `sound_measure.py frames SESSION` | Every frame's shaft orders and noise bands. Four orders where no tone can be are measured too: they must come out as nothing. |
+| `sound_fit.py SESSION` | The noise against rpm, current, distance, direction and the roof's shadow. Its line fit is only a first look: use `sound_compare.py`'s levels. |
+| `sound_compare.py SESSION [--generic]` | The real synth code playing the logged flights, measured the same way as the recording: the differences in dB. This is what the preset was tuned on (logs 5, 6, 8, 9) and checked on (15, 17, 20, 22). |
+| `sound_listen.py SESSION OUT name:log:from:to...` | WAVs to judge by ear: the recording, the generic sound, the measured one. |
+
+What it taught:
+
+- **The phone lay at (0.08, 0.44, 1.44)**, face up, about 10 cm behind the
+  windscreen, in the same place for all four batteries. `check_track.py` and
+  `locate.py` call it "in the car", which is close enough for them.
+- **Travel time is a good check of everything at once.** With the path, the
+  phone's place and the clocks right, every log's tones line up best at the
+  same offset (-8 to -12 ms: the travel time that the audio map's intercept
+  had swallowed).
+- **The phone didn't compress the sound:** the highs fall as distance^-0.97.
+  Against audio_track.py's wrong distances it looked as if it did.
+- **The roof casts a shadow:** a quad under the phone's horizon loses up to
+  20 dB of its highs. Levels come from frames above it only.
+  `sound_listen.py` puts a rough shadow back on, and makes the synth too
+  quiet (often by 10 dB) while the quad is just under the phone's horizon.
+- **Average with medians over half-second blocks.** Gusts and voices are loud
+  enough to own a mean.
+- **Don't trust the phone's top octave.** Its noise rises above 10 kHz (the
+  microphone) and stops at 16 kHz (AAC). Fitted as it was, it sounded like a
+  "shh": the synth stays under the recording there.
+- **For next time:** a minute of hover at 1-2 m with the phone sheltered from
+  the wind would give the noise under 2 kHz, which this recording can't.
 
 ## Scene reconstruction
 

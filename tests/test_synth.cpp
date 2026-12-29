@@ -311,8 +311,128 @@ static void testKnock() {
     }
 }
 
+// The power of one frequency in a mono signal (Hann window), as the rms of
+// the sine there.
+static double toneRms(const std::vector<float> &x, double hz, double rate) {
+    double re = 0, im = 0, w = 0;
+    for (size_t i = 0; i < x.size(); i++) {
+        double h = 0.5 - 0.5 * std::cos(6.283185307179586 * i / x.size()), a = 6.283185307179586 * hz * i / rate;
+        re += h * x[i] * std::cos(a), im -= h * x[i] * std::sin(a), w += h;
+    }
+    return std::sqrt(2 * (re * re + im * im)) / w;
+}
+
+// One second of a quad's measured sound (MotorSound), mono.
+static std::vector<float> measuredSound(const MotorSound &sound, float rpm, float axis, uint32_t rate = 48000,
+                                        float fromPilot = 1) {
+    AudioSynth synth;
+    synth.configure(rate, 1);
+    synth.setVolume(1.0f, 1.0f, 1.0f);
+    AudioParams p;
+    p.sound = sound;
+    for (float &r : p.rpm) r = rpm;
+    p.hearing.fromPilot = fromPilot;
+    p.hearing.gain = 1;
+    p.hearing.delay = 0.01f;
+    p.hearing.axis = axis;
+    synth.setParams(p);
+    std::vector<float> out(rate), buf(480);
+    for (int i = 0; i < 300; i++) synth.read(buf.data(), 480);  // settle: the glides, the cross-fade from onboard
+    for (size_t i = 0; i + 480 <= out.size(); i += 480) {
+        synth.read(buf.data(), 480);
+        std::copy(buf.begin(), buf.end(), out.begin() + i);
+    }
+    return out;
+}
+
+// A measured sound (D66) plays the levels its preset gives: each tone at its
+// order of the shaft, its own power of the rpm and its share along the
+// rotors' axis; the noise's bands at their density, whatever the sample rate.
+static void testMeasuredSound() {
+    MotorSound s;
+    s.gain = 1;
+    s.rpm = 30000;
+    s.tones = 3;
+    s.tone[0] = {1, -40, 3, 0};
+    s.tone[1] = {3, -30, 2, 0};
+    s.tone[2] = {6, -34, 2, 0.9f};
+    // four motors in phase add up in amplitude: 6 dB over four unrelated ones
+    auto level = [&](float rpm, int order, float axis) {
+        return db(toneRms(measuredSound(s, rpm, axis), rpm / 60.0 * order, 48000), 2.0);
+    };
+    double one = level(30000, 1, 1), blade = level(30000, 3, 1), twice = level(30000, 6, 1);
+    std::printf("measured sound: tones %.1f %.1f %.1f dB (asked -40 -30 -34)\n", one, blade, twice);
+    CHECK(std::fabs(one + 40) < 0.7 && std::fabs(blade + 30) < 0.7 && std::fabs(twice + 34) < 0.7,
+          "each tone at its level (%.1f %.1f %.1f)", one, blade, twice);
+    double slower = level(15000, 1, 1) - one, slowerBlade = level(15000, 3, 1) - blade;
+    CHECK(std::fabs(slower + 18.06) < 0.7 && std::fabs(slowerBlade + 12.04) < 0.7,
+          "half the rpm: rpm^3 and rpm^2 (%.1f and %.1f dB)", slower, slowerBlade);
+    // rpm^6 up to twice the rpm (36 dB), its square from there (12 dB), and
+    // quiet enough to stay clear of the soft clipping
+    MotorSound steep = s;
+    steep.gain = 0.01f;
+    steep.tone[1].rpmPower = 6;
+    double base = toneRms(measuredSound(steep, 30000, 1), 1500, 48000);
+    double doubled = db(toneRms(measuredSound(steep, 60000, 1, 192000), 3000, 192000), base);
+    double fourfold = db(toneRms(measuredSound(steep, 120000, 1, 192000), 6000, 192000), base);
+    std::printf("measured sound: a steep tone at 2x and 4x the rpm %+.1f %+.1f dB\n", doubled, fourfold);
+    CHECK(std::fabs(doubled - 36.1) < 1.5 && std::fabs(fourfold - 48.2) < 2.5,
+          "a steep tone doesn't run away past twice the rpm (%.1f, %.1f dB)", doubled, fourfold);
+    double edge = level(30000, 6, 0) - twice, edgeBlade = level(30000, 3, 0) - blade;
+    std::printf("measured sound: edge-on %.1f dB (order 6, 0.9 axial), %.1f dB (order 3, none)\n", edge, edgeBlade);
+    CHECK(std::fabs(edge + 10) < 0.7 && std::fabs(edgeBlade) < 0.3, "a dipole's edge is quiet (%.1f, %.1f dB)", edge,
+          edgeBlade);
+    CHECK(toneRms(measuredSound(s, 30000, 1), 3500, 48000) < 1e-3, "nothing at an order it doesn't have");
+
+    MotorSound n;
+    n.gain = 1;
+    n.rpm = 30000;
+    n.bands = 1;
+    n.band[0] = {3000, 2, -60};
+    // the band-pass's noise bandwidth is pi / 2 hz / q
+    double want = -60 + 10 * std::log10(1.5707963 * 3000 / 2);
+    for (uint32_t rate : {32000u, 48000u, 96000u}) {
+        // onboard: from the pilot the air takes some of it, more at a low sample rate
+        double got = db(monoRms(measuredSound(n, 30000, 1, rate, 0)), 1);
+        std::printf("measured sound: noise %.1f dB at %u Hz (asked %.1f)\n", got, rate, want);
+        CHECK(std::fabs(got - want) < 1.0, "the noise's level at %u Hz (%.1f, not %.1f dB)", rate, got, want);
+    }
+    CHECK(monoRms(measuredSound(n, 0, 1)) < 1e-6, "silent with the motors stopped");
+
+    // loud and changing fast: no NaN, within full scale, no click (a step
+    // much larger than the sound's own)
+    s.gain = 4;
+    AudioSynth synth;
+    synth.configure(48000, 2);
+    synth.setVolume(1.0f, 1.0f, 1.0f);
+    std::vector<float> buf(960), all;
+    AudioParams p;
+    p.sound = s;
+    p.sound.tone[2].level = -120;
+    for (int i = 0; i < 200; i++) {
+        for (float &r : p.rpm) r = i / 20 % 2 ? 40000.0f : 12000.0f;
+        synth.setParams(p);
+        synth.read(buf.data(), 480);
+        all.insert(all.end(), buf.begin(), buf.end());
+    }
+    bool finite = true;
+    double peak = 0;
+    for (float v : all) finite = finite && std::isfinite(v), peak = std::fmax(peak, std::fabs(v));
+    CHECK(finite && peak <= 1.0, "stays within full scale (%.2f)", peak);
+    // the steepest the tones themselves can be at 40000 rpm, all four motors
+    // in phase: each one's peak times 2 pi f / 48000
+    double steepest = 0;
+    for (int i = 0; i < 2; i++) {
+        const MotorSound::Tone &o = p.sound.tone[i];
+        double tonePeak = 4 * 0.7071 * s.gain * std::pow(10, o.level / 20) * std::pow(40.0 / 30.0, o.rpmPower);
+        steepest += tonePeak * 6.283185 * o.order * 40000 / 60 / 48000;
+    }
+    CHECK(maxStep(all, 0, all.size() / 2) < steepest * 1.02, "rpm steps don't click (%.3f)", maxStep(all, 0, all.size() / 2));
+}
+
 int main() {
     testKnock();
+    testMeasuredSound();
     testEars();
     testWindNoise();
     for (float fps : {25.0f, 30.0f, 60.0f}) {

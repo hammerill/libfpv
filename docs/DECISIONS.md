@@ -1610,7 +1610,8 @@ glided over 15 ms. Each motor mixes a band-limited blade-pass saw
 pairs), RPM-tracking low-passed noise scaled by load, and a
 once-per-revolution wobble from prop damage. Betaflight's beeper is a
 2.7 kHz tone. The output is soft-clipped with `tanh`. The beeps and the
-hearing from the pilot are D31.
+hearing from the pilot are D31. The whoops don't play this generic sound but
+one measured on a real Air65 II (D66).
 
 ### D17. Motor state is cleared on spawn and despawn
 
@@ -3881,3 +3882,75 @@ PIDs, and it was saved.
   cell count is still in the EEPROM, select that one. A profile the player
   changed anything in, or one without the preset's cell count, is left alone.
 * The `pid_profile_cells` test covers both.
+
+### D66. The whoops' sound, measured on a real Air65 II
+
+The generic drone (D16) is a saw at the blades' beat with a little noise. The
+Air65 II of 2026-12-27 was recorded by the pilot's phone, lying on the roof of
+the car the flights went around, and its place against the phone is known to a
+few centimetres (`docs/SESSIONS.md`), so the sound could be taken apart: each
+order of each motor's shaft at its logged rpm, and the noise between them,
+against rpm, distance and direction.
+
+**What a whoop sounds like**, heard 1 m away (levels against each other):
+
+- *Mostly hiss.* From 2 to 15 kHz the noise has more power than the blades'
+  beat at hover. Matched at the blades' beat, the generic sound had 6 to 25 dB
+  too little of it. It isn't chopped by the blades: its envelope has no line at
+  their beat.
+- *The blades' beat* (order 3): amplitude ~ rpm^2, the same in every direction.
+- *Once a turn* (order 1), an unbalanced prop: ~ rpm^3.8, hidden at hover, as
+  loud as the blades' beat on a punch. The generic sound had none.
+- *Order 6* is mostly a dipole: about 7 dB quieter edge-on than from above or below.
+  It is both the blades' second harmonic and the motor's electrical tone
+  (12 poles, 6 pairs), which this recording can't tell apart. The rest, orders
+  2, 4, 5 and 7 to 9, is 10 dB or more under the beat at hover.
+- *Nothing measurable above order 9*, where the generic sound has harmonics up
+  to 18.
+
+**The model** (`MotorSound`, `src/shared/config/motor_sound.h`; `"sound"` in
+the propeller JSON, `assets/presets/README.md`): up to 12 tones, each with its
+order, level, power of the rpm and axial share (cos^2 of the angle from the
+rotors' axis), and up to 6 bands of independent noise. Beyond twice the
+reference rpm everything follows rpm^2: the steep tones were only measured up
+to there. The ear's angle is `Hearing::axis`; onboard, between the motors, it
+is the mean over all directions. Distance, air, walls, ground and ears stay
+D31's. It costs no more CPU than the generic sound.
+
+**How well it fits.** The synth itself played the logged flights and was
+measured like the recording. On the four flights it wasn't tuned on:
+
+- The blades' beat is within 1 dB at every rpm where it can be heard.
+- Order 6 is 3.4 to 4.5 dB too quiet under 35000 rpm and within 2.5 dB above.
+- Of 30 noise cells from 2 to 9 kHz (6 bands, 5 rpm ranges) 25 are within
+  3 dB, the worst 4.4 dB off. The generic sound, matched at the blades' beat,
+  is 6 to 22 dB too quiet in them.
+- Above 10 kHz it is quieter than the recording on purpose, mostly by 3 to
+  8 dB (next).
+
+**The highs were turned down.** The first fit followed the recording up to
+15 kHz, where its noise rises by 5 dB from 8 kHz on, and the last band spilled
+past 16 kHz, where the phone's AAC cuts and nothing was measured. By ear that
+was a "shh" on top of the quad, worst up close. A phone's microphone resonates
+up there, so the rise is most likely its own: the noise is now level from 8 to
+12 kHz and falls from there. Under 9 kHz nothing changed.
+
+**Which quads.** The Air65 II's propeller, and the Fluid75's with its reference
+rpm scaled to the same blade tip speed (21000 for its 40 mm props): a guess,
+nothing was recorded. A propeller without `"sound"` keeps the generic drone,
+bit for bit. Both whoops keep the loudness they had at hover (A-weighted).
+
+**Recordings** carry the sound with the flight's audio parameters, so a replay
+sounds the same with other presets installed. Older ones play the generic
+drone they were flown with.
+
+**Not from the data:**
+
+- *Under 2 kHz the noise is an upper bound:* wind and voices cover it there.
+- *The phone's microphone* has an unknown response: that the rise above
+  10 kHz is its own, and how the noise falls above 12 kHz, are assumptions.
+- *The level's slow wander* (4 dB, over about half a second) is left out: it
+  can't be told from the errors of the path and of the roof's shadow.
+- *Current at a given rpm* changes the noise above 2 kHz by at most 0.4 dB per
+  dB, and is left out.
+- *The sound onboard* was never recorded: it is the same source, undirected.

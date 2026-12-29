@@ -11,8 +11,8 @@
 
 namespace fpv {
 
-void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
-                        AudioParams *out);  // api_present.cpp
+void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Quat droneRot, Vec3 wind,
+                        bool beeperSwitch, AudioParams *out);  // api_present.cpp
 
 static_assert(FPV_INPUT_CHANNEL_COUNT == kChannelCount && FPV_CHANNEL_COUNT <= kChannelCount,
               "the public channels are the first of the input channels");
@@ -392,8 +392,9 @@ static bool worldRay(double simTime, Vec3 o, Vec3 d, float maxDist, float &t, Ve
 }
 
 // The game's wind made local around the drone (probes into the world) for
-// the next simulation steps.
-static void refreshWind(const FlightSnapshot &s, float frameDt) {
+// the next simulation steps. `at`: the drone, or where it was just placed
+// (the snapshot is still at the old spot then).
+static void refreshWind(const FlightSnapshot &s, Vec3 at, float frameDt) {
     Lib &L = lib();
     if (!effWindEnabled() || !s.active) {
         L.windProbe.reset();
@@ -402,7 +403,7 @@ static void refreshWind(const FlightSnapshot &s, float frameDt) {
     }
     auto ray = [&](Vec3 o, Vec3 d, float maxDist, float &t, Vec3 &n) { return worldRay(s.simTime, o, d, maxDist, t, n); };
     WindAmbient ambient = L.windSet ? L.windAmbient : WindAmbient{};
-    L.server->setWind(L.windProbe.update(frameDt, s.pos, ambient, effWindStrength(), L.windSources, ray));
+    L.server->setWind(L.windProbe.update(frameDt, at, ambient, effWindStrength(), L.windSources, ray));
 }
 
 // Where the ear is when the drone is heard from the pilot: in the LOS view
@@ -703,13 +704,15 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     // Not before the server steps a newly placed drone: this snapshot is
     // still the old drone's or the old spot's. The planes cast at the new
     // spot (api.cpp) stay, and no ray starts where the drone was.
-    if (cur.simTime != L.placedSnapTime) {
+    const bool stepped = cur.simTime != L.placedSnapTime;
+    if (stepped) {
         refreshRaycastProxies(cur);
         refreshVideoProbe(cur);
     }
     L.server->setGravity(L.effGravity());
-    refreshWind(cur, frameDt);
-    refreshHearing(cur, pos, hearsFromPilot(), frameDt);
+    // clear of the ground it may have been placed on
+    refreshWind(cur, stepped ? cur.pos : L.placedPos + L.gravityUp() * 0.1f, frameDt);
+    if (stepped) refreshHearing(cur, pos, hearsFromPilot(), frameDt);
 
     fpv_frame f;
     memset(&f, 0, sizeof(f));
@@ -945,7 +948,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     }
 
     AudioParams audio;
-    updatePresentation(f, pos, vel, cur.wind, cur.beeperSwitch, &audio);
+    updatePresentation(f, pos, vel, rot, cur.wind, cur.beeperSwitch, &audio);
     recordLiveFrame(cur, f, audio, p.camera.offset, tilt);
     ghostTick(frameDt, f);
     L.lastFrame = f;

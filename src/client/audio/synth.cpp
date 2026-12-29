@@ -195,6 +195,7 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
     }
     cur.maxRpm = target.maxRpm;
     cur.blades = target.blades;
+    cur.sound = target.sound;
     cur.beeper = target.beeper;
     cur.motorBeep = target.motorBeep;
     const Hearing &th = target.hearing;
@@ -206,6 +207,7 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
     toward(h.wallCutoff, th.wallCutoff);
     toward(h.pan, th.pan);
     toward(h.front, th.front);
+    toward(h.axis, th.axis);
     toward(h.groundGain, th.groundGain);
     toward(h.echoGain, th.echoGain);
     toward(h.reverb, th.reverb);
@@ -264,10 +266,102 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
     const float buffetKick = std::sqrt(2.0f * buffetTheta) * 1.7320508f;  // uniform noise has variance 1/3
     const float aBuffet = onePole(4.0f * kBuffetHz, rate);
 
+    // A sound measured on the real quad: each tone's amplitude per motor and
+    // the noise's level, at the block's start and end, from the rpm and the
+    // ear's angle from the rotors' axis. Onboard there is no such angle (the
+    // ear is between the motors): the mean over every direction, cos^2 = 1/3.
+    const MotorSound &voice = cur.sound;
+    const bool measured = voice.measured();
+    int orders = 0;
+    float toneFrom[4][MotorSound::kMaxOrder + 1], toneTo[4][MotorSound::kMaxOrder + 1];
+    float hissFrom = 0, hissTo = 0;
+    if (measured) {
+        auto cos2 = [&](float axis) {
+            float a = std::clamp(axis, -1.0f, 1.0f);
+            return m_mix * a * a + (1 - m_mix) / 3.0f;
+        };
+        // Measured up to about twice the levels' rpm: from there on every part
+        // grows with its square, or the steepest tones would drown the rest.
+        auto grow = [](float power, float lx) {
+            constexpr float kLog2 = 0.69314718f;
+            return power * std::min(lx, kLog2) + 2 * std::max(0.0f, lx - kLog2);
+        };
+        auto levels = [&](const AudioParams &p, float c2, float tones[4][MotorSound::kMaxOrder + 1], float &hiss) {
+            float power = 0;
+            for (int m = 0; m < 4; m++) {
+                for (int k = 0; k <= MotorSound::kMaxOrder; k++) tones[m][k] = 0;
+                float x = std::fabs(p.rpm[m]) / voice.rpm;
+                if (x < 0.01f) continue;
+                float lx = std::log(x);
+                for (int i = 0; i < voice.tones; i++) {
+                    const MotorSound::Tone &o = voice.tone[i];
+                    // the level is the rms of four motors: a peak of sqrt(2) / 2 of it each
+                    tones[m][o.order] += 0.70710678f * voice.gain *
+                                         std::exp(0.11512925f * o.level + grow(o.rpmPower, lx)) *
+                                         std::sqrt(1 - o.axial + o.axial * c2);
+                }
+                // a damaged prop hisses more
+                float n = std::exp(grow(voice.noiseRpmPower, lx)) * (1 + 1.5f * cur.damage[m]);
+                power += 0.25f * n * n;
+            }
+            hiss = voice.gain * std::sqrt(power * (1 - voice.noiseAxial + voice.noiseAxial * c2));
+        };
+        levels(from, cos2(hf.axis), toneFrom, hissFrom);
+        levels(cur, cos2(h.axis), toneTo, hissTo);
+        for (int i = 0; i < voice.tones; i++) orders = std::max(orders, (int)voice.tone[i].order);
+        for (int b = 0; b < voice.bands; b++) {
+            Biquad &q = m_band[b];
+            q.b0 = 0;
+            if (!m_bandSeed[b]) m_bandSeed[b] = 0x2f6e2b1u * (uint32_t)(b + 1) + 1u;
+            if (voice.band[b].hz >= harmonicLimit) continue;
+            float w = kTwoPiF * voice.band[b].hz / rate, al = std::sin(w) / (2 * voice.band[b].q);
+            // uniform noise in [-1, 1) has 2/3 / rate of power per Hz
+            float g = std::exp(0.11512925f * voice.band[b].level) * std::sqrt(1.5f * rate);
+            q.b0 = g * al / (1 + al);
+            q.a1 = -2 * std::cos(w) / (1 + al);
+            q.a2 = (1 - al) / (1 + al);
+        }
+    }
+
     for (uint32_t f = 0; f < frames; f++) {
         float t = frames > 1 ? (float)f / (frames - 1) : 1.0f;
         float left = 0, right = 0;
-        for (int m = 0; m < 4; m++) {
+        if (measured) {
+            for (int m = 0; m < 4; m++) {
+                float rev = std::fabs(from.rpm[m] + (cur.rpm[m] - from.rpm[m]) * t) / 60.0f;
+                if (rev < 1.0f) continue;
+                advancePhase(m_shaft[m], rev * dtf);
+                // every order of the shaft by the recurrence above
+                float x = kTwoPiF * m_shaft[m];
+                float sK = std::sin(x), c2 = 2.0f * std::cos(x), sPrev = 0, s = 0;
+                for (int k = 1; k <= orders; k++) {
+                    if (rev * k >= harmonicLimit) break;
+                    s += sK * (toneFrom[m][k] + (toneTo[m][k] - toneFrom[m][k]) * t);
+                    float next = c2 * sK - sPrev;
+                    sPrev = sK;
+                    sK = next;
+                }
+                float dmg = cur.damage[m];
+                if (dmg > 0) s *= 1.0f + dmg * 0.6f * std::sin(x);
+                float pan = std::clamp(cur.pan[m], -1.0f, 1.0f);
+                left += s * (1.0f - 0.3f * pan);
+                right += s * (1.0f + 0.3f * pan);
+            }
+            float hiss = 0;
+            for (int b = 0; b < voice.bands; b++) {
+                Biquad &q = m_band[b];
+                m_bandSeed[b] = m_bandSeed[b] * 1664525u + 1013904223u;
+                float white = (float)(int32_t)m_bandSeed[b] / 2147483648.0f;
+                float y = q.b0 * (white - q.x2) - q.a1 * q.y1 - q.a2 * q.y2;
+                q.x2 = q.x1, q.x1 = white;
+                q.y2 = q.y1, q.y1 = y;
+                hiss += y;
+            }
+            hiss *= hissFrom + (hissTo - hissFrom) * t;
+            left += hiss;
+            right += hiss;
+        }
+        for (int m = 0; m < 4 && !measured; m++) {
             float rpm = from.rpm[m] + (cur.rpm[m] - from.rpm[m]) * t;
             float load = from.load[m] + (cur.load[m] - from.load[m]) * t;
             float spin = std::clamp(std::fabs(rpm) / std::max(1000.0f, cur.maxRpm), 0.0f, 1.2f);

@@ -12,7 +12,7 @@ namespace fpv {
 namespace wire {
 
 std::string protocolId() {
-    std::string id = "libfpv-wire 8 " LIBFPV_VERSION_STRING;
+    std::string id = "libfpv-wire 9 " LIBFPV_VERSION_STRING;
 #if defined(LIBFPV_DEV_RUNTIME)
     // A development build keeps the version of the release it follows, and
     // its messages may differ from that release's: only the server of the
@@ -95,15 +95,15 @@ void get(Reader &r, VtxSettings &v) {
 void put(Writer &w, const DronePreset &p) {
     pack(w, p.name, p.fileName, p.description, p.physics, p.gyroBaseNoiseAmp, p.gyrobaseNoiseFreq, p.frameHarmonic1Amp,
          p.frameHarmonic1Freq, p.frameHarmonic2Amp, p.frameHarmonic2Freq, p.motorImbalance, p.maxGroundEffectDist,
-         p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.camera,
-         p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
+         p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.motorSound,
+         p.camera, p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
     pack(w, p.payloadMass, p.payloadDrop);
 }
 void get(Reader &r, DronePreset &p) {
     unpack(r, p.name, p.fileName, p.description, p.physics, p.gyroBaseNoiseAmp, p.gyrobaseNoiseFreq, p.frameHarmonic1Amp,
            p.frameHarmonic1Freq, p.frameHarmonic2Amp, p.frameHarmonic2Freq, p.motorImbalance, p.maxGroundEffectDist,
-           p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.camera,
-         p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
+           p.soundMaxRpm, p.propBladeCount, p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb, p.motorSound,
+           p.camera, p.vtx, p.vtxShadowDb, p.collision, p.betaflightDiff);
     unpack(r, p.payloadMass, p.payloadDrop);
 }
 

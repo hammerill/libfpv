@@ -552,6 +552,10 @@ void testRaycastGroundAfterRecreate() {
     fpv_world_set_raycast_callback(raycastLedgeLogged, nullptr);
     Session s;
     float a[3] = {0, 50, 0};
+    fpv_wind wind;
+    fpv_wind_defaults(&wind);
+    wind.velocity[0] = 8;
+    fpv_wind_set(&wind);  // its rays look for shelter around the drone
     s.spawn(a);
     s.rc.send();
     s.run(0.5f);
@@ -560,12 +564,17 @@ void testRaycastGroundAfterRecreate() {
     float b[3] = {100, 50, 0};
     s.spawn(b);
     size_t atCreate = g_rayFrom.size();
-    fpv_drone_tick(s.drone, 0.01f, &s.f);  // before any step
+    // before any step; long enough for the hearing's rays (10 times a
+    // second, once the sound is pulled) to be due
+    float pulled[2];
+    fpv_audio_read(pulled, 1);
+    fpv_drone_tick(s.drone, 0.2f, &s.f);
     int stale = 0;
     for (auto &o : g_rayFrom)
-        if (std::fabs(o[0] - 100) > 5) stale++;
+        if (o[0] < 50) stale++;  // the wind also looks 25 m to each side of the new spot
     CHECK(atCreate > 0, "fpv_drone_create casts the planes");
     CHECK(stale == 0, "%d of %zu rays start at the old drone", stale, g_rayFrom.size());
+    fpv_wind_set(nullptr);
     s.run(1.0f);
     CHECK(std::fabs(s.f.position[0] - 100) < 1 && std::fabs(s.f.position[1] - 50) < 0.1f,
           "rests at the new spot: x %.2f, y %.2f", s.f.position[0], s.f.position[1]);
@@ -4227,6 +4236,46 @@ void testOsdHdCanvas() {
     a.destroy();
 }
 
+// The whoops play the sound measured on a real one (the propeller's "sound",
+// docs/DECISIONS.md D66), mostly hiss; the 5" keeps the generic drone, mostly
+// its blades' beat. Told apart by how much the sound changes from sample to
+// sample: 0.8 to 1.15 for the hiss, 0.2 to 0.45 for the same whoops with the
+// generic sound.
+void testMeasuredSound() {
+    CHECK(fpv_audio_configure(48000, 2) == FPV_OK, "audio configure");
+    fpv_audio_set_volume(1.0f);
+    fpv_audio_set_beep_volume(0.0f);
+    fpv_audio_set_wind_noise_volume(0.0f);
+    std::vector<float> buf(960);
+    for (const char *preset : {"betafpv-air65-ii", "fluid75", "freestyler-5"}) {
+        Session s;
+        float p[3] = {0, 0, 0};
+        s.spawn(p, preset);
+        s.run(0.3f);
+        s.arm();
+        s.rc.ch[2] = -0.1f;
+        double sum = 0, second = 0;
+        for (int i = 0; i < 100; i++) {
+            s.run(0.01f);
+            fpv_audio_read(buf.data(), 480);
+            if (i < 40) continue;  // the last quad's sound glides away
+            for (size_t k = 1; k + 1 < 480; k++) {
+                double x = buf[2 * k], d = buf[2 * k - 2] - 2 * x + buf[2 * k + 2];
+                sum += x * x, second += d * d;
+            }
+        }
+        double bright = std::sqrt(second / std::fmax(sum, 1e-12));
+        bool whoop = std::strcmp(preset, "freestyler-5") != 0;
+        std::printf("    %s: brightness %.2f\n", preset, bright);
+        CHECK(sum > 1e-4, "%s is heard", preset);
+        CHECK(whoop ? bright > 0.6 : bright < 0.6, "%s plays the %s sound (%.2f)", preset, whoop ? "measured" : "generic",
+              bright);
+        s.destroy();
+    }
+    fpv_audio_set_beep_volume(0.1f);
+    fpv_audio_set_wind_noise_volume(0.1f);
+}
+
 void testOsdAudioOverlay() {
     Session s;
     float p[3] = {0, 0, 0};
@@ -6651,6 +6700,7 @@ int main(int argc, char **argv) {
         {"gps_elements_after_reboot", testGpsElementsAfterReboot},
         {"osd_profiles", testOsdProfiles},
         {"osd_audio_overlay", testOsdAudioOverlay},
+        {"measured_sound", testMeasuredSound},
         {"osd_hd_canvas", testOsdHdCanvas},
         {"boot_logo_on_spawn", testBootLogoOnSpawn},
         {"osd_refresh", testOsdRefresh},

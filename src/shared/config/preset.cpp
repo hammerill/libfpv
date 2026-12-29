@@ -60,6 +60,46 @@ static float aspectOf(const json &j, float def, const char *key = "aspect") {
     return def;
 }
 
+// A propeller's "sound": tones and noise bands measured on a real quad
+// (assets/presets/README.md). Anything out of range is left out.
+static MotorSound motorSoundFrom(const json &j) {
+    MotorSound s;
+    if (!j.is_object()) return s;
+    s.gain = std::clamp(num(j, "gain", 1.0f), 0.0f, 1000.0f);
+    s.rpm = std::clamp(num(j, "rpm", s.rpm), 1000.0f, 200000.0f);
+    if (j.contains("tones") && j["tones"].is_array()) {
+        for (const json &t : j["tones"]) {
+            if (!t.is_object() || s.tones >= MotorSound::kMaxTones) continue;
+            MotorSound::Tone o;
+            float order = num(t, "order", 0);
+            if (!(order >= 1 && order <= MotorSound::kMaxOrder)) continue;
+            o.order = (int32_t)order;
+            o.level = std::clamp(num(t, "level", -120.0f), -160.0f, 20.0f);
+            o.rpmPower = std::clamp(num(t, "rpmPower", 2.0f), 0.0f, 8.0f);
+            o.axial = std::clamp(num(t, "axial", 0.0f), 0.0f, 1.0f);
+            s.tone[s.tones++] = o;
+        }
+    }
+    if (j.contains("noise") && j["noise"].is_object()) {
+        const json &n = j["noise"];
+        s.noiseRpmPower = std::clamp(num(n, "rpmPower", 2.0f), 0.0f, 8.0f);
+        s.noiseAxial = std::clamp(num(n, "axial", 0.0f), 0.0f, 1.0f);
+        if (n.contains("bands") && n["bands"].is_array()) {
+            for (const json &b : n["bands"]) {
+                if (!b.is_object() || s.bands >= MotorSound::kMaxBands) continue;
+                MotorSound::Band o;
+                o.hz = num(b, "hz", 0);
+                if (!(o.hz >= 20 && o.hz <= 20000)) continue;
+                o.q = std::clamp(num(b, "q", 1.0f), 0.1f, 20.0f);
+                o.level = std::clamp(num(b, "level", -120.0f), -200.0f, 0.0f);
+                s.band[s.bands++] = o;
+            }
+        }
+    }
+    if (!s.tones && !s.bands) s.gain = 0;
+    return s;
+}
+
 // Component files are referenced by their "name" field (SimITL convention).
 static json findByName(const fs::path &dir, const std::string &name) {
     std::error_code ec;
@@ -192,6 +232,7 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
     s.propHarmonic1Amp = num(pr, "propHarmonic1Amp", 0.1f);
     s.propHarmonic2Amp = num(pr, "propHarmonic2Amp", 0.3f);
     float propMass = num(pr, "mass", 0.0028f);
+    if (pr.contains("sound")) p.motorSound = motorSoundFrom(pr["sound"]);
     float nameDiameter = 5.0f, namePitch = 0.0f;
     propSizeFromName(str(pr, "name"), nameDiameter, namePitch);
     float diameterInch = num(pr, "diameterInch", nameDiameter);

@@ -6,6 +6,8 @@
 #include <mutex>
 #include <vector>
 
+#include "config/motor_sound.h"
+
 namespace fpv {
 
 // How the drone reaches the ear when it is heard from the pilot (see
@@ -27,6 +29,7 @@ struct Hearing {
     float reverb = 0;         // send into the reverberation
     float reverbTime = 0.5f;  // RT60, s
     float onboardReverb = 0;  // send when heard onboard (a room around the drone)
+    float axis = 0;           // cosine of the ear's direction from the rotors' axis: 1 above the drone, 0 edge-on, -1 below
 };
 
 // Wind noise: the air flowing over the onboard camera's microphone, heard in
@@ -46,6 +49,7 @@ struct AudioParams {
     float pan[4] = {0, 0, 0, 0};       // -1 left .. 1 right, onboard
     float maxRpm = 30000;
     float blades = 3;
+    MotorSound sound;        // measured on the real quad, else the generic drone
     bool beeper = false;     // Betaflight's buzzer (arming, low battery, failsafe...)
     bool motorBeep = false;  // the pilot's beeper switch: beeps through the motors (DShot beacon)
     bool paused = false;
@@ -109,6 +113,15 @@ private:
     double m_beepPhase = 0, m_motorBeepPhase = 0;
     float m_beepEnv = 0, m_motorBeepEnv = 0;  // short ramps, so beeps don't click
     uint32_t m_seed = 0x12345678u;
+    // a measured sound (MotorSound): each motor's shaft, and the noise
+    // bands' band-pass filters with their own generators
+    float m_shaft[4] = {0, 0, 0, 0};  // in turns, [0, 1)
+    struct Biquad {
+        float b0 = 0, a1 = 0, a2 = 0;  // b2 = -b0, b1 = 0
+        float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    };
+    Biquad m_band[MotorSound::kMaxBands];
+    uint32_t m_bandSeed[MotorSound::kMaxBands] = {};
     // wind noise: its own generator, a 25 Hz high-pass, the mic's two-pole
     // low-pass and the buffeting's slow random level
     uint32_t m_windSeed = 0x9e3779b9u;

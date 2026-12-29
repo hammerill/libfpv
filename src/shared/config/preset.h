@@ -8,6 +8,7 @@
 
 #include "fpv_math.h"
 #include "config/bf_config.h"
+#include "config/motor_sound.h"
 #include "config/physics.h"
 
 namespace fpv {
@@ -103,6 +104,7 @@ struct DronePreset {
     float soundMaxRpm = 30000.0f;
     float propBladeCount = 3;
     WindNoiseSettings windNoise;
+    MotorSound motorSound;  // the propeller's "sound", if it was measured
     CameraSettings camera;
     VtxSettings vtx;
     // dB the frame and battery cost the VTX's signal toward the front

@@ -20,5 +20,30 @@
     "propHarmonic1Amp": 0.1,
     "propHarmonic2Amp": 0.3,
     "mass": 0.00018,
-    "durability": 30.0
+    "durability": 30.0,
+    "sound": {
+        "gain": 13.2,
+        "rpm": 27000.0,
+        "tones": [
+            { "order": 1, "level": -59.5, "rpmPower": 3.8, "axial": 0.0 },
+            { "order": 2, "level": -65.0, "rpmPower": 3.0, "axial": 0.0 },
+            { "order": 3, "level": -54.5, "rpmPower": 2.0, "axial": 0.0 },
+            { "order": 4, "level": -79.0, "rpmPower": 6.0, "axial": 0.0 },
+            { "order": 5, "level": -78.0, "rpmPower": 5.0, "axial": 0.0 },
+            { "order": 6, "level": -62.0, "rpmPower": 3.6, "axial": 0.8 },
+            { "order": 7, "level": -73.0, "rpmPower": 2.0, "axial": 0.5 },
+            { "order": 8, "level": -75.0, "rpmPower": 2.6, "axial": 0.5 },
+            { "order": 9, "level": -66.0, "rpmPower": 1.9, "axial": 0.6 }
+        ],
+        "noise": {
+            "rpmPower": 1.5,
+            "axial": 0.7,
+            "bands": [
+                { "hz": 1720, "q": 1.09, "level": -88.6 },
+                { "hz": 3130, "q": 3.36, "level": -82.7 },
+                { "hz": 4790, "q": 3.21, "level": -83.3 },
+                { "hz": 10440, "q": 0.67, "level": -88.7 }
+            ]
+        }
+    }
 }

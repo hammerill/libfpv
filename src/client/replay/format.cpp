@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #include "replay/format.h"
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -206,6 +207,18 @@ void put(Out &o, const AudioRec &a) {
     for (float x : {h.fromPilot, h.delay, h.gain, h.airCutoff, h.wallCutoff, h.pan, h.front, h.groundDelay,
                     h.groundGain, h.echoDelay, h.echoGain, h.reverb, h.reverbTime, h.onboardReverb})
         o.f32(x);
+    // Since the libfpv after 1.14.4: the quad's measured sound (older files:
+    // none, the generic drone, as they were heard then). It hardly costs
+    // anything: the same bytes in every record pack to almost nothing.
+    const MotorSound &s = p.sound;
+    o.f32(h.axis);
+    o.f32(s.gain);
+    if (!s.measured()) return;
+    o.f32(s.rpm), o.f32(s.noiseRpmPower), o.f32(s.noiseAxial);
+    o.u8((uint8_t)s.tones), o.u8((uint8_t)s.bands);
+    for (int t = 0; t < s.tones; t++)
+        o.u8((uint8_t)s.tone[t].order), o.f32(s.tone[t].level), o.f32(s.tone[t].rpmPower), o.f32(s.tone[t].axial);
+    for (int b = 0; b < s.bands; b++) o.f32(s.band[b].hz), o.f32(s.band[b].q), o.f32(s.band[b].level);
 }
 void get(In &i, AudioRec &a) {
     AudioParams &p = a.p;
@@ -221,6 +234,25 @@ void get(In &i, AudioRec &a) {
     for (float *x : {&h.fromPilot, &h.delay, &h.gain, &h.airCutoff, &h.wallCutoff, &h.pan, &h.front, &h.groundDelay,
                      &h.groundGain, &h.echoDelay, &h.echoGain, &h.reverb, &h.reverbTime, &h.onboardReverb})
         *x = i.f32();
+    MotorSound &s = p.sound;
+    h.axis = i.f32();
+    s.gain = i.f32();
+    if (!s.measured()) return;
+    s.rpm = i.f32(), s.noiseRpmPower = i.f32(), s.noiseAxial = i.f32();
+    int tones = i.u8(), bands = i.u8();
+    if (tones > MotorSound::kMaxTones || bands > MotorSound::kMaxBands) {
+        s = MotorSound{};
+        return;
+    }
+    s.tones = tones, s.bands = bands;
+    for (int t = 0; t < tones; t++)
+        s.tone[t].order = i.u8(), s.tone[t].level = i.f32(), s.tone[t].rpmPower = i.f32(), s.tone[t].axial = i.f32();
+    for (int b = 0; b < bands; b++) s.band[b].hz = i.f32(), s.band[b].q = i.f32(), s.band[b].level = i.f32();
+    // a damaged file: the synth indexes by the order and divides by the rest
+    bool sane = i.ok && std::isfinite(s.gain) && std::isfinite(s.rpm);
+    for (int t = 0; t < tones; t++) sane = sane && s.tone[t].order >= 1 && s.tone[t].order <= MotorSound::kMaxOrder;
+    for (int b = 0; b < bands; b++) sane = sane && s.band[b].hz > 0 && s.band[b].q > 0;
+    if (!sane) s = MotorSound{};
 }
 
 void put(Out &o, const HostRec &h) {
