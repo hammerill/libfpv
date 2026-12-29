@@ -1635,8 +1635,8 @@ GPS and the barometer still measure height along the coordinate system's up.
 Spawn and `fpv_drone_reset` take the rotation you give: give a planet's
 drone its local up, or it starts tilted.
 
-The player can scale it (F8 > Fly > Gravity, 0.5x to 2x, saved in
-`settings.json`), for a quad that feels too floaty. Keep giving the game's
+The player can scale it for each drone (F8 > Drone > Gravity feel, 0.5x to
+2x, saved in `settings.json`), for a quad that feels too floaty. Keep giving the game's
 real gravity: libfpv applies the factor on top. With cheats off
 ([Cheats](#cheats)) the factor can only be 1x or above.
 

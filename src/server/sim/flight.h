@@ -73,6 +73,10 @@ public:
     // One simulation step of dt seconds with Betaflight channel values
     // (AETR + AUX1..6, -1..1). `radioLost` puts Betaflight into failsafe.
     void step(float dt, const float channels[kChannelCount], bool radioLost);
+    // Held: step() runs Betaflight on a motionless drone where it is, and
+    // its motion goes on when let go, as if no time had passed (Betaflight's
+    // warm-up with a drone out, D10). Simulation thread.
+    void setHeld(bool on) { m_held = on; }
 
     const FlightSnapshot &snapshot() const { return m_snap; }
     // Impacts accumulated since the last call.
@@ -160,6 +164,7 @@ private:
     CollisionWorld *m_world = nullptr;
     bool m_bfReady = false;
     bool m_active = false;
+    bool m_held = false;
     DronePreset m_preset;
     std::vector<Sphere> m_shape;
 

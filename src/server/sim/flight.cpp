@@ -1103,6 +1103,15 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         m_vel = {};
         m_angVel = {};
     }
+    // held: still for the sensors, its motion kept for when it is let go
+    const bool held = m_active && m_held;
+    const Vec3 heldVel = m_vel, heldAngVel = m_angVel;
+    if (held) {
+        m_vel = {};
+        m_angVel = {};
+        // on the ground it stays on the ground (a paused game goes by that)
+        if (m_lastGroundContact >= 0) m_lastGroundContact += dt;
+    }
     SimITL::BF::setRcFailsafe(radioLost && m_active);
     // turtle mode: Betaflight picks it at arming, SimITL spins the props backwards
     m_input.motorsReversed = bfb_crash_flip_active() ? 1 : 0;
@@ -1167,8 +1176,10 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         m_vel = {};
         m_angVel = {};
         stopMotors();
-    } else
-    if (m_active) {
+    } else if (held) {
+        m_vel = heldVel;
+        m_angVel = heldAngVel;
+    } else if (m_active) {
         m_rot = normalize(Quat{out.orientation.x, out.orientation.y, out.orientation.z, out.orientation.w});
         m_vel = {out.linearVelocity.x, out.linearVelocity.y, out.linearVelocity.z};
         m_angVel = {out.angularVelocity.x, out.angularVelocity.y, out.angularVelocity.z};
@@ -1212,7 +1223,7 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         mark(m_prof.propUs);
         if (hanging()) stepCargo(dt);
     }
-    if (m_active && m_warhead.update(dt, m_simTime, m_input.rcData, bfb_is_armed(), m_pos, m_vel)) onDetonated();
+    if (m_active && !held && m_warhead.update(dt, m_simTime, m_input.rcData, bfb_is_armed(), m_pos, m_vel)) onDetonated();
     // the fuse is lit (an impact or the explode switch): the motors are cut
     // until the blast (no noise, no escape in the last milliseconds); it
     // still falls and bounces

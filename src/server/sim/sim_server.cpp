@@ -499,18 +499,22 @@ void SimServer::activateEepromFor(const DronePreset &p) {
 
 // Steps the parked simulation until Betaflight's boot-time sensor
 // calibration is done (a few simulated seconds, ~50 ms of wall time), so a
-// freshly spawned drone arms immediately.
+// freshly spawned drone arms immediately. A drone that is out (switched or
+// imported to in flight) is held where it is meanwhile: it would fall those
+// seconds at once, past ground the host casts no rays for until its next frame.
 void SimServer::warmUpBetaflight() {
     const float dt = 1.0f / std::max(200.0f, m_cfg.simRateHz);
     float idle[kChannelCount];
     setIdleChannels(idle);
     double t0 = wallSeconds();
     int steps = 0;
+    m_flight.setHeld(true);
     // the flag only appears once the scheduler ran, so always run 0.5 s first
     while ((steps * dt < 0.5f || bfb_settling()) && steps * dt < 10.0f) {
         m_flight.step(dt, idle, false);
         steps++;
     }
+    m_flight.setHeld(false);
     FPV_LOGD("Betaflight warm-up: %.2f s simulated in %.0f ms", steps * dt, (wallSeconds() - t0) * 1000.0);
     // the warm-up used up the boot logo's seconds: show it again
     if (m_bootLogoOnSpawn) bfb_osd_restart();

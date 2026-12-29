@@ -545,7 +545,6 @@ void Overlay::tabFly() {
         }
     }
     windSection();
-    gravitySection();
     pilotSection();
     sectionTitle("Input");
     InputStatus st = L.input.status();
@@ -671,29 +670,31 @@ void Overlay::windSection() {
                             std::min(shelter, 1.0f) * 100);
 }
 
-// A factor on the game's gravity, for a quad that feels floaty (or heavy).
+// "Gravity feel" (D54): the current drone's own factor on the game's gravity,
+// for a quad that feels floaty (or heavy). Not weight: real extra mass
+// wouldn't make it drop faster.
 void Overlay::gravitySection() {
     Lib &L = lib();
-    sectionTitle("Gravity");
-    // cheats off: only 1x and above (heavier is harder, never easier)
+    sectionTitle("Gravity feel");
+    // cheats off: only 1x and above (it needs more thrust, never less)
     bool locked = cheatsLocked();
+    const std::string &drone = currentPreset().fileName;
     float scale = effGravityScale();
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
     bool moved = ui::sliderFloat("Gravity", &scale, locked ? 1.0f : kGravityScaleMin, kGravityScaleMax, "%.2fx",
                                  ImGuiSliderFlags_AlwaysClamp);
-    if (moved) L.settings.gravityScale = scale;
+    if (moved) L.settings.gravityScales[drone] = scale;
     bool changed = ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SameLine();
     if (ImGui::SmallButton("1x")) {
-        L.settings.gravityScale = 1.0f;
+        L.settings.gravityScales.erase(drone);
         changed = true;
     }
     if (locked) ImGui::TextDisabled("Cheats are off (Fly tab): 1x or more.");
     if (changed) saveSettings();
-    float g = length(L.effGravity());
-    ImGui::TextDisabled("%.2f m/s^2 at the drone. Above 1x the quad drops faster and feels less floaty; it needs "
-                        "more throttle to hover.",
-                        g);
+    ImGui::TextDisabled("For this drone only: %.2f m/s^2. Above 1x it drops faster, feels less floaty and needs more "
+                        "throttle to hover. Its weight stays the same.",
+                        length(L.effGravity()));
 }
 
 // The setup wizard in progress (the full one in the Radio tab, the bomb
@@ -1466,6 +1467,8 @@ void Overlay::tabDrone() {
                        "reload). Each drone keeps its own Betaflight configuration.",
                        L.presetDir.c_str());
 #endif
+
+    gravitySection();
 
     sectionTitle("Simulation");
     // cheats off: shown as they are in effect, and locked

@@ -674,6 +674,14 @@ read. `fpv_global_init`, EEPROM switches and the reboot after an import
 step the parked simulation until `CALIBRATING`, `RXLOSS`, `FAILSAFE` and
 `BOOTGRACE` clear. This costs about 40 ms of wall time.
 
+The warm-up also runs with a drone out: the player switches to another quad,
+imports a diff or resets the EEPROM. The drone is then held
+(`Flight::setHeld`): Betaflight sees it motionless at its real attitude, and it
+carries on with the velocity and spin it had. Before, it flew through the
+warm-up, all within one frame of the game: a quad switched in the air fell
+about 12 m, and went through the ground in games that answer raycasts, since
+libfpv only casts them in `fpv_drone_tick`.
+
 ### D11. Timing model: dedicated simulation thread at 1 kHz
 
 Measured: one 1 ms SimITL step (8 Betaflight PID loops) costs about 10 µs
@@ -2694,20 +2702,34 @@ the public API's `struct_size` rule), a way to find and load plugins on
 every platform (the web and the Vita link statically, so there a plugin is
 a build option), and hooks for the frame, the overlay and the server.
 
-### D54. The player's gravity factor
+### D54. "Gravity feel": the player's gravity factor, per drone
 
-**Decision.** F8 > Fly > Gravity scales the gravity the server gets
-(`Settings::gravityScale`, 0.5x to 2x, 1x by default, saved in
-`settings.json`). It multiplies the game's own gravity
-(`fpv_world_set_gravity`), so a planet's or the Moon's gravity scales too.
-Its direction (`gravityUp()`) does not change. Cheats off keeps it at 1x
-or above: a heavier quad is harder to fly, never easier, so it stays
-fair; below 1x (a floatier quad) is a cheat. A saved factor under 1x
+**Decision.** F8 > Drone > Gravity feel scales the gravity the server gets,
+for the selected drone only (`Settings::gravityScales`, by preset file name,
+0.5x to 2x, 1x by default, saved in `settings.json`). It multiplies the
+game's own gravity (`fpv_world_set_gravity`), so a planet's or the Moon's
+gravity scales too. Its direction (`gravityUp()`) does not change. Cheats off
+keeps it at 1x or above: more gravity is harder to fly, never easier, so it
+stays fair; below 1x (a floatier quad) is a cheat. A saved factor under 1x
 counts as 1x while cheats are off.
 
 **Why.** Some players still find a quad floaty after D25, or prefer a
-heavier feel in a given game. A factor tunes that without touching the
-quad's physics or the game's gravity, and leaves the default realistic.
+heavier feel. A factor tunes that without touching the quad's physics or the
+game's gravity, and leaves the default realistic. How floaty a quad feels
+depends on the quad, so each one has its own.
+
+**Not extra mass.** The acceleration is `g + (thrust + drag) / m`. A factor
+k on the gravity or on the mass gives the same steady flight: hover
+throttle, thrust-to-weight, top and terminal speed. The accelerations
+differ: with more gravity they are k times those with more mass. A 650 g 5"
+with the throttle cut for 1 s drops about 4.8 m, 7.2 m at 1.5x gravity, but
+4.9 m at 1.5x mass (estimated with the frame's drag alone). Mass makes a quad
+sluggish and doesn't cure the floatiness, so the overlay calls the setting a
+feel and never shows it in grams.
+
+**From the global factor.** 1.10 to 1.14 had one factor for every drone
+(F8 > Fly > Gravity, `gravityScale`). Where `settings.json` has it and no
+`gravityScales`, every drone gets that value.
 
 **Reversing it.** Drop the setting; the server gets `Lib::gravity` again.
 

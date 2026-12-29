@@ -92,7 +92,19 @@ void loadSettings() {
         s.keyboardYawExpo = std::clamp(j.value("keyboardYawExpo", s.keyboardYawExpo), 0.5f, 20.0f);
         s.windEnabled = j.value("windEnabled", s.windEnabled);
         s.windStrength = std::clamp(j.value("windStrength", s.windStrength), 0.0f, 2.0f);
-        s.gravityScale = std::clamp(j.value("gravityScale", s.gravityScale), kGravityScaleMin, kGravityScaleMax);
+        s.gravityScales.clear();
+        auto gravity = j.find("gravityScales");
+        if (gravity != j.end()) {
+            if (gravity->is_object())
+                for (auto it = gravity->begin(); it != gravity->end(); ++it)
+                    if (it.value().is_number())
+                        s.gravityScales[it.key()] = std::clamp(it.value().get<float>(), kGravityScaleMin, kGravityScaleMax);
+        } else {
+            // 1.10 to 1.14 had one factor for every drone: they all keep it
+            float all = std::clamp(j.value("gravityScale", 1.0f), kGravityScaleMin, kGravityScaleMax);
+            if (all != 1.0f)
+                for (const DronePreset &p : L.presets) s.gravityScales[p.fileName] = all;
+        }
         s.batteryDrain = j.value("batteryDrain", s.batteryDrain);
         s.damage = j.value("damage", s.damage);
         s.bootLogoOnSpawn = j.value("bootLogoOnSpawn", s.bootLogoOnSpawn);
@@ -178,7 +190,6 @@ void saveSettings() {
               {"keyboardYawExpo", s.keyboardYawExpo},
               {"windEnabled", s.windEnabled},
               {"windStrength", s.windStrength},
-              {"gravityScale", s.gravityScale},
               {"batteryDrain", s.batteryDrain},
               {"damage", s.damage},
               {"bootLogoOnSpawn", s.bootLogoOnSpawn},
@@ -192,6 +203,7 @@ void saveSettings() {
               {"standInDistance", s.standInDistance},
               {"standInReturnDistance", s.standInReturnDistance}};
     if (!s.controlKeys.empty()) j["controlKeys"] = s.controlKeys;
+    if (!s.gravityScales.empty()) j["gravityScales"] = s.gravityScales;
     if (!s.hintsSeen.empty()) j["hintsSeen"] = s.hintsSeen;
     j["recordFlights"] = s.recordFlights;
     j["recordMemoryMinutes"] = s.recordMemoryMinutes;
@@ -296,6 +308,7 @@ fpv_result selectPreset(const std::string &key, bool applyToFlight) {
     L.settings.preset = L.presets[idx].fileName;
     saveSettings();
     if (applyToFlight) {
+        L.server->setGravity(L.effGravity());  // the factor is per quad
         L.server->selectPreset(L.presets[idx]);
         syncBetaflightCameraAngle();  // the quad's own EEPROM
     }
@@ -424,9 +437,11 @@ bool effDamage() { return cheatsLocked() || lib().settings.damage; }
 bool effRcLink() { return cheatsLocked() || lib().settings.rcLink; }
 bool effWindEnabled() { return cheatsLocked() || lib().settings.windEnabled; }
 float effWindStrength() { return cheatsLocked() ? 1.0f : lib().settings.windStrength; }
-// cheats off: heavier only (1x or more), never floatier than the game
+// The current drone's. Cheats off: 1x or more, never floatier than the game.
 float effGravityScale() {
-    float s = lib().settings.gravityScale;
+    const auto &scales = lib().settings.gravityScales;
+    auto it = scales.find(currentPreset().fileName);
+    float s = it != scales.end() ? it->second : 1.0f;
     return cheatsLocked() ? std::max(s, 1.0f) : s;
 }
 Vec3 Lib::effGravity() const { return gravity * effGravityScale(); }
@@ -1102,6 +1117,7 @@ FPV_API fpv_result fpv_drone_create(const fpv_drone_desc *descIn, fpv_drone **ou
     // ground again. From where its centre goes, a few cm above the spawn
     // point (proxiesAt); the rays reach at least 2 m.
     proxiesAt(pos, rot);
+    L.server->setGravity(L.effGravity());  // this quad's factor from its first step
     L.server->spawn(currentPreset(), pos, rot, pilot);
     syncBetaflightCameraAngle();  // the spawn may have switched to another quad's EEPROM
     notePlaced(pos, rot);

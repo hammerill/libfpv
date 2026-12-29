@@ -330,6 +330,79 @@ void testChaseCamera() {
     }
 }
 
+// "Gravity feel" (settings.json, the overlay's Drone tab): each drone has its
+// own factor on gravity, at least 1x with cheats off. The global factor of
+// older versions goes to every drone.
+void testGravityFeel() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    const char *const kOne = "freestyler-5", *const kOther = "betafpv-air65-ii";
+    auto load = [&](const char *json) {
+        fpv_global_terminate();
+        std::ofstream(std::filesystem::path(g_dataDir) / "settings.json") << json;
+        if (!init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1))) return false;
+        loadWorld(makeLevel(h, 100, 0));
+        return true;
+    };
+    // the acceleration of a disarmed drone let go high up, in 9.81 m/s^2
+    auto pull = [&](const Session &s, float dt, float before) { return (before - h.up(s.f.velocity)) / dt / 9.81f; };
+    auto fall = [&](const char *preset) {
+        Session s;
+        float p[3];
+        h.pos(0, 60, 0, p);
+        s.spawn(p, preset);
+        s.run(0.05f);
+        float before = h.up(s.f.velocity);
+        s.run(0.2f);
+        float g = pull(s, 0.2f, before);
+        s.destroy();
+        return g;
+    };
+    auto check = [&](const char *what, const char *preset, float want) {
+        float g = fall(preset);
+        CHECK(std::fabs(g - want) < 0.08f, "%s: %s falls at %.2f g, want %.2f", what, preset, g, want);
+    };
+    if (!load("{}")) return;
+    check("default", kOne, 1.0f);
+    if (!load("{\"gravityScales\": {\"freestyler-5\": 1.5}}")) return;
+    check("per drone", kOne, 1.5f);
+    check("per drone", kOther, 1.0f);
+    check("back to it", kOne, 1.5f);
+    {
+        // switched while it is out
+        Session s;
+        float p[3];
+        h.pos(0, 60, 0, p);
+        s.spawn(p, kOther);
+        s.run(0.1f);
+        CHECK(fpv_drone_set_preset(s.drone, kOne) == FPV_OK, "switch: %s", fpv_last_error());
+        s.run(0.05f);
+        float before = h.up(s.f.velocity);
+        s.run(0.2f);
+        float g = pull(s, 0.2f, before);
+        CHECK(std::fabs(g - 1.5f) < 0.08f, "switched: falls at %.2f g, want 1.5", g);
+        s.destroy();
+    }
+    if (!load("{\"gravityScales\": {\"freestyler-5\": 0.5, \"betafpv-air65-ii\": 1.5}}")) return;
+    check("cheats on", kOne, 0.5f);
+    fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);
+    check("cheats off", kOne, 1.0f);
+    check("cheats off", kOther, 1.5f);
+    fpv_cheats_set_support(0);
+    if (!load("{\"gravityScales\": {\"freestyler-5\": 9, \"betafpv-air65-ii\": \"x\"}}")) return;
+    check("out of range", kOne, 2.0f);
+    check("not a number", kOther, 1.0f);
+    // the global factor of older versions, kept through a save (the spawns
+    // above save the selected drone) and a restart
+    if (!load("{\"gravityScale\": 1.5}")) return;
+    check("global factor", kOne, 1.5f);
+    check("global factor", kOther, 1.5f);
+    fpv_global_terminate();
+    if (!init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1))) return;
+    loadWorld(makeLevel(h, 100, 0));
+    check("global factor, saved per drone", kOne, 1.5f);
+    load("{}");  // the settings outlive a restart: none left for the next test
+}
+
 // Embedded (fpv_overlay_set_embedded): the overlay fills the display area,
 // for a host that shows it inside its own panel. Off again, it is the
 // centred window.
@@ -2041,6 +2114,73 @@ void testPresetSwitchRest() {
             CHECK(s.f.position[1] > -0.01f, "%s stays on the ground, y %.3f", name, s.f.position[1]);
         }
         s.destroy();
+    }
+}
+
+// A drone switched in the air: Betaflight restarts for the new one and
+// calibrates for some simulated seconds. The drone must not fly through them:
+// it fell about 12 m at once, past the ground of a host that only answers
+// raycasts, which casts nothing meanwhile. The same goes for an import that
+// restarts Betaflight.
+void testPresetSwitchAir() {
+    const float tilted[4] = {0.3420f, 0, 0, 0.9397f};  // 40 degrees
+    auto change = [](const Session &s, bool import) {
+        if (!import) {
+            CHECK(fpv_drone_set_preset(s.drone, "freestyler-5") == FPV_OK, "set preset: %s", fpv_last_error());
+            return;
+        }
+        // whichever way air mode was, one of the two is a change
+        for (const char *diff : {"feature -AIRMODE\n", "feature AIRMODE\n"}) {
+            char *o = nullptr;
+            CHECK(fpv_import_betaflight_diff(diff, &o) == FPV_OK, "import: %s", fpv_last_error());
+            fpv_free(o);
+        }
+    };
+    for (bool import : {false, true}) {
+        const char *what = import ? "import" : "switch";
+        Session s;
+        const float high[3] = {0, 60, 0}, push[3] = {4, 0, 3};
+        s.spawn(high, "betafpv-air65-ii");
+        CHECK(fpv_drone_reset(s.drone, high, tilted) == FPV_OK, "reset: %s", fpv_last_error());
+        fpv_drone_push(s.drone, push, 1);
+        s.run(0.3f);
+        const fpv_frame was = s.f;
+        change(s, import);
+        s.run(0.01f);
+        float moved = 0, faster = 0, same = 0;
+        for (int i = 0; i < 3; i++) {
+            // on along its path (a bigger drone's centre sits a little higher)
+            float d = s.f.position[i] - was.position[i] - was.velocity[i] * 0.01f, v = s.f.velocity[i] - was.velocity[i];
+            moved += d * d;
+            faster += v * v;
+        }
+        for (int i = 0; i < 4; i++) same += s.f.rotation[i] * was.rotation[i];
+        CHECK(std::sqrt(moved) < 0.1f, "%s: jumped %.2f m", what, std::sqrt(moved));
+        CHECK(std::sqrt(faster) < 0.4f, "%s: its velocity jumped by %.2f m/s", what, std::sqrt(faster));
+        CHECK(std::fabs(same) > 0.999f, "%s: its attitude jumped (%.4f)", what, same);
+        // Betaflight is ready, as after a launch (level: it refuses to arm tilted)
+        const float level[4] = {0, 0, 0, 1};
+        CHECK(fpv_drone_reset(s.drone, high, level) == FPV_OK, "reset: %s", fpv_last_error());
+        s.arm();
+        CHECK(s.armed(), "%s: arms right after, disable flags 0x%x", what, s.f.arming_disable_flags);
+        s.rc.ch[4] = -1;
+        s.run(0.1f);
+        s.destroy();
+        // falling towards ground only the raycasts know
+        fpv_world_set_raycast_callback(raycastLedge, nullptr);
+        const float above[3] = {0, 58, 0};
+        s.spawn(above, "betafpv-air65-ii");
+        s.run(0.3f);
+        change(s, import);
+        float lowest = 1000;
+        for (int i = 0; i < 300; i++) {
+            s.run(0.01f);
+            lowest = std::min(lowest, s.f.position[1]);
+        }
+        CHECK(lowest > 50 && s.f.position[1] < 50.2f, "%s: lands on the raycast ground, lowest y %.2f, rests at %.2f",
+              what, lowest, s.f.position[1]);
+        s.destroy();
+        fpv_world_set_raycast_callback(nullptr, nullptr);
     }
 }
 
@@ -6675,6 +6815,7 @@ int main(int argc, char **argv) {
         {"presets", testPresets},
         {"preset_switch_battery", testPresetSwitchBattery},
         {"preset_switch_rest", testPresetSwitchRest},
+        {"preset_switch_air", testPresetSwitchAir},
         {"cli", testCli},
         {"rpm_filter", testRpmFilter},
         {"osd_element_names", testOsdElementNames},
@@ -6719,6 +6860,7 @@ int main(int argc, char **argv) {
         {"camera_fov", testCameraFov},
         {"real_lens", testRealLens},
         {"chase_camera", testChaseCamera},
+        {"gravity_feel", testGravityFeel},
         {"overlay_embedded", testOverlayEmbedded},
         {"overlay_layout", testOverlayLayout},
         {"raycast_ground_at_spawn", testRaycastGroundAtSpawn},
