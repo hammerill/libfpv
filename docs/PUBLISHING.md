@@ -452,8 +452,15 @@ forms, so filling them in is copy and paste:
      and can't be copied cleanly from a terminal (Claude Code's CLI, for
      one), while a code block copies as one piece;
    - the description in its own code blocks, because a table can't hold
-     it: one in BBCode (Nexus Mods, Steam Workshop) and one in Markdown
-     (mod.io, Thunderstore's README);
+     it. Always give all three: one in BBCode (Nexus Mods, Steam Workshop),
+     one in Markdown (mod.io, Thunderstore's README) and one in plain text,
+     for sites that take neither (LibertyCity.net: BBCode doesn't work
+     there) or whose format is unknown. The plain text has the same content
+     with no markup: headings as a line ending in a colon, list items each
+     on their own line right under it, with no dashes or bullets, and every
+     link written out as a bare URL after its name (`libfpv runtime by
+     Hammerill (not included):
+     https://github.com/hammerill/libfpv/releases/latest`);
    - the media folder's full absolute path, and its Windows path too when
      the agent runs in WSL (`wslpath -w <folder>`), with the files in
      upload order;
