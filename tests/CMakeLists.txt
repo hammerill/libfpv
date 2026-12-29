@@ -41,6 +41,22 @@ target_include_directories(fpv_rc_link_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/s
 target_compile_features(fpv_rc_link_tests PRIVATE cxx_std_17)
 add_test(NAME fpv_rc_link_tests COMMAND fpv_rc_link_tests)
 
+# The messages to libfpv-server, without the library: the handshake's struct
+# sizes, the same for a 32-bit game and the 64-bit server, and presets sent
+# whole. In every desktop build, split or not; the web and the PS Vita have no
+# server process.
+if(NOT EMSCRIPTEN AND NOT VITA)
+  add_executable(fpv_wire_tests test_wire.cpp ${PROJECT_SOURCE_DIR}/src/shared/simapi/wire.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared/ipc/socket.cpp)
+  target_include_directories(fpv_wire_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/shared ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/third_party)
+  target_compile_features(fpv_wire_tests PRIVATE cxx_std_17)
+  if(WIN32)
+    target_link_libraries(fpv_wire_tests PRIVATE ws2_32)
+  endif()
+  add_test(NAME fpv_wire_tests COMMAND fpv_wire_tests)
+endif()
+
 # The input device the pilot picks ("Fly with"), with a fake device backend.
 add_executable(fpv_input_tests test_input.cpp ${PROJECT_SOURCE_DIR}/src/client/input/input.cpp
   ${PROJECT_SOURCE_DIR}/src/shared/util/fs.cpp ${PROJECT_SOURCE_DIR}/src/shared/util/log.cpp)

@@ -141,7 +141,7 @@ jobs:
           for pair in x86_64:x64 i686:i686; do
             arch="${pair%%:*}"; dir="out/tests/${pair#*:}"
             mkdir -p "$dir"
-            cp "build/$arch/tests/fpv_tests.exe" "build/$arch/libfpv.dll" "$dir/"
+            cp "build/$arch/tests/fpv_tests.exe" "build/$arch/tests/fpv_wire_tests.exe" "build/$arch/libfpv.dll" "$dir/"
           done
           cp build/x86_64/tests/bridge_client.exe out/tests/x64/
           cp -r tests/diffs out/tests/diffs
@@ -196,6 +196,15 @@ jobs:
             $name = "$($f.VersionInfo.ProductName)".Trim(); $version = "$($f.VersionInfo.ProductVersion)".Trim()
             Write-Output "$($f.FullName): $name $version"
             if ($name -ne "libfpv" -or $version -ne $env:VERSION) { Write-Error "not libfpv $env:VERSION"; exit 1 }
+          }
+
+      # Seconds, before the long suites: a 32-bit client and the 64-bit server
+      # must send the same handshake (tests/test_wire.cpp).
+      - name: The messages, 64-bit and 32-bit
+        run: |
+          foreach ($arch in "x64", "i686") {
+            & ".\tests\$arch\fpv_wire_tests.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: 64-bit client, server next to it

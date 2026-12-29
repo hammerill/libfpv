@@ -11,6 +11,18 @@
 namespace fpv {
 namespace wire {
 
+namespace {
+// The size of a struct that goes as raw bytes, for the handshake. One with a
+// vector or a string goes field by field instead (the put/get below), and its
+// size differs between a 32-bit game and the 64-bit server: it doesn't belong
+// in the id.
+template <typename T>
+std::string rawSize() {
+    static_assert(std::is_trivially_copyable<T>::value, "sent field by field: leave its size out of protocolId()");
+    return std::to_string(sizeof(T));
+}
+}  // namespace
+
 std::string protocolId() {
     std::string id = "libfpv-wire 9 " LIBFPV_VERSION_STRING;
 #if defined(LIBFPV_DEV_RUNTIME)
@@ -27,10 +39,8 @@ std::string protocolId() {
 #if !defined(_WIN32)
     id += std::to_string(sizeof(void *)) + "/";
 #endif
-    id += std::to_string(sizeof(FlightSnapshot)) + "/" +
-          std::to_string(sizeof(ImpactEvent)) + "/" + std::to_string(sizeof(PhysicsParams)) + "/" +
-          std::to_string(sizeof(Triangle)) + "/" + std::to_string(sizeof(Material)) + "/" +
-          std::to_string(sizeof(PortalLink)) + "/" + std::to_string(sizeof(PoseSample)) + "/" +
+    id += rawSize<FlightSnapshot>() + "/" + rawSize<ImpactEvent>() + "/" + rawSize<Triangle>() + "/" +
+          rawSize<Material>() + "/" + rawSize<PortalLink>() + "/" + rawSize<PoseSample>() + "/" +
           std::to_string(kChannelCount);
     return id;
 }
