@@ -4,7 +4,10 @@
 # D62), the split-build libfpv.dll for 32- and 64-bit games, and a per-user
 # installer that holds this
 # version and the earlier ones mods still use (tools/runtime/libfpv-runtime.iss,
-# tools/runtime/earlier-versions.txt).
+# tools/runtime/earlier-versions.txt). And the Linux runtime: the same version
+# folders in a .tar.gz with an install.sh (tools/runtime/linux/), built in a
+# container with an old glibc and tested on Ubuntu; no signing exists for it,
+# so the release has its SHA-256.
 #
 # Web (web.yml) tags a new version as vX.Y.Z; that's all it does. A runtime
 # release is a manual action: run this workflow by hand on main. It builds
@@ -235,6 +238,109 @@ jobs:
           $expected = "libfpv-server started ($installed\libfpv-server.exe)"
           if (-not $log.Contains($expected)) { Write-Error "did not start $expected"; exit 1 }
 
+  # The Linux runtime, where glibc is old enough for every distribution
+  # (tools/runtime/linux/Dockerfile), with the earlier versions of the last
+  # release that had one.
+  build-linux:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+          submodules: true    # not recursive: SimITL's nested ones are SSH
+
+      - name: Build
+        run: |
+          docker build -t libfpv-runtime-build tools/runtime/linux
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" \
+            libfpv-runtime-build tools/runtime/linux/build.sh build/linux-runtime out
+
+      - name: Earlier versions
+        run: |
+          mkdir -p earlier
+          tags="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 100 --json tagName --jq '.[].tagName')"
+          for tag in $tags; do
+            [ "$tag" = "v$VERSION" ] && continue
+            if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'libfpv-runtime-*-linux-x86_64.tar.gz' \
+                 --dir earlier 2>/dev/null; then
+              echo "earlier versions from $tag"
+              break
+            fi
+          done
+          for archive in earlier/*.tar.gz; do
+            [ -e "$archive" ] || { echo "no earlier Linux runtime"; break; }
+            mkdir -p earlier/x
+            tar -C earlier/x --strip-components=1 -xzf "$archive"
+            for dir in earlier/x/[0-9]*.[0-9]*.[0-9]*/; do
+              v="$(basename "$dir")"
+              [ "$v" = "$VERSION" ] || cp -r "$dir" "out/runtime/$v"
+            done
+          done
+          ls out/runtime
+
+      - name: Package
+        run: tools/runtime/linux/package.sh out/runtime "$VERSION" dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-linux
+          path: dist
+      - name: Test programs
+        run: tar -C out -czf tests-linux.tar.gz tests    # (artifacts lose the executable bit)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests-linux
+          path: tests-linux.tar.gz
+
+  # The runtime as a player installs it: the suite with the server found in
+  # its folder, and the bridge, with an X server for its keys.
+  test-linux:
+    needs: [version, build-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      LIBFPV_TEST_DIFF_DIR: ${{ github.workspace }}/tests/diffs
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests-linux
+      - name: Install
+        run: |
+          sha256sum -c "libfpv-runtime-$VERSION-linux-x86_64.tar.gz.sha256"
+          tar -xzf "libfpv-runtime-$VERSION-linux-x86_64.tar.gz"
+          tar -xzf tests-linux.tar.gz
+          "libfpv-runtime-$VERSION-linux-x86_64/install.sh"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libxtst6 desktop-file-utils
+          desktop-file-validate ~/.local/share/applications/libfpv-bridge.desktop
+      - name: The server from the runtime's folder
+        run: |
+          # only the library next to the test: the rest must come from the runtime
+          mkdir lookup
+          cp ~/.local/share/libfpv/"$VERSION"/libfpv.so.0 lookup/
+          export LD_LIBRARY_PATH="$PWD/lookup"
+          LIBFPV_TEST_VERBOSE=1 tests/fpv_tests arm_disarm,hover | tee lookup.log
+          grep -F "libfpv-server started ($HOME/.local/share/libfpv/$VERSION/libfpv-server)" lookup.log
+          tests/fpv_tests
+      - name: The bridge
+        run: |
+          bridge=~/.local/share/libfpv/"$VERSION"/libfpv-bridge
+          tests/bridge_client "$bridge"
+          xvfb-run -a tests/bridge_client "$bridge" --input
+      - name: Uninstall
+        run: |
+          ~/.local/share/libfpv/uninstall.sh
+          test ! -e ~/.local/share/libfpv && test ! -e ~/.local/share/applications/libfpv-bridge.desktop
+
   # Off until SIGNPATH_ENABLED is "true": the new PE files go to SignPath
   # (artifact configuration "binaries", tools/runtime/signpath/) and come
   # back signed, after the release is approved there.
@@ -436,9 +542,10 @@ jobs:
           }
 
   release:
-    needs: [version, build, sign-binaries, installer, sign-installer, verify-signatures]
+    needs: [version, build, test-linux, sign-binaries, installer, sign-installer, verify-signatures]
     if: >-
       always() && needs.version.outputs.publish == 'true' && needs.installer.result == 'success' &&
+      needs.test-linux.result == 'success' &&
       (needs.verify-signatures.result == 'success' ||
        (needs.sign-installer.result == 'skipped' && needs.verify-signatures.result == 'skipped' &&
         vars.SIGNPATH_ENABLED != 'true'))
@@ -476,6 +583,10 @@ jobs:
         with:
           name: source
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-linux
+          path: dist
 
       - name: Publish
         run: |
@@ -488,6 +599,8 @@ jobs:
             libfpv-server need it; it holds every version from 1.13.0 on, so the newest one covers every mod built with one.
             It also installs the libfpv bridge (in the Start menu), for mods of games that can't load native code.
           - \`libfpv-runtime-$VERSION-portable.zip\`: the same, to unpack into \`%LOCALAPPDATA%\\Programs\\libfpv\`.
+          - \`libfpv-runtime-$VERSION-linux-x86_64.tar.gz\`: the runtime for Linux: extract it and run
+            \`install.sh\`. **New, and not tested on a real Linux desktop yet**: please report how it goes.
           - \`libfpv-$VERSION-win64-split.zip\`, \`libfpv-$VERSION-win32-split.zip\`: the split-build
             \`libfpv.dll\` for 64- and 32-bit games, with \`libfpv.def\` and \`libfpv.h\`.
           - \`libfpv-$VERSION-source.tar.gz\`: the source, with Betaflight's and SimITL's.

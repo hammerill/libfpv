@@ -17,6 +17,9 @@ this repository's public source:
 - the split-build `libfpv.dll` (`libfpv-<version>-win64-split.zip`,
   `libfpv-<version>-win32-split.zip`).
 
+The Linux runtime (`libfpv-runtime-<version>-linux-x86_64.tar.gz`), built by
+the same workflow, isn't signed: the release has its SHA-256 beside it.
+
 Only builds made by that workflow on GitHub-hosted runners are signed. The
 publisher shown by Windows is "SignPath Foundation". Game mods that use
 libfpv are made by their own authors and are not covered by this policy.

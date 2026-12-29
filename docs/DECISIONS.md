@@ -273,7 +273,7 @@ concrete.
 **Reversing it** means setting `Material::friction` back to 0.3 in
 `src/shared/world/collision.h` and the default in `include/libfpv.h`.
 
-### D42. The libfpv runtime: libfpv-server installed once, on Windows
+### D42. The libfpv runtime: libfpv-server installed once
 
 Split builds (D37) ship `libfpv-server.exe` next to the mod. Some mod
 platforms reject any upload holding an `.exe`: CurseForge's automated check
@@ -319,10 +319,22 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
   runtime. With no server anywhere, `fpv_global_init` fails with "this mod
   needs the libfpv runtime X.Y.Z: install it from ...", which the game can
   show to the player.
-* **Windows only.** The platforms that filter executables matter for
-  Windows mods. Linux and macOS split builds ship the server next to the
-  library as before (`runtimeDirectory()` is empty there). Proton players
-  install the runtime into the game's prefix, where `%LOCALAPPDATA%` points.
+* **Linux too, since the bridge needs it there** (D62). The same version
+  folders, under `${XDG_DATA_HOME:-~/.local/share}/libfpv/<version>/`
+  (`libfpv-dev` for dev builds), from
+  `libfpv-runtime-<version>-linux-x86_64.tar.gz` and its `install.sh`
+  (`tools/runtime/linux/`): per user, no root, no package manager. It is
+  built in an AlmaLinux 8 container (glibc 2.28) with libstdc++ linked in,
+  and `build.sh` fails if a binary asks for more, so one archive runs on
+  every current distribution and in Steam's runtimes. x86_64 only: the wire
+  structs differ on i386 (above). It carries the versions released for Linux
+  only; there is none before the first. No signing exists there: the archive
+  has a `.sha256`. Proton players still install the Windows runtime into the
+  game's prefix, where `%LOCALAPPDATA%` points. A Steam from Flatpak gives its
+  games a data folder of their own, so a split mod there doesn't see a runtime
+  installed outside it (bundle the server); the bridge isn't concerned. macOS
+  split builds ship the server next to the library as before
+  (`runtimeDirectory()` is empty there).
 * **Nothing is downloaded or updated in the background.** The library never
   fetches the runtime (Thunderstore forbids running downloaded code, and
   it is what droppers do), and the installer has no updater. Updating
@@ -413,8 +425,26 @@ holds only scripts. It serves one game at a time on `127.0.0.1:47610`
 * **Built on the public API only**, like a game: it includes `libfpv.h`
   and links `libfpv.dll`, so the license boundary (D37) holds, and
   `tools/check-boundary.cmake` checks `src/bridge` as it checks the client.
-  It is `GPL-3.0-or-later OR MIT` like the client. Windows split builds only:
-  input, focus and sound are Win32 (`GetAsyncKeyState`, `waveOut`).
+  It is `GPL-3.0-or-later OR MIT` like the client. Windows and Linux split
+  builds: `main.c` is the same, and what the system does for it is behind
+  `platform.h`.
+* **On Linux, keys and the mouse come from the X server.** `XQueryKeymap`
+  and `XQueryPointer` answer any client, without permissions, for a window
+  on X11 or XWayland; `_NET_ACTIVE_WINDOW` and `_NET_WM_PID` say whether it
+  is the game's, and `/proc` which process is at the other end of the
+  connection. Sound goes through SDL. **A native Wayland window is out of
+  reach**: Wayland shows a program only its own input. Reading `/dev/input`
+  instead needs the player in the `input` group and would read every
+  program's keys, so it was turned down. The way there, if games need it, is
+  the game sending the keys it gets, as an independent Linux port of the
+  bridge before D62 did. **Not tested on real Linux hardware yet** (as of
+  2026-12-29): only on Xvfb, and the flight without a game. Still to check on
+  a real desktop, X11 and XWayland: keys, mouse, focus, sound, radios, a game;
+  Steam Deck's Game Mode, whose games have an X server of their own, too.
+* **Messages in two sends.** Linux delays acknowledgements up to 40 ms, so a
+  client without `TCP_NODELAY` that sends the header and the body apart got
+  14 ticks a second instead of 48. The bridge asks for the acknowledgement at
+  once (`TCP_QUICKACK`).
 * **Draw data for a scripting language.** A sandboxed script pays for every
   call into the game's renderer (about 1 µs a call in the first game), so
   axis-aligned quads go as one rect each (`FPV_BRIDGE_RECTS`) and the
@@ -443,13 +473,27 @@ holds only scripts. It serves one game at a time on `127.0.0.1:47610`
   for 3 ticks (a drone placed in mid-air). Pausing alone isn't enough:
   `fpv_drone_tick` casts nothing until the drone has stepped, so the bridge
   sets the raycast callback again as it lets go, which casts the rays anew.
+* **A gap is open when in doubt** (`src/bridge/ray_hits.h`). The game's hits
+  are points, libfpv asks between them and a frame later, so each hit stands
+  for the surface around it. It used to be a disc of 1.5 m, and the hits on
+  the wall around a window closed the window: in a recorded flight through a
+  building site, checked against the level's own collision mesh, 22 of the 39
+  collisions with the building were with nothing, the wall in the same plane
+  up to 1.3 m away. Now the game sends its rays' free paths too.
+  A hit never reaches past a point where a path went through its plane
+  (nearer to the path than to the hit), and only the ground keeps the 1.5 m:
+  other surfaces reach 0.35 m, plus 0.25 m per metre of distance, plus the
+  drone's way along them since the rays were cast (slow frames). Paths are
+  pairs of entries with a zero normal, so the wire structs stay the same, and
+  an older bridge ignores them. `tests/test_bridge_gaps.cpp` flies gaps, walls
+  and the ground through it.
 * **Focus.** Keys and the mouse are read only while the game's window is in
   front. The game's process is found from the connection itself
   (`GetExtendedTcpTable`: the process whose local port is the peer's), so
   the game sends no window or process name.
 * **What it may write**, since a signed program takes paths from a socket:
   the texture folder must be absolute, its last folder named `libfpv`, not a
-  reparse point; it creates only that folder and its parent, and writes and
+  reparse point or a symlink; it creates only that folder and its parent, and writes and
   deletes only `tex*.png` there. Its log, the profile flag and CSV, and the
   retime switch are in libfpv's shared data folder.
 * **One session per connection.** `fpv_global_init` at the hello,
@@ -460,11 +504,13 @@ holds only scripts. It serves one game at a time on `127.0.0.1:47610`
   launched native code anyway (a URL scheme the runtime registers, a file
   association) would get around it. Whether a game's publisher accepts
   that is theirs to say, so the installer registers nothing of the kind.
-* **Tested** by `tests/bridge_client.c` (`bridge_protocol`, Windows split
-  builds and `runtime.yml`): the refused hellos (another version, other
+* **Tested** by `tests/bridge_client.c` (`bridge_protocol`, Windows and Linux
+  split builds and `runtime.yml`): the refused hellos (another version, other
   types, a texture folder not named `libfpv`), then a flight with a
   respawn, checking every frame's draw lists and the PNGs on disk, then
-  starts and respawns in 120 ms frames whose ground comes late.
+  starts and respawns in 120 ms frames whose ground comes late, and on Linux
+  a redirect to another version's bridge. `bridge_input` (Linux, Xvfb)
+  presses keys in the game's window and in another one.
 
 **Reversing it** means dropping `src/bridge`, the header, the test and the
 runtime's staging of the bridge; mods that use it go back to a program of

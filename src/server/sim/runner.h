@@ -77,6 +77,10 @@ public:
 
     // Latest two snapshots with the wall time they were produced.
     void snapshots(FlightSnapshot &prev, double &prevWall, FlightSnapshot &cur, double &curWall);
+    // Betaflight's armed state changed outside a step (its warm-up after a
+    // reboot): the latest snapshot follows now, not at the next step, which
+    // with manual timing only comes when the host makes one.
+    void setSnapshotArmed(bool armed);
     void takeImpacts(std::vector<ImpactEvent> &out);
     void takeSamples(std::vector<PoseSample> &out);
     void takeBlackbox(std::string &out);

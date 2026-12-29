@@ -5,9 +5,7 @@
 #ifndef LIBFPV_BRIDGE_PNG_WRITE_H
 #define LIBFPV_BRIDGE_PNG_WRITE_H
 
-#include <wchar.h>
-
-// RGBA8, straight alpha, rows top to bottom. Returns 1 on success.
-int png_write_rgba(const wchar_t *path, const unsigned char *rgba, unsigned width, unsigned height);
+// RGBA8, straight alpha, rows top to bottom. `path` is UTF-8. Returns 1 on success.
+int png_write_rgba(const char *path, const unsigned char *rgba, unsigned width, unsigned height);
 
 #endif

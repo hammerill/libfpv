@@ -28,7 +28,7 @@ option(LIBFPV_WITH_OVERLAY "Build the Dear ImGui overlay" ON)
 option(LIBFPV_BUILD_TESTS "Build the test suite" ON)
 option(LIBFPV_BUILD_EXAMPLES "Build the examples" ON)
 option(LIBFPV_SPLIT_PROCESS "Client-only libfpv: the simulation runs in libfpv-server (docs/DECISIONS.md, D37)" OFF)
-option(LIBFPV_DEV_RUNTIME "Local development only: a split build that takes libfpv-server, fonts and presets from %LOCALAPPDATA%/Programs/libfpv-dev, never from a released runtime (docs/INTEGRATION.md, The deploy script)" OFF)
+option(LIBFPV_DEV_RUNTIME "Local development only: a split build that takes libfpv-server, fonts and presets from %LOCALAPPDATA%/Programs/libfpv-dev (Linux: ~/.local/share/libfpv-dev), never from a released runtime (docs/INTEGRATION.md, The deploy script)" OFF)
 if(LIBFPV_KAMIKAZE OR LIBFPV_KAMIKAZE_PROMOTE)
   # build options until 1.13.0; every build has the feature now
   message(WARNING "LIBFPV_KAMIKAZE and LIBFPV_KAMIKAZE_PROMOTE do nothing any more: the game passes "
@@ -88,11 +88,11 @@ if(LIBFPV_SPLIT_PROCESS)
   message(STATUS "libfpv: split build (the simulation in libfpv-server, OSD fonts in libfpv-fonts/, shipped presets in libfpv-presets/)")
 endif()
 if(LIBFPV_DEV_RUNTIME)
-  if(NOT LIBFPV_SPLIT_PROCESS OR NOT WIN32)
-    message(FATAL_ERROR "LIBFPV_DEV_RUNTIME: only for Windows split builds (-DLIBFPV_SPLIT_PROCESS=ON)")
+  if(NOT LIBFPV_SPLIT_PROCESS OR NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "LIBFPV_DEV_RUNTIME: only for Windows and Linux split builds (-DLIBFPV_SPLIT_PROCESS=ON)")
   endif()
   message(WARNING "libfpv: LIBFPV_DEV_RUNTIME, a development build: never ship it. It looks for its "
-    "runtime in %LOCALAPPDATA%\\Programs\\libfpv-dev, not in the released runtime's version folder")
+    "runtime in %LOCALAPPDATA%\\Programs\\libfpv-dev (Linux: ~/.local/share/libfpv-dev), not in the released runtime's version folder")
 endif()
 
 include(cmake/SimITLCore.cmake)
@@ -478,18 +478,30 @@ if(LIBFPV_SPLIT_PROCESS)
   add_dependencies(fpv libfpv-server)
 endif()
 
+# libfpv-bridge: libfpv for games whose mods can't load native code, over
+# 127.0.0.1 (include/libfpv_bridge.h, docs/INTEGRATION.md "Games that
+# can't load native code: the bridge"). Part of the runtime, next to libfpv
+# and libfpv-server. Only libfpv's public API, like a game.
 if(LIBFPV_SPLIT_PROCESS AND WIN32)
-  # libfpv-bridge: libfpv for games whose mods can't load native code, over
-  # 127.0.0.1 (include/libfpv_bridge.h, docs/INTEGRATION.md "Games that
-  # can't load native code: the bridge"). Part of the runtime, next to
-  # libfpv.dll and libfpv-server. Only libfpv's public API, like a game.
-  add_executable(libfpv-bridge src/bridge/main.c src/bridge/png_write.c src/bridge/libfpv-bridge.rc)
+  add_executable(libfpv-bridge src/bridge/main.c src/bridge/png_write.c src/bridge/platform_win32.c
+    src/bridge/libfpv-bridge.rc)
   target_link_libraries(libfpv-bridge PRIVATE libfpv::fpv ws2_32 winmm iphlpapi shell32 ole32)
   # the resource's version.rc and build_info_rc.h; the C code sees only include/
   target_include_directories(libfpv-bridge PRIVATE
     $<$<COMPILE_LANGUAGE:RC>:${LIBFPV_GEN_DIR};${PROJECT_SOURCE_DIR}/src/shared>)
   add_dependencies(libfpv-bridge libfpv_build_info)
   target_link_options(libfpv-bridge PRIVATE -static-libgcc)
+elseif(LIBFPV_SPLIT_PROCESS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND LIBFPV_WITH_SDL)
+  # keys and the mouse from the X server, sound through SDL
+  find_package(X11 REQUIRED)
+  find_package(Threads REQUIRED)
+  add_executable(libfpv-bridge src/bridge/main.c src/bridge/png_write.c src/bridge/platform_linux.c)
+  target_compile_definitions(libfpv-bridge PRIVATE _GNU_SOURCE)
+  target_link_libraries(libfpv-bridge PRIVATE libfpv::fpv libfpv_sdl3 X11::X11 Threads::Threads ${CMAKE_DL_LIBS} m)
+  # the libfpv.so next to it, wherever the runtime is
+  set_target_properties(libfpv-bridge PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
+endif()
+if(TARGET libfpv-bridge)
   if(LIBFPV_DEV_RUNTIME)
     # never redirects a game to a released runtime's bridge
     target_compile_definitions(libfpv-bridge PRIVATE LIBFPV_DEV_RUNTIME=1)

@@ -112,6 +112,20 @@ std::string runtimeDirectory() {
 #else
     return pathToUtf8(pathFromUtf8(dir) / "libfpv" / LIBFPV_VERSION_STRING);
 #endif
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+    // where the runtime's install.sh puts it (docs/DECISIONS.md, D42); the
+    // bridge has the same lookup (src/bridge/platform_linux.c)
+    std::string data = envUtf8("XDG_DATA_HOME");
+    if (data.empty() || data[0] != '/') {  // a relative one is invalid (XDG base directories)
+        std::string home = envUtf8("HOME");
+        if (home.empty()) return "";
+        data = home + "/.local/share";
+    }
+#if defined(LIBFPV_DEV_RUNTIME)
+    return data + "/libfpv-dev";
+#else
+    return data + "/libfpv/" LIBFPV_VERSION_STRING;
+#endif
 #else
     return "";
 #endif

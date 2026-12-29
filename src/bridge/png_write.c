@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #include "png_write.h"
 
+#include "platform.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,7 +43,7 @@ static void png_chunk(FILE *f, const char *type, const unsigned char *data, unsi
     fwrite(c, 1, 4, f);
 }
 
-int png_write_rgba(const wchar_t *path, const unsigned char *rgba, unsigned w, unsigned h) {
+int png_write_rgba(const char *path, const unsigned char *rgba, unsigned w, unsigned h) {
     size_t row = (size_t)w * 4 + 1;
     size_t raw_len = row * h;
     size_t blocks = (raw_len + 65534) / 65535;
@@ -79,7 +81,7 @@ int png_write_rgba(const wchar_t *path, const unsigned char *rgba, unsigned w, u
     put_be32(z + o, (b << 16) | a);
     o += 4;
 
-    FILE *f = _wfopen(path, L"wb");
+    FILE *f = plat_create(path, 1);
     int ok = 0;
     if (f) {
         static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};

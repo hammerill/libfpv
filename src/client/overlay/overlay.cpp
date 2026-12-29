@@ -3074,9 +3074,14 @@ void Overlay::runtimeNotice() {
             ImGui::TextWrapped("This mod needs the libfpv runtime (libfpv " LIBFPV_VERSION_STRING "), and it isn't "
                                "installed on this computer: install it to fly.");
         ImGui::Spacing();
-        ImGui::TextWrapped("Download libfpv-runtime-<version>-setup.exe from libfpv's latest release, run it, then "
-                           "restart the game. The newest runtime holds every libfpv version, so other mods keep "
-                           "working.");
+#if defined(__linux__)
+        const char *const how = "Download libfpv-runtime-<version>-linux-x86_64.tar.gz from libfpv's latest release, "
+                                "extract it, run its install.sh";
+#else
+        const char *const how = "Download libfpv-runtime-<version>-setup.exe from libfpv's latest release, run it";
+#endif
+        ImGui::TextWrapped("%s, then restart the game. The newest runtime holds every libfpv version, so other mods keep "
+                           "working.", how);
         ImGui::Spacing();
         ImGui::TextLinkOpenURL(kRuntimeUrl);
         ImGui::Spacing();

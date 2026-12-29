@@ -1800,13 +1800,13 @@ void testIdleAttitude() {
     Session s;
     s.spawn(p, "freestyler-5");
     char *o = nullptr;
-    fpv_import_betaflight_diff("feature -AIRMODE\n", &o);  // reboots: air mode off now
+    CHECK(fpv_import_betaflight_diff("feature -AIRMODE\n", &o) == FPV_OK, "air mode off: %s", fpv_last_error());  // reboots
     fpv_free(o);
     s.destroy();
     for (const char *name : {"betafpv-air65-ii", "freestyler-5"}) {
         if (std::string(name) == "freestyler-5") {
             s.spawn(p, name);
-            fpv_import_betaflight_diff("feature AIRMODE\n", &o);
+            CHECK(fpv_import_betaflight_diff("feature AIRMODE\n", &o) == FPV_OK, "air mode on: %s", fpv_last_error());
             fpv_free(o);
             s.destroy();
         }
@@ -2113,6 +2113,37 @@ void testPresetSwitchRest() {
             CHECK(slide < 0.05f, "%s stays put after the switch, slid %.2f m", name, slide);
             CHECK(s.f.position[1] > -0.01f, "%s stays on the ground, y %.3f", name, s.f.position[1]);
         }
+        s.destroy();
+    }
+}
+
+// Betaflight restarts, disarmed, for another quad: one spawned after an armed
+// drone was deleted, or switched to while armed, takes an import before its
+// first step. An armed drone still refuses it.
+void testImportAfterArmed() {
+    auto tryImport = [] {
+        char *o = nullptr;
+        fpv_result r = fpv_import_betaflight_diff("set craft_name = AFTER\n", &o);
+        fpv_free(o);
+        return r;
+    };
+    const float p[3] = {0, 0, 0};
+    for (bool switched : {false, true}) {
+        const char *what = switched ? "switched" : "spawned";
+        Session s;
+        s.spawn(p, "betafpv-air65-ii");
+        s.arm();
+        CHECK(s.armed(), "%s: armed first (%s)", what, s.f.arming_disable_text);
+        CHECK(tryImport() == FPV_ERROR_BUSY, "%s: an armed drone refuses an import", what);
+        if (switched) {
+            CHECK(fpv_drone_set_preset(s.drone, "freestyler-5") == FPV_OK, "set preset: %s", fpv_last_error());
+        } else {
+            s.destroy();
+            s.spawn(p, "freestyler-5");
+        }
+        CHECK(tryImport() == FPV_OK, "%s: the new drone takes an import: %s", what, fpv_last_error());
+        fpv_drone_tick(s.drone, 0.01f, &s.f);
+        CHECK(!s.armed(), "%s: the new drone is not shown armed", what);
         s.destroy();
     }
 }
@@ -6816,6 +6847,7 @@ int main(int argc, char **argv) {
         {"preset_switch_battery", testPresetSwitchBattery},
         {"preset_switch_rest", testPresetSwitchRest},
         {"preset_switch_air", testPresetSwitchAir},
+        {"import_after_armed", testImportAfterArmed},
         {"cli", testCli},
         {"rpm_filter", testRpmFilter},
         {"osd_element_names", testOsdElementNames},

@@ -1,15 +1,15 @@
-/* libfpv bridge - the wire protocol of libfpv-bridge.exe.
+/* libfpv bridge - the wire protocol of libfpv-bridge(.exe).
  *
  * For games whose mods can't load native code but can open a TCP socket
  * (a sandboxed scripting language, LuaJIT's FFI with ffi.load disabled):
- * libfpv-bridge.exe, part of the libfpv runtime, runs libfpv for the game
+ * libfpv-bridge, part of the libfpv runtime (Windows and Linux), runs libfpv for the game
  * and serves it over 127.0.0.1:FPV_BRIDGE_PORT (docs/INTEGRATION.md, "Games
  * that can't load native code: the bridge"). The player starts it from the
- * Start menu; the game connects by itself.
+ * Start menu (Linux: the applications menu); the game connects by itself.
  *
  * Every message is an fpv_bridge_header followed by `size` bytes of body.
- * All structs are plain C, little endian, natural alignment (the Windows
- * x64 ABI), with no pointers, so a game's scripting language reads them
+ * All structs are plain C, little endian, natural alignment (the same on
+ * Windows x64 and Linux x86_64), with no pointers, so a game's scripting language reads them
  * with types only (tools/bridge/gen_luajit_cdef.py writes them out for
  * LuaJIT's ffi.cdef). Keep this file free of functions and of macros a
  * game needs: constants are enums.
@@ -222,9 +222,15 @@ enum fpv_bridge_tick_flags {
     FPV_BRIDGE_TICK_WATER = 1u << 8
 };
 
-/* A surface the game found around the drone this frame (its own raycasts).
- * libfpv's rays are answered from these, each a disc of 1.5 m around the
- * point. */
+/* What the game's own raycasts around the drone found this frame; libfpv's
+ * rays are answered from it. Two kinds of entries, 256 at most together:
+ *   - a surface: the point a ray hit, and the normal there;
+ *   - a free path, two entries in a row with a zero normal: where a ray
+ *     started, and where it hit or ended.
+ * Send the path of every ray, hit or not: a hit beside a window stands for the
+ * wall around it, and only the paths through the window say it is open. Put
+ * one cast this frame from the drone last. Without any path, every hit is a
+ * disc of 1.5 m around its point, which closes smaller gaps. */
 typedef struct fpv_bridge_ray_hit {
     float point[3];
     float normal[3];

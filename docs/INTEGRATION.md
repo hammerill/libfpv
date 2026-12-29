@@ -1856,13 +1856,16 @@ If your layout needs them elsewhere, the environment variables
 `LIBFPV_SERVER` (the program's path), `LIBFPV_FONT_DIR` and
 `LIBFPV_SHIPPED_PRESET_DIR` point libfpv to them.
 
-**On Windows, the server can come from the libfpv runtime instead.** Some
+**On Windows and Linux, the server can come from the libfpv runtime instead.** Some
 mod platforms refuse uploads that hold an `.exe` (CurseForge, and some
 mod.io games). For those, ship only `libfpv.dll` and ask players to
 install the libfpv runtime (`libfpv-runtime-<version>-setup.exe` on
 libfpv's GitHub releases). It installs, for every version from 1.13.0 on,
 `libfpv-server.exe`, `libfpv-fonts\` and `libfpv-presets\` under
 `%LOCALAPPDATA%\Programs\libfpv\<version>\`, without administrator rights.
+Native Linux games have `libfpv-runtime-<version>-linux-x86_64.tar.gz`, whose
+`install.sh` puts the same into `~/.local/share/libfpv/<version>/` (or
+`$XDG_DATA_HOME/libfpv`), for the versions released with one.
 libfpv looks for each of the three in this order:
 
 1. its environment variable, above;
@@ -1872,8 +1875,8 @@ libfpv looks for each of the three in this order:
 So a mod that bundles the server behaves exactly as before, and the
 runtime is only used when nothing is bundled. Its version must be the
 mod's libfpv version exactly: the newest runtime installer holds all of
-them. 32-bit games use the same 64-bit server. On Linux and macOS there is
-no runtime: ship the server next to the library.
+them. 32-bit Windows games use the same 64-bit server; on Linux both must be
+x86_64. On macOS there is no runtime: ship the server next to the library.
 
 **A mod that relies on the runtime is built from a libfpv release.** The
 runtime only holds released versions, and libfpv looks only in the folder
@@ -1905,7 +1908,7 @@ What changes for the game:
 - **`fpv_global_init` can fail to start the simulation.** With
   `libfpv-server` missing, or from another libfpv build, it returns
   `FPV_ERROR_IO`, and `fpv_last_error()` says why. Show that to the player:
-  it means a file is missing from the install. On Windows, when the server
+  it means a file is missing from the install. On Windows and Linux, when the server
   is neither bundled nor installed, the text is "this mod needs the libfpv
   runtime X.Y.Z: install it from https://github.com/hammerill/libfpv/releases
   (...)", meant for the player as it is. A missing `libfpv-fonts/`
@@ -1964,7 +1967,7 @@ download button. Nothing else of libfpv works then. The game has to:
 That last call also shows the dialog without uninstalling anything (the
 standalone example does it with `--notice-keys` and F7). Bundling the server
 doesn't excuse a mod from this: an antivirus can remove it. The runtime is
-for Windows only, so on Linux and macOS show `fpv_last_error()`.
+for Windows and Linux only, so on macOS show `fpv_last_error()`.
 
 **A bridge mod** draws the dialog itself, with the game's own UI, since
 libfpv's overlay only comes through the bridge (beamng-fpv is the reference:
@@ -1976,6 +1979,12 @@ started, so the dialog gives both steps:
    it;
 2. before flying: start "libfpv bridge" from the Start menu and leave its
    window open. The game connects by itself.
+
+In a native Linux game the file is
+`libfpv-runtime-<version>-linux-x86_64.tar.gz` (extract it, run its
+`install.sh`) and "libfpv bridge" is in the applications menu: name those
+there. In a Windows game under Proton it is the Windows runtime, in the game's
+prefix.
 
 - When a bridge answers the hello with an error, show its `message`
   instead (an older runtime, for example), with the same button.
@@ -1996,8 +2005,8 @@ started, so the dialog gives both steps:
 Some games sandbox their mods: the scripts can't load a native library or
 call C functions (LuaJIT with `ffi.load` disabled and function `ffi.cdef`s
 refused, say), but they can open a TCP socket to `127.0.0.1`. For those,
-libfpv runs in **`libfpv-bridge.exe`**, a program of the libfpv runtime
-(Windows), and the mod talks to it. The mod then ships no binaries at all:
+libfpv runs in **`libfpv-bridge.exe`** (`libfpv-bridge` on Linux), a program
+of the libfpv runtime, and the mod talks to it. The mod then ships no binaries at all, and the same mod serves both:
 the player installs the runtime and starts "libfpv bridge" from the Start
 menu before playing (the mod can't start it). beamng-fpv is built this way.
 
@@ -2045,17 +2054,27 @@ calls into another process. What it does by itself:
   front (it finds the game's process from the connection), radios and
   gamepads always. Stop the game's own use of the keys while the overlay
   wants input (`FPV_BRIDGE_FRAME_OVERLAY_WANTS_INPUT`) and in flight.
-- **Sound.** The drone's sound plays from the bridge through Windows'
+  On Linux the game's window must be on X11 or XWayland for that: a native
+  Wayland window's keys can't be read, and the bridge's log says so.
+- **Sound.** The drone's sound plays from the bridge through the system's
   default output, not through the game's audio.
 - **Collision.** libfpv's rays are answered from the hits the game sends
   with each tick, one frame late: cast a fan of rays around the drone (and
-  along its velocity) every frame.
+  along its velocity) every frame. **Send each ray's free path too**, up to
+  its hit or its end (two entries with a zero normal, `fpv_bridge_ray_hit`),
+  or the drone hits air in window openings: a hit stands for up to 1.5 m of
+  wall around it, and only a path through the opening says there is none. A
+  few rays around the velocity's, 0.3 m to its sides where the drone will be
+  two frames later, tell whether it fits. beamng-fpv's `castFan` and
+  `tests/test_bridge_gaps.cpp` cast them. The bridge's log has a line for
+  every collision with the game's world, with the distance to the closest
+  ray hit: far more than 0.5 m means libfpv guessed the surface.
 - **Retiming.** It moves the pose from the wall time onto the game's own
   frame clock (the sum of the ticks' dt), so the picture doesn't judder
   when the game's frames are uneven.
 
 **Types for a scripting language.** All structs are plain C without
-pointers, laid out as on Windows x64. For LuaJIT,
+pointers, laid out the same on Windows x64 and Linux x86_64. For LuaJIT,
 `tools/bridge/gen_luajit_cdef.py` writes them as a module of `ffi.cdef`
 types only, which a sandbox that refuses functions accepts. Generate it
 from the headers of the libfpv release you build against, and fill
@@ -2071,6 +2090,15 @@ dev build (`-DLIBFPV_DEV_RUNTIME=ON`): it builds `libfpv-bridge.exe` too;
 copy it with `libfpv.dll`, the server, fonts and presets into
 `%LOCALAPPDATA%\Programs\libfpv-dev\` and start it from there. A dev bridge
 serves only its own checkout's version and never redirects.
+
+On Linux the same dev build (`-DLIBFPV_SPLIT_PROCESS=ON
+-DLIBFPV_DEV_RUNTIME=ON`, no toolchain) gives `libfpv-bridge`; copy it with
+`libfpv.so.0`, the server, fonts and presets into `~/.local/share/libfpv-dev/`.
+
+**The Linux bridge has not been tested on real Linux hardware yet**, only by
+the automated tests. Say so to your players until you have flown with it.
+
+Send each message in one piece, or set `TCP_NODELAY`.
 
 `tests/bridge_client.c` is a complete client in C (the `bridge_protocol`
 test).

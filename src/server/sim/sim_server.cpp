@@ -515,6 +515,10 @@ void SimServer::warmUpBetaflight() {
         steps++;
     }
     m_flight.setHeld(false);
+    // these steps were not the runner's: its snapshot still has the drone
+    // before, and one deleted (or switched) while armed would make the new,
+    // disarmed one refuse an import
+    m_runner.setSnapshotArmed(m_flight.snapshot().armed);
     FPV_LOGD("Betaflight warm-up: %.2f s simulated in %.0f ms", steps * dt, (wallSeconds() - t0) * 1000.0);
     // the warm-up used up the boot logo's seconds: show it again
     if (m_bootLogoOnSpawn) bfb_osd_restart();

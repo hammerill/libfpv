@@ -51,7 +51,8 @@ has the same name, two links never change:
   the server, fonts and presets for every libfpv version from 1.13.0 on. Make it the
   first install step, with the link, and say the newest runtime is always
   fine. Proton players install it into the game's prefix (the runtime's
-  README says how). Nexus Mods, Thunderstore, Steam Workshop and GitHub
+  README says how); native Linux games have
+  `libfpv-runtime-<version>-linux-x86_64.tar.gz` and its `install.sh`. Nexus Mods, Thunderstore, Steam Workshop and GitHub
   accept the server: bundle it there as above, so players have nothing
   else to install. Such a mod is always built from a libfpv release's tag
   (see [The workflow](#the-workflow)). In the install guide, write "the
@@ -66,7 +67,9 @@ has the same name, two links never change:
   can't load native code: the bridge") ships no libfpv file at all, only
   its scripts and the types it generated. Its install guide's first step
   is the runtime, as above, and the second is starting "libfpv bridge"
-  from the Start menu before playing, leaving its window open. It's built
+  from the Start menu (the applications menu on Linux) before playing,
+  leaving its window open. The Linux bridge isn't tested on real hardware
+  yet: say so where you mention it. It's built
   from a libfpv release's tag too.
 - **Ship libfpv's license** as `libfpv.LICENSE.txt` (see
   [Licensing](#licensing)).

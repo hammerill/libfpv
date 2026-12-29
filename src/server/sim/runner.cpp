@@ -453,6 +453,11 @@ void Runner::snapshots(FlightSnapshot &prev, double &prevWall, FlightSnapshot &c
     curWall = m_curWall;
 }
 
+void Runner::setSnapshotArmed(bool armed) {
+    std::lock_guard<std::mutex> lock(m_snapMutex);
+    m_cur.armed = armed;
+}
+
 void Runner::takeImpacts(std::vector<ImpactEvent> &out) {
     std::lock_guard<std::mutex> lock(m_snapMutex);
     out.insert(out.end(), m_impacts.begin(), m_impacts.end());

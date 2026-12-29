@@ -33,6 +33,8 @@ in %APPDATA%\libfpv stay.
 Steam Deck and Linux players running the game through Proton: install the
 runtime into the game's own prefix, for example with
   protontricks-launch --appid <the game's app id> libfpv-runtime-<version>-setup.exe
+For native Linux games there is libfpv-runtime-<version>-linux-x86_64.tar.gz
+(new, and not yet tested on a real Linux desktop).
 
 libfpv-server, Betaflight and SimITL are free software under the GNU
 General Public License, version 3 or later (LICENSE.txt). The source code
