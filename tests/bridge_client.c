@@ -317,6 +317,48 @@ int main(int argc, char **argv) {
             CHECK(st.result == FPV_OK, "respawn refused");
         }
     }
+    // 5. Slow frames: the simulation runs in real time, and the ground at a new
+    // spot only comes with the tick after START or RESPAWN. The drone must not
+    // fall through it meanwhile, and without any ground it is let go.
+    // The spots are apart, so the last tick's hit never covers the next one.
+    for (int k = 0; k < 6; k++) {
+        const float spot = 20.0f * (float)(k + 1);
+        const int mid_air = k == 5;
+        fpv_bridge_start at = {{spot, 0, mid_air ? 50.0f : 0.02f}, {0, 0, 0, 1}, {1, -5, 1.7f}};
+        if (k % 2 == 0) {
+            st = request(FPV_BRIDGE_STOP, NULL, 0, "stop");
+            CHECK(st.result == FPV_OK, "stop refused");
+            st = request(FPV_BRIDGE_START, &at, sizeof at, "start, slow frame");
+        } else {
+            st = request(FPV_BRIDGE_RESPAWN, &at, sizeof at, "respawn, slow frame");
+        }
+        CHECK(st.result == FPV_OK, "slow frames: placing refused");
+        Sleep(150);
+        float lowest = 1e9f, last = 1e9f;
+        for (int i = 0; i < 60; i++) {
+            msg.hit.point[0] = spot;
+            uint16_t t = 0;
+            uint32_t n = 0;
+            char *r = roundtrip(FPV_BRIDGE_TICK, &msg, sizeof msg, &t, &n);
+            CHECK(r && t == FPV_BRIDGE_FRAME && n >= sizeof(fpv_bridge_frame), "slow frames: no frame");
+            fpv_bridge_frame f;
+            memcpy(&f, r, sizeof f);
+            free(r);
+            // a respawn's first replies can still show the old spot
+            if ((f.flags & FPV_BRIDGE_FRAME_FLYING) && fabsf(f.frame.position[0] - spot) < 5) {
+                last = f.frame.position[2];
+                if (last < lowest) lowest = last;
+            }
+            Sleep(i < 4 ? 120 : 16);
+        }
+        printf("slow frames, %s at %.0f m%s: lowest z %.3f, last %.3f\n", k % 2 ? "respawn" : "start", spot,
+               mid_air ? ", mid-air" : "", lowest, last);
+        if (mid_air)
+            CHECK(last < 49.0f, "a drone placed in mid-air must be let go (z %.3f)", last);
+        else
+            CHECK(lowest > 0 && last < 0.3f, "the drone fell into the ground (lowest z %.3f, last %.3f)", lowest, last);
+    }
+
     st = request(FPV_BRIDGE_STOP, NULL, 0, "stop");
     CHECK(st.result == FPV_OK, "stop refused");
     CHECK(file_exists(textures, "tex1_"), "no overlay font PNG in %s", textures);

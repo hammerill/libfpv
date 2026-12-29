@@ -434,6 +434,15 @@ holds only scripts. It serves one game at a time on `127.0.0.1:47610`
   redirect uses are frozen. A `--once` bridge never redirects (no game is
   passed on twice), and a dev build (`LIBFPV_DEV_RUNTIME`) never does
   either, so it can't hand a game to a released runtime.
+* **A placed drone waits for its ground.** libfpv casts rays around the spot
+  in `fpv_drone_create` and `fpv_drone_reset`, but the bridge answers them
+  from the last tick's hits, and a game may send those of the new spot only
+  after START or RESPAWN. In a slow frame the drone fell through the ground
+  meanwhile. So without ground under the spot the bridge pauses the
+  simulation before placing the drone, until a tick brings the ground, or
+  for 3 ticks (a drone placed in mid-air). Pausing alone isn't enough:
+  `fpv_drone_tick` casts nothing until the drone has stepped, so the bridge
+  sets the raycast callback again as it lets go, which casts the rays anew.
 * **Focus.** Keys and the mouse are read only while the game's window is in
   front. The game's process is found from the connection itself
   (`GetExtendedTcpTable`: the process whose local port is the peer's), so
@@ -454,7 +463,8 @@ holds only scripts. It serves one game at a time on `127.0.0.1:47610`
 * **Tested** by `tests/bridge_client.c` (`bridge_protocol`, Windows split
   builds and `runtime.yml`): the refused hellos (another version, other
   types, a texture folder not named `libfpv`), then a flight with a
-  respawn, checking every frame's draw lists and the PNGs on disk.
+  respawn, checking every frame's draw lists and the PNGs on disk, then
+  starts and respawns in 120 ms frames whose ground comes late.
 
 **Reversing it** means dropping `src/bridge`, the header, the test and the
 runtime's staging of the bridge; mods that use it go back to a program of

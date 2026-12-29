@@ -64,7 +64,10 @@ Every game:
 - [Input](#input): keys on edges, focus only, a baseline first reading, and
   **letters by physical position (scancodes), not by the layout's label**.
 - [Spawning](#spawning-flights-and-the-world-around-the-drone): skip the
-  first frames, spawn in front of the character.
+  first frames, spawn in front of the character, and **have the ground at
+  the new spot ready before the drone is placed**
+  ([why and how](#the-ground-has-to-be-there-before-the-drone)), checked at
+  8 fps.
 - [Audio](#audio) and [sound effects for the game's reactions](#sound-effects-for-the-games-reactions)
   (launch, recall, refused, camera switch, impact bump). **The ear**
   (`fpv_audio_set_listener` every frame): the game camera in the pilot
@@ -94,6 +97,11 @@ Every game:
   **short name** (`gtavc-fpv`: it names the recordings folder),
   `host_build` filled in, and **`host_url` empty until the user gives the
   exact link** (never a guessed repository).
+- **Split builds and bridge mods:
+  [the player is told on screen when the runtime is missing](#tell-the-player-when-the-runtime-is-missing)**,
+  how to install it and, with a bridge, how to start it. F7 or F8 that does
+  nothing, or a line in a log, isn't enough. Verify in game without the
+  runtime (or with the bridge closed).
 - [Version info in the binaries](#version-info-in-the-binaries) and
   [the `libfpv` label](#label-the-mod-libfpv-inside-the-game).
 - [Testing without a human](#testing-without-a-human), with the scripted
@@ -1903,18 +1911,9 @@ What changes for the game:
   (...)", meant for the player as it is. A missing `libfpv-fonts/`
   leaves the OSD blank, and a missing `libfpv-presets/` leaves only the
   built-in 5" quad. Both are logged as errors.
-- **libfpv shows the runtime dialog itself, if you let it.** When
-  `fpv_global_init` failed because the runtime has no server for this
-  version, `fpv_overlay_render` keeps working: it draws a dialog telling
-  the player to install the runtime, or to update it when an older one is
-  there, with a button that opens the latest release. So after that
-  failure keep doing what you do every frame for the overlay: upload
-  `fpv_texture_get(FPV_TEXTURE_OVERLAY_FONT)`, draw `fpv_overlay_render`,
-  and pass keys and the mouse while `fpv_overlay_wants_input()` (non-zero
-  until the player closes the dialog). Nothing else of libfpv works then.
-  To see the dialog without uninstalling anything, call
-  `fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_RUNTIME_MISSING)` (the
-  standalone example does with `--notice-keys` and F7).
+- **The player has to be told when the runtime is missing.** libfpv draws
+  the dialog itself, but only if the game keeps drawing the overlay after
+  the failure: [below](#tell-the-player-when-the-runtime-is-missing).
 - **One more process.** `libfpv-server` runs as long as the game does, and
   keeps Betaflight booted across `fpv_global_terminate` and
   `fpv_global_init` as the in-process build does. It ends with the game,
@@ -1932,6 +1931,66 @@ What changes for the game:
   same amount per step: the test suite, which steps a lot of simulated
   time, runs about four times slower.
 
+### Tell the player when the runtime is missing
+
+**Required in every split build, and in every mod that uses
+[the bridge](#games-that-cant-load-native-code-the-bridge).** Players skip
+install steps, and mod managers install the mod alone. When the drone can't
+fly because of that, pressing F7 or F8 must open a dialog in the game that
+says what is missing, how to install it, where to download it (a button
+that opens https://github.com/hammerill/libfpv/releases/latest) and, for a
+bridge mod, how to start the bridge. A log line, an error sound or a toast
+that fades is not enough.
+
+**A split build** gets the dialog from libfpv (rdr2-fpv is the reference:
+`runtime_missing()` in `src/core/fpvapi.cpp` and its uses). When
+`fpv_global_init` fails because there is no server for this version, neither
+bundled nor in the runtime, `fpv_overlay_render` keeps working and draws it:
+install the runtime, or update it when an older one is there, with the
+download button. Nothing else of libfpv works then. The game has to:
+
+1. **Not give up on libfpv when init fails.** Right after the failure,
+   `fpv_overlay_wants_input()` is non-zero if the dialog is up: remember
+   that as "runtime missing". For any other failure show
+   `fpv_last_error()` to the player.
+2. **Keep the overlay going while the runtime is missing**, as in normal
+   play: upload `fpv_texture_get(FPV_TEXTURE_OVERLAY_FONT)`, draw
+   `fpv_overlay_render` every frame, and pass keys and the mouse (and keep
+   them from the game) while `fpv_overlay_wants_input()`. Code that draws or
+   reads input only once libfpv is initialised hides the dialog.
+3. **Open it again on F7 and F8** once the player closed it, with
+   `fpv_overlay_preview_notice(FPV_OVERLAY_NOTICE_RUNTIME_MISSING)`.
+
+That last call also shows the dialog without uninstalling anything (the
+standalone example does it with `--notice-keys` and F7). Bundling the server
+doesn't excuse a mod from this: an antivirus can remove it. The runtime is
+for Windows only, so on Linux and macOS show `fpv_last_error()`.
+
+**A bridge mod** draws the dialog itself, with the game's own UI, since
+libfpv's overlay only comes through the bridge (beamng-fpv is the reference:
+`showNotice` and `drawNotice` in its `main.lua`). While nothing listens on
+the port, the mod can't tell a missing runtime from a bridge that isn't
+started, so the dialog gives both steps:
+
+1. once: download `libfpv-runtime-<version>-setup.exe` (the button) and run
+   it;
+2. before flying: start "libfpv bridge" from the Start menu and leave its
+   window open. The game connects by itself.
+
+- When a bridge answers the hello with an error, show its `message`
+  instead (an older runtime, for example), with the same button.
+- **Click the button in game: a sandbox may refuse links.** BeamNG's
+  `openWebBrowser` only opens BeamNG's own domains and returns false for
+  the rest. Don't work around that: show the link as text and make the
+  button copy it ("Copy the download link"), then say that it was copied.
+- Close the dialog by itself once connected.
+- **F7 and F8 must reach the mod without the bridge**, which normally reads
+  them: bind them through the game. If the game uses these keys itself,
+  open the dialog on the first press of a session and let later presses do
+  the game's action, so an installed mod that can't fly doesn't take the
+  player's keys. The mod's own bindable "launch the drone" action always
+  opens it.
+
 ## Games that can't load native code: the bridge
 
 Some games sandbox their mods: the scripts can't load a native library or
@@ -1947,8 +2006,9 @@ the messages, what each field means, and the order. In short, the mod:
 
 1. **Connects to `127.0.0.1:47610`** without blocking the game (a refused
    connection on Windows can take a second), and keeps retrying every few
-   seconds while it isn't there. Tell the player once that the bridge isn't
-   running, and how to start it.
+   seconds while it isn't there. F7 and F8 must then open a dialog that says
+   how to install the runtime and start the bridge
+   ([Tell the player when the runtime is missing](#tell-the-player-when-the-runtime-is-missing)).
 2. **Says hello** (`fpv_bridge_hello`): the libfpv version its types are
    from and their sizes, then what a native integration would pass to
    libfpv itself: `coords`, the About tab's `host_*`, the `FPV_INIT_*`
@@ -1973,7 +2033,10 @@ the messages, what each field means, and the order. In short, the mod:
    into `texture_dir` as textures (`tex<id>_<revision>.png`, a new name
    for every revision).
 4. **Creates and removes the drone** with `FPV_BRIDGE_START`,
-   `FPV_BRIDGE_RESPAWN` and `FPV_BRIDGE_STOP`.
+   `FPV_BRIDGE_RESPAWN` and `FPV_BRIDGE_STOP`. **Before a START or a
+   RESPAWN, send a tick with the ray hits around the new spot**, also while
+   nothing flies yet
+   ([The ground has to be there before the drone](#the-ground-has-to-be-there-before-the-drone)).
 
 The rest of this document applies as it is: the bridge only moves the
 calls into another process. What it does by itself:
@@ -2963,6 +3026,8 @@ own:
   `frame.sim_time` is 50 ms past its first reading. Before that, moving
   the camera or anything else to the frame's position teleports it to
   (0, 0, 0) for a moment. This should be fixed in libfpv.
+- **Have the ground at the new spot ready before you place the drone**:
+  [below](#the-ground-has-to-be-there-before-the-drone).
 - **Spawn on the ground in front of the character**, facing the
   character's heading (the frame's bottom rests at `position`). Then
   freeze the character and switch to the script camera. gtasa-fpv,
@@ -3073,6 +3138,47 @@ own:
   on, and later respawns (R) use that new spot.
 - Auto-pause (default 0.5 s) covers pause menus and loading screens. Loading
   a save while flying is not handled yet.
+
+### The ground has to be there before the drone
+
+The simulation runs in real time from the moment `fpv_drone_create` or
+`fpv_drone_reset` places the drone. It doesn't wait for the game's next
+frame. In a 120 ms frame the drone falls about 7 cm, which is enough to go
+through the ground. It then comes to rest inside it, or falls out of the
+world.
+
+libfpv guards against this: both calls cast rays around the new spot before
+the drone's first step. That only works if your raycast callback can answer
+for that spot **at that moment**:
+
+- **A callback that runs the engine's own line test**, or a world loaded as
+  triangles, needs nothing more, as long as the game has the collision there
+  loaded.
+- **A callback that answers from stored hits** (asynchronous or batched
+  raycasts, results of the last frame, the bridge) has none for a place the
+  drone hasn't been to. Cast the rays around the new spot first, make their
+  hits available to the callback, and only then place the drone. This goes
+  for launches, respawns and every other move of the drone.
+- **With [the bridge](#games-that-cant-load-native-code-the-bridge)**, the
+  stored hits are those of the last `FPV_BRIDGE_TICK`. So hold the START or
+  RESPAWN back by one frame, add the hits around the new spot to that
+  frame's tick, and send it right after the tick's reply. After a respawn,
+  cast the next tick's rays from the new spot too, not from the last frame's
+  position. Bridges newer than libfpv 1.14.3 also hold a placed drone still
+  until a tick brings ground under it, for 3 ticks at most. That is a safety
+  net: do the above anyway, since a mod gets the bridge of the libfpv version
+  it was built with.
+
+beamng-fpv sent no hits before the drone flew, and launched it 2.8 cm under
+the ground. It looked random, and like a first-launch problem, because it
+only happened when the frame after the launch was slow: the game in the
+background at 8 fps, or a stall. `placing` and `castAround` in its
+`main.lua` are the fix.
+
+**Test it with slow frames**, since at 60 fps the fall is about a millimetre
+and nothing shows. Hold each of the first frames after the launch to 120 ms,
+launch and respawn several times, and compare `frame.position` with the
+game's own ray to the ground: the drone must never be below it.
 
 ### Standing in for the drone
 

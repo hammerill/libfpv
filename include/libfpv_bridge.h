@@ -72,7 +72,10 @@ enum fpv_bridge_constants {
 
 enum fpv_bridge_type {
     FPV_BRIDGE_HELLO = 1,    /* fpv_bridge_hello. Reply FPV_BRIDGE_STATUS. (frozen) */
-    FPV_BRIDGE_START = 2,    /* fpv_bridge_start: create the drone. Reply FPV_BRIDGE_STATUS. */
+    /* fpv_bridge_start: create the drone. Reply FPV_BRIDGE_STATUS. Before it (and
+     * before a RESPAWN), send a tick with the ray hits around the new spot: without
+     * ground there the drone is held still for a few ticks, then let go. */
+    FPV_BRIDGE_START = 2,
     FPV_BRIDGE_STOP = 3,     /* no body: delete the drone. Reply FPV_BRIDGE_STATUS. */
     FPV_BRIDGE_TICK = 4,     /* see above. Reply FPV_BRIDGE_FRAME. */
     FPV_BRIDGE_RESPAWN = 5,  /* fpv_bridge_start: repair, then reset there. Reply FPV_BRIDGE_STATUS. */

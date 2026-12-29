@@ -1100,6 +1100,7 @@ static double g_retime_shift;     // s: this frame's move onto the game's clock 
 static fpv_frame g_last_frame;    // the previous tick's, for water()
 static int g_have_last_frame;
 static double g_first_sim_time = -1;
+static int g_hold;  // ticks a placed drone still waits for its ground (hold_begin); 0: not held
 
 // The ending after a detonation (INTEGRATION.md, Kamikaze): the player's
 // choice, read at the blast, timed here with the game's frames (it stops
@@ -1113,14 +1114,64 @@ static void drone_delete(void) {
     audio_stop();
     fpv_drone_delete(g_drone);
     g_drone = NULL;
+    g_hold = 0;
     g_have_last_frame = 0;
     clear_boxes();
     LOGI("drone removed");
     profile_break();
 }
 
+// --- a placed drone waits for its ground -------------------------------------------------
+// libfpv casts rays around the spot as it places the drone, but raycast()
+// only has the last tick's hits, and the game may send those of the new spot
+// after START or RESPAWN. The simulation runs in real time meanwhile: in a
+// slow frame the drone fell through the ground. So without ground under the
+// spot the simulation is held until a tick brings it, or for HOLD_TICKS ticks
+// (a drone placed in mid-air).
+#define HOLD_TICKS 3
+static float g_hold_spot[3];
+
+static float up_of(const float v[3]);
+
+// Whether the last hits have ground from 0.5 m above the spot to 2 m below it.
+static int ground_under(const float spot[3]) {
+    float units = g_hello.coords.units_per_meter > 0 ? g_hello.coords.units_per_meter : 1.0f;
+    float origin[3], down[3];
+    for (int i = 0; i < 3; i++) {
+        float axis[3] = {0, 0, 0};
+        axis[i] = 1;
+        down[i] = -up_of(axis);
+        origin[i] = spot[i] - down[i] * 0.5f * units;
+    }
+    fpv_raycast_hit hit;
+    return raycast(NULL, origin, down, 2.5f * units, &hit);
+}
+
+// Before the drone is placed, so it never steps without the ground.
+static void hold_begin(const float spot[3]) {
+    g_hold = 0;
+    if (ground_under(spot)) return;
+    g_hold = HOLD_TICKS;
+    memcpy(g_hold_spot, spot, sizeof g_hold_spot);
+    fpv_set_paused(1);
+}
+
+// With this tick's hits in place, before the simulation goes on. `paused`:
+// the game's own pause, which doesn't use up the hold.
+static void hold_update(int paused) {
+    if (!g_hold) return;
+    int ground = ground_under(g_hold_spot);
+    if (!ground && (paused || --g_hold > 0)) return;
+    g_hold = 0;
+    // Set again, the callback is asked for the surfaces around the drone now:
+    // fpv_drone_tick doesn't ask before the drone has moved.
+    fpv_world_set_raycast_callback(raycast, NULL);
+    if (!ground) LOGI("no ground under the drone's spot in %d ticks: let go", HOLD_TICKS);
+}
+
 static fpv_result drone_start(const fpv_bridge_start *s) {
     drone_delete();
+    hold_begin(s->position);
     fpv_drone_desc desc;
     fpv_drone_desc_defaults(&desc);
     memcpy(desc.position, s->position, sizeof desc.position);
@@ -1130,6 +1181,7 @@ static fpv_result drone_start(const fpv_bridge_start *s) {
     if (r != FPV_OK) {
         log_fpv_error("fpv_drone_create", r);
         g_drone = NULL;
+        g_hold = 0;
         g_have_last_frame = 0;
         return r;
     }
@@ -1152,9 +1204,12 @@ static fpv_result drone_respawn(const fpv_bridge_start *s) {
         fpv_drone_set_pilot_position(g_drone, p);
         fpv_gps_set_home(p);
     }
+    hold_begin(s->position);
     fpv_result r = fpv_drone_reset(g_drone, s->position, s->rotation);
-    if (r != FPV_OK) log_fpv_error("fpv_drone_reset", r);
-    else {
+    if (r != FPV_OK) {
+        g_hold = 0;
+        log_fpv_error("fpv_drone_reset", r);
+    } else {
         profile_break();
         LOGI("drone respawned at %.2f %.2f %.2f", s->position[0], s->position[1], s->position[2]);
     }
@@ -1505,7 +1560,9 @@ static int handle_tick(SOCKET s, uint32_t seq, const char *body, uint32_t size, 
     memcpy(g_hits, body + sizeof tick, g_hit_count * sizeof(fpv_bridge_ray_hit));
     const fpv_bridge_box *boxes = (const fpv_bridge_box *)(body + sizeof tick + (size_t)tick.hit_count * sizeof(fpv_bridge_ray_hit));
 
-    fpv_set_paused((tick.flags & FPV_BRIDGE_TICK_PAUSED) != 0);
+    int paused = (tick.flags & FPV_BRIDGE_TICK_PAUSED) != 0;
+    hold_update(paused);
+    fpv_set_paused(paused || g_hold);
     input_poll();
     controls_poll();
     fpv_overlay_set_display(tick.display_width, tick.display_height, 1.0f);
