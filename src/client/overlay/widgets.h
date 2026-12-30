@@ -13,6 +13,8 @@
 namespace fpv::ui {
 
 bool checkbox(const char *label, bool *v);
+// ImGui's, which LIBFPV_OVERLAY_FLIP (the tests) can press too.
+bool button(const char *label);
 bool combo(const char *label, int *current, const char *const items[], int count);
 // One of a group: the others drawn next to it, in the same ID scope.
 bool radioButton(const char *label, bool active);

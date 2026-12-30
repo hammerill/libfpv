@@ -120,7 +120,10 @@ public:
     virtual void repair() = 0;
     virtual void replaceProps() = 0;  // new propellers only: the battery stays
     virtual void damageProps(int motor, float amount) = 0;
+    // Where the links' other end is: the pilot, or the virtual one (D67).
     virtual void setPilotPosition(Vec3 pos) = 0;
+    // The simulated RC link is up again now, and loses no packet for 1 s.
+    virtual void recoverRcLink() = 0;
     virtual void push(Vec3 velocity, bool replace) = 0;
     // Gravity, internal frame, m/s^2 (default {0, -9.81, 0}). Kept across drones.
     virtual void setGravity(Vec3 gravity) = 0;
@@ -148,6 +151,7 @@ public:
                                  double leadAlt) = 0;
     virtual void worldDeleteObject(uint32_t id) = 0;
     virtual void worldSetProxyPlanes(const std::vector<Contact> &planes, const std::vector<ProxyMove> &moves) = 0;
+    virtual void worldSetEnabled(bool on) = 0;
 
     // --- time ---------------------------------------------------------------------------
     virtual bool threaded() = 0;

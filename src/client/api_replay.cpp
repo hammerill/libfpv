@@ -62,9 +62,8 @@ void applyRecorderSettings() {
 
 void applyControls(const std::vector<ControlDesc> &game) {
     Lib &L = lib();
-    std::vector<ControlDesc> all;
-    for (const ControlDesc &c : game)
-        if (c.id != kSaveFlightControl) all.push_back(c);
+    L.gameControls = game;
+    std::vector<ControlDesc> all = game;
     ControlDesc save;
     save.id = kSaveFlightControl;
     save.name = "libfpv.save_flight";
@@ -73,7 +72,22 @@ void applyControls(const std::vector<ControlDesc> &game) {
     save.key = 0;  // the player's choice (F8 > Controls)
     save.padButton = FPV_GAMEPAD_NONE;
     all.push_back(save);
+    // Hold: flipping a switch away from its position isn't a press
+    if (L.settings.profiles.size() > 1)
+        for (const FlightProfile &p : L.settings.profiles) {
+            ControlDesc c = save;
+            c.id = kFlightProfileControl + p.id;
+            c.name = kFlightProfilePrefix + std::to_string(p.id);
+            c.label = "Flight profile: " + p.name;
+            c.kind = ControlKind::Hold;
+            all.push_back(c);
+        }
     L.input.setControls(all);
+}
+
+void refreshControls() {
+    const std::vector<ControlDesc> game = lib().gameControls;
+    applyControls(game);
 }
 
 int replayCamera(const fpv_replay_options *o) {

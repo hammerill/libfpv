@@ -3,7 +3,6 @@
 // recorder's flights (long ones too) and its folder's size limit.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +15,7 @@
 #include "replay/format.h"
 #include "replay/recorder.h"
 #include "replay/recording.h"
+#include "temp_dir.h"
 
 using namespace fpv;
 namespace fs = std::filesystem;
@@ -32,11 +32,7 @@ static int g_failures = 0;
     } while (0)
 
 static fs::path tempDir(const char *name) {
-    fs::path d = fs::temp_directory_path() /
-                 ("libfpv-replay-" + std::string(name) + "-" +
-                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    fs::create_directories(d);
-    return d;
+    return makeTempDir("libfpv-replay-" + std::string(name));
 }
 
 // --- the format ----------------------------------------------------------------------

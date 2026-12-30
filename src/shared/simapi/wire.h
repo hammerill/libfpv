@@ -60,6 +60,7 @@ enum Op : uint16_t {
     kDamageProps,
     kReplaceProps,
     kSetPilotPosition,
+    kRecoverRcLink,
     kPush,
     kSetCargo,
     kSetPortals,
@@ -77,6 +78,7 @@ enum Op : uint16_t {
     kWorldMoveObject,
     kWorldDeleteObject,
     kWorldSetProxyPlanes,
+    kWorldSetEnabled,
     // time
     kSimTime,  // reply: double
     kSetPaused,

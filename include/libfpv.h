@@ -57,8 +57,8 @@
 
 /* The one place the version is set: CMakeLists.txt reads these three. */
 #define LIBFPV_VERSION_MAJOR 1
-#define LIBFPV_VERSION_MINOR 14
-#define LIBFPV_VERSION_PATCH 8
+#define LIBFPV_VERSION_MINOR 15
+#define LIBFPV_VERSION_PATCH 0
 #define LIBFPV_STRINGIFY_(x) #x
 #define LIBFPV_STRINGIFY(x) LIBFPV_STRINGIFY_(x)
 #define LIBFPV_VERSION_STRING                                                  \
@@ -929,7 +929,7 @@ FPV_API fpv_result fpv_portals_set(const fpv_portal_link *links, uint32_t count)
 /* ===========================================================================
  * Simulation options
  *
- * The player's choices (F8 > Drone), saved in <data_dir>/settings.json. Games
+ * The player's choices (F8 > Fly), saved in <data_dir>/settings.json. Games
  * normally leave them to the player.
  * ======================================================================== */
 
@@ -1011,7 +1011,7 @@ FPV_API fpv_result fpv_cheats_set_enabled(int enabled);
  * failsafe. Betaflight's OSD shows the link quality (RFMD:LQ), RSSI dBm,
  * RSNR and the transmitter's power, which follows ELRS's dynamic power;
  * with the link off, those elements are hidden.
- * The player's choice (F8 > Drone > RC link), saved in settings.json; games
+ * The player's choice (F8 > Fly > RC link), saved in settings.json; games
  * normally leave it to the player. See docs/INTEGRATION.md#the-rc-link.
  * ======================================================================== */
 

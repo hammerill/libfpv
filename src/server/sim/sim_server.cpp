@@ -771,6 +771,10 @@ void SimServer::setPilotPosition(Vec3 pos) {
     m_runner.post([this, pos] { m_flight.setPilotPosition(pos); });
 }
 
+void SimServer::recoverRcLink() {
+    m_runner.post([this] { m_flight.rcRespawnGrace(); });
+}
+
 void SimServer::push(Vec3 velocity, bool replace) {
     m_runner.post([this, velocity, replace] { m_flight.push(velocity, replace); });
 }
@@ -832,6 +836,10 @@ void SimServer::worldDeleteObject(uint32_t id) {
 
 void SimServer::worldSetProxyPlanes(const std::vector<Contact> &planes, const std::vector<ProxyMove> &moves) {
     if (!m_worldShared) m_world->setProxyPlanes(planes, moves);
+}
+
+void SimServer::worldSetEnabled(bool on) {
+    if (!m_worldShared) m_world->setEnabled(on);
 }
 
 // --- the warhead ----------------------------------------------------------------------------

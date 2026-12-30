@@ -53,6 +53,9 @@ public:
     void previewNotice(int notice);
     // fpv_overlay_show_notice: the game's own event, every time
     void showNotice(int notice);
+    // A line for a few seconds: a box with the overlay closed, in the Fly
+    // tab with it open.
+    void showMessage(const std::string &text);
     // Open, or a notice that takes the mouse and keys (the runtime's) is up.
     bool wantsInput() const { return m_open || runtimeNoticeUp(); }
 
@@ -61,6 +64,9 @@ private:
     void rebuildFonts();
     void buildUi();
     void tabFly();
+    void flightProfileSection();
+    void simulationSection();
+    void rcLinkSection();
     void windSection();
     void gravitySection();
     void cheatsSection();
@@ -146,7 +152,6 @@ private:
     std::string m_cliInput, m_cliOutput;
     std::string m_osdSelected = "osd_vbat_pos";  // the OSD element setting being placed
     std::string m_osdFilter;
-    bool m_cameraAnglePending = false;  // the uptilt changed in flight
     // the Replay tab: the flight picked in its list, a note on the last action,
     // a delete waiting for its confirmation
     std::string m_replayPick;
@@ -173,6 +178,9 @@ private:
     bool m_configuratorHinted = false;
     bool m_hint[kHintCount] = {};
     float m_hintToast[kHintCount] = {};
+    std::string m_message;  // showMessage
+    float m_messageLeft = 0;  // s
+    char m_profileName[32] = "";  // being typed (kFlightProfileName)
     std::string m_armingWhy;  // the won't arm hint: Betaflight's flags then
     bool m_runtimePreview = false;   // fpv_overlay_preview_notice
     bool m_runtimeNoticeClosed = false;

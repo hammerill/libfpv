@@ -300,7 +300,7 @@ static void refreshVideoProbe(const FlightSnapshot &s) {
         return;
     }
     const CoordConverter &cv = L.conv;
-    Vec3 rx = L.pilotPos + Vec3{0, kVideoRxHeight, 0};
+    Vec3 rx = L.linkPilotPos() + Vec3{0, kVideoRxHeight, 0};
     Vec3 d = s.pos - rx;
     float dist = length(d);
     uint32_t slot = v.slot++ % 7;
@@ -389,6 +389,123 @@ static bool worldRay(double simTime, Vec3 o, Vec3 d, float maxDist, float &t, Ve
         }
     }
     return any;
+}
+
+// --- the virtual pilot, "Keep the pilot in range" (D67) -----------------------
+
+constexpr float kLinkPilotDepth = 50.0f;    // m under the drone at most: right overhead the antennas are weak
+constexpr double kLinkPilotCooldown = 1.0;  // s between two moves
+constexpr double kLinkPilotCheck = 1.0;     // s between two looks at the real pilot's links
+constexpr float kLinkPilotMarginDb = 10.0f; // what they need to spare...
+constexpr int kLinkPilotChecks = 2;         // ...this many times in a row
+// s without a packet: Betaflight disarms after 1.5 s of it by default
+constexpr float kLinkPilotRcGap = 0.2f;
+
+void applyHome() {
+    Lib &L = lib();
+    Lib::HomePoint &h = L.home;
+    bool set = true;
+    Vec3 pos;
+    if (L.linkPilot.on) pos = L.linkPilotPos();
+    else if (h.set) pos = h.pos;
+    else if (h.sentSet && h.wasArmed) pos = h.armedAt;  // Betaflight takes its own only when it arms
+    else set = false;
+    if (set == h.sentSet && (!set || length2(pos - h.sentPos) == 0)) return;
+    h.sentSet = set;
+    h.sentPos = pos;
+    L.server->setHome(set, pos);
+}
+
+static void placeLinkPilot(bool away, Vec3 pos, double simTime) {
+    Lib &L = lib();
+    L.linkPilot.away = away;
+    L.linkPilot.pos = pos;
+    L.linkPilot.movedAt = simTime;
+    L.linkPilot.nextCheck = simTime + kLinkPilotCheck;
+    L.linkPilot.inRange = 0;
+    L.server->setPilotPosition(L.linkPilotPos());
+    // the obstacles found were on the way to the old place
+    L.server->setHostObstruction({});
+    L.hostVideoProbe = {};
+    applyHome();
+}
+
+void resetLinkPilot() {
+    if (lib().linkPilot.away) placeLinkPilot(false, {}, lib().linkPilot.movedAt);
+}
+
+// Whether the real pilot's links would work, with some to spare: the link
+// budget alone, never a second picture or packet simulation. One ray, and
+// one back for the obstacle's depth if it hits.
+static bool realPilotInRange(const FlightSnapshot &s, bool video, bool rcOn) {
+    Lib &L = lib();
+    Vec3 rx = L.pilotPos + Vec3{0, kVideoRxHeight, 0};
+    Vec3 d = s.pos - rx;
+    float dist = length(d);
+    constexpr float kSkip = 0.6f, kDroneSkip = 0.15f;  // the pilot's body, the drone's
+    bool blocked = false;
+    float depth = 0;
+    if (dist > 1.0f) {
+        Vec3 u = d / dist, n;
+        float there, back;
+        const float reach = dist - kSkip - kDroneSkip;
+        blocked = worldRay(s.simTime, rx + u * kSkip, u, reach, there, n);
+        if (blocked && worldRay(s.simTime, s.pos - u * kDroneSkip, -u, reach, back, n))
+            depth = std::max(0.0f, reach - there - back);
+    }
+    const int offsets = blocked ? 4 : 0;
+    const float height = s.altitude >= 0 ? s.altitude : 10.0f;
+    if (video) {
+        const DronePreset &p = currentPreset();
+        float loss, k;
+        videoObstruction(blocked, offsets, depth, loss, k);
+        float rxDbm = videoRxPowerDbm(p.vtx.powerMw, d, s.rot, L.gravityUp(), height, p.vtxShadowDb,
+                                      loss + kVtxDamageLossDb * s.vtxDamage);
+        // analog is lost 6 dB under the noise floor (FlightSnapshot::videoSignal 0)
+        float lost = p.vtx.digital ? p.vtx.sensitivityDbm : kVideoNoiseFloorDbm - 6.0f;
+        if (rxDbm < lost + kLinkPilotMarginDb) return false;
+    }
+    if (rcOn) {
+        const RcLinkMode &mode = rcLinkMode(L.settings.rcLinkMode);
+        float gain = rcPathGainDb(mode.band, s.pos - (L.pilotPos + Vec3{0, kRcTxHeight, 0}), s.rot, height,
+                                  rcObstructionDb(mode.band, blocked, offsets, depth));
+        float txDbm = 10.0f * std::log10((float)kRcPowerLevels[rcPowerLevel(L.settings.rcLinkMaxPowerMw)]);
+        if (txDbm + gain < mode.sensitivityDbm + kLinkPilotMarginDb) return false;
+    }
+    return true;
+}
+
+// Every tick. `video`: the feed's noise is on; `pictureGone`: and nothing is
+// left of the picture.
+static void updateLinkPilot(const FlightSnapshot &s, bool video, bool pictureGone) {
+    Lib &L = lib();
+    Lib::LinkPilot &v = L.linkPilot;
+    if (s.armed && !L.home.wasArmed) L.home.armedAt = s.pos;
+    L.home.wasArmed = s.armed;
+    const bool rcOn = effRcLink();
+    v.on = effKeepPilotInRange() && (video || rcOn);
+    if (!v.on) resetLinkPilot();
+    applyHome();
+    if (!v.on || !s.active || s.warhead.state == WarheadState::Detonated) return;
+    if (s.simTime < v.movedAt) v.movedAt = v.nextCheck = s.simTime;  // the clock started again
+    if (s.simTime - v.movedAt < kLinkPilotCooldown) return;
+
+    const bool rcLost = rcOn && s.rcLinkOn &&
+                        (!s.rcLink.connected ||
+                         s.rcLink.lostInRow >= kLinkPilotRcGap * rcLinkMode(L.settings.rcLinkMode).rateHz);
+    if (rcLost || pictureGone) {
+        const Vec3 up = L.gravityUp();
+        float down = kLinkPilotDepth, t;
+        Vec3 n;
+        if (worldRay(s.simTime, s.pos, -up, kLinkPilotDepth, t, n)) down = t;
+        // the goggles never above the drone, maybe in a ceiling
+        placeLinkPilot(true, s.pos - up * std::max(down, kVideoRxHeight), s.simTime);
+        if (rcLost) L.server->recoverRcLink();
+    } else if (v.away && s.simTime >= v.nextCheck) {
+        v.nextCheck = s.simTime + kLinkPilotCheck;
+        v.inRange = realPilotInRange(s, video, rcOn) ? v.inRange + 1 : 0;
+        if (v.inRange >= kLinkPilotChecks) placeLinkPilot(false, {}, s.simTime);
+    }
 }
 
 // The game's wind made local around the drone (probes into the world) for
@@ -581,6 +698,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     if (oldKamikazeFrame(frameOut->struct_size)) return setError(FPV_ERROR_ABI_MISMATCH, "%s", kOldKamikazeFrame);
     if (!std::isfinite(frameDt) || frameDt < 0) frameDt = 0;
     frameDt = std::min(frameDt, 0.25f);
+    pollFlightProfiles();
     L.server->pump();  // browsers; before the heartbeat, so a long gap auto-pauses
     L.server->heartbeat();
     if (L.server->threaded()) {
@@ -599,6 +717,11 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
     L.server->takeSamples(L.sampleScratch);
     L.blackboxScratch.clear();
     L.server->takeBlackbox(L.blackboxScratch);
+
+    if (L.cameraAnglePending && !cur.armed) {
+        L.cameraAnglePending = false;
+        syncBetaflightCameraAngle();
+    }
 
     // Time on sticks: the live drone's armed time, never a replay's
     L.timeOnSticks.tick(cur.active && cur.armed && !(L.replay.playing && !L.replay.ghost), cur.simTime);
@@ -683,7 +806,8 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         Vec3 n;
         bool ground = worldRay(cur.simTime, g.pos + up * kGroundHoldAbove, -up, kGroundHoldAbove + kGroundHoldBelow, t, n);
         double waited = wallSeconds() - g.since;
-        bool letGo = g.afterReplay ? cur.armed : waited > kGroundHoldMax;
+        // collisions disabled: no ground will ever show
+        bool letGo = !L.collisionsOn || (g.afterReplay ? cur.armed : waited > kGroundHoldMax);
         if (ground || letGo || !cur.active) {
             const char *what = g.afterReplay ? "after the replay" : "respawn";
             if (waited > 0.2) {
@@ -691,7 +815,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
                     logWrite(LogLevel::Info, "%s: ground under the drone after %.1f s", what, waited);
                 else
                     logWrite(LogLevel::Info, "%s: no ground under the drone after %.1f s, let go%s", what, waited,
-                             g.afterReplay ? " (armed)" : "");
+                             !L.collisionsOn ? " (collisions are disabled)" : g.afterReplay ? " (armed)" : "");
             }
             g.active = false;
         } else {
@@ -909,8 +1033,9 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         bool rcLost = cur.failsafe && effRcLink();
         bool digitalGone = p.vtx.freezes ? L.videoFeed.linkWarning() == FPV_VIDEO_LINK_LOST
                                          : cur.videoRxDbm < p.vtx.sensitivityDbm - kDigitalGoneDb;
-        bool pictureGone = vin.noise && !vin.lost && (p.vtx.digital ? digitalGone : cur.videoSignal <= 0.0f);
-        updateHintTimers(cur, f, rcLost || pictureGone, frameDt);
+        bool pictureGone = vin.noise && (p.vtx.digital ? digitalGone : cur.videoSignal <= 0.0f);
+        if (stepped) updateLinkPilot(cur, vin.noise, pictureGone);
+        updateHintTimers(cur, f, (rcLost || (pictureGone && !vin.lost)) && !L.linkPilot.on, frameDt);
     }
 
     // --- the OSD: Betaflight's canvas, the warhead's on top, and on a digital

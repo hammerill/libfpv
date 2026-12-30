@@ -131,6 +131,47 @@ inline bool debounceControl(ControlState &st, bool raw, float dt) {
     return st.settled;
 }
 
+// The radio's arm switch (AUX1) before Betaflight sees it: a change of side
+// (on or off) counts once it has held for kControlDebounce, so one bad USB
+// report never disarms a flying quad, or arms one on the ground
+// (docs/DECISIONS.md, D69). `now` is the clock when the reading was taken, not
+// the time the simulation step stands for: catching up after a hitch, many
+// steps run at once on the same reading.
+struct ArmFilter {
+    bool valid = false;     // false: the next reading is taken as it is
+    float value = -1;       // the settled value, what Betaflight gets
+    float raw = 0;          // the raw axis or button value it came from
+    bool pending = false;   // the reading is on the other side since `since`
+    double since = 0;
+    float pendingRaw = 0;   // the raw value that started it
+    // an ignored change, for the log: set by the update that saw it revert
+    bool ignored = false;
+    double ignoredFor = 0;  // s
+
+    // ARM is AUX1's 1700..2100
+    static bool isOn(float v) { return v > 0.4f; }
+
+    float update(float v, float rawValue, double now) {
+        ignored = false;
+        if (valid && isOn(v) != isOn(value)) {
+            if (!pending) {
+                pending = true;
+                since = now;
+                pendingRaw = rawValue;
+            }
+            if (now - since < (double)kControlDebounce) return value;
+        } else if (valid && pending) {
+            ignored = true;
+            ignoredFor = now - since;
+        }
+        valid = true;
+        pending = false;
+        value = v;
+        if (!ignored) raw = rawValue;  // else the log still wants the one before
+        return value;
+    }
+};
+
 // What one update read for a control: its radio binding (a level: a switch
 // position or a held button; or a push of a button standing in for a
 // switch), its key and its gamepad button.
@@ -274,6 +315,7 @@ public:
     // such as a slider being dragged) it is used but kept in memory only.
     void setMapping(const DeviceMapping &m, bool save = true);
     void forgetMapping(const std::string &guid);
+    void forgetControl(const std::string &name);  // on every radio
     void forgetAllMappings();
     // The device to fly with (persisted); an empty guid picks automatically:
     // a set-up radio, then an unmapped radio, then a gamepad, then keyboard.
@@ -296,11 +338,14 @@ public:
     // On/off now, and the presses (off to on) since the last poll.
     bool pollControl(uint32_t id, uint32_t &presses);
     bool controlOn(uint32_t id);
+    // The clock of the arm switch's filter, for tests (seconds).
+    void setClock(double (*clock)()) { m_clock = clock; }
 
 private:
     void loadMappings();
     void saveMappings();
     bool mapRadio(const RawDevice &d, const DeviceMapping &m, float out[kChannelCount]);
+    float filterArm(float v, float raw);
     void mapGamepad(const RawDevice &d, float dt, float out[kChannelCount]);
     void mapKeyboard(float dt, bool radioDetected, float out[kChannelCount]);
     void updateControls(const RawDevice *radio, const DeviceMapping *map, float dt);
@@ -335,6 +380,10 @@ private:
     // toggle bindings of the active radio: pressed last update, and on/off
     std::array<bool, kChannelCount> m_togglePressed{}, m_toggleOn{};
     std::string m_toggleGuid;
+    ArmFilter m_armFilter;
+    double (*m_clock)() = nullptr;  // null: wallSeconds (setClock)
+    double m_armLogTime = -1e9;  // the last ignored change logged, by that clock
+    int m_armLogSkipped = 0;     // and how many since then were not
 
     std::vector<ControlDesc> m_controls;
     std::vector<ControlState> m_controlState;  // parallel to m_controls

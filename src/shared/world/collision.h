@@ -114,6 +114,9 @@ public:
     CollisionWorld();
 
     // --- writer side (API thread) -------------------------------------
+    // Off (the overlay's "Disable collisions"): contacts, gathers and rays
+    // find nothing. What the host gives is still kept, for when it is on again.
+    void setEnabled(bool on);
     void setMaterial(uint8_t id, const Material &m);
     void loadStatic(std::vector<Triangle> tris);
     // `id` 0 takes the next free id; a mirror (the simulation server's copy)
@@ -243,6 +246,7 @@ private:
     RigidTransform objectPose(const Object &o, double simTime) const { return objectMotion(o, simTime).pose; }
 
     mutable std::mutex m_mutex;
+    bool m_enabled = true;
     Material m_materials[256];
     std::shared_ptr<TriangleBVH> m_static;
     std::unordered_map<uint32_t, std::unique_ptr<Object>> m_objects;

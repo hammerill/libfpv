@@ -78,6 +78,10 @@ std::string g_lastLabel;
 
 // Registers a widget drawn this frame; the value the exploration sets it
 // to now, or -1.
+// LIBFPV_OVERLAY_FLIP=<label> (the tests), read when the overlay opens: the
+// checkbox or ui::button to click once it is drawn.
+std::string g_flipLabel;
+
 int exploreItem(ImGuiID id, int count, int current, bool radio, const char *label) {
     Explorer &x = g_explore;
     if (!x.on) return -1;
@@ -322,6 +326,7 @@ void Overlay::setOpen(bool open) {
         m_tabFrames = 0;
         g_explore.wait = 3;
     }
+    g_flipLabel = open ? envUtf8("LIBFPV_OVERLAY_FLIP") : std::string();
     // A setup in progress survives a close (a game's panel may close the
     // overlay for a moment): flight input is free while closed, held again
     // when it opens.
@@ -361,9 +366,12 @@ void Overlay::dropBacklog() {
             }
         io.ClearEventsQueue();
         io.ClearInputMouse();
-        io.ClearInputKeys();
         if (moved) io.AddMousePosEvent(pos.x, pos.y);
     }
+    // a key let go while the overlay was closed never told ImGui: the Esc
+    // that closed it would count as held, and close every popup at once
+    io.ClearInputKeys();
+    m_ctrl = false;
     END_CTX;
 }
 
@@ -529,7 +537,10 @@ void Overlay::tabFly() {
                                 L.kamikaze ? "blown up or " : "");
         }
     }
+    flightProfileSection();
     cheatsSection();
+    simulationSection();
+    rcLinkSection();
     if (!L.hostActions.empty()) {
         sectionTitle("Game");
         // wrapped to the window width, however many the game adds
@@ -568,6 +579,209 @@ void Overlay::bombSwitchesPrompt(const InputStatus &st) {
     if (ImGui::SmallButton("Bomb switches")) m_requestTab = &Overlay::tabKamikaze;
     ImGui::SameLine();
     if (ImGui::SmallButton("Full setup")) m_requestTab = &Overlay::tabRadio;
+}
+
+// The flight profiles (D68): the active one is the current settings, so
+// there is nothing to save.
+void Overlay::flightProfileSection() {
+    Lib &L = lib();
+    Settings &s = L.settings;
+    static_assert(sizeof m_profileName == kFlightProfileName, "a profile's name fits");
+    sectionTitle("Flight profile");
+    const bool locked = cheatsLocked() && L.droneExists;
+    auto pickProfile = [&](size_t i) {
+        std::string note;
+        const bool done = switchFlightProfile(i, note);
+        m_bf.invalidate();
+        if (!note.empty()) showMessage(note);
+        else if (done) m_messageLeft = 0;
+    };
+    ImGui::BeginDisabled(locked);
+    int pick = ui::comboPick("##profile", (int)s.profiles.size(), (int)s.profile);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 18, ImGui::GetContentRegionAvail().x));
+    if (ui::beginCombo("##profile", s.profiles[s.profile].name.c_str())) {
+        for (size_t i = 0; i < s.profiles.size(); i++) {
+            ImGui::PushID((int)i);
+            if (ui::selectable(s.profiles[i].name.c_str(), i == s.profile)) pick = (int)i;
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (pick >= 0) pickProfile((size_t)pick);
+
+    // the name typed in a popup, without spaces around it; "" when there is none
+    auto typed = [&] {
+        std::string t = m_profileName;
+        size_t from = t.find_first_not_of(' ');
+        return from == std::string::npos ? std::string() : t.substr(from, t.find_last_not_of(' ') - from + 1);
+    };
+    // a popup's name field and buttons: true once accepted
+    auto namePopup = [&](const char *title, const char *accept) {
+        bool ok = false;
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return false;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 15);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        const bool enter =
+            ImGui::InputText("##name", m_profileName, sizeof m_profileName, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::BeginDisabled(typed().empty());
+        ok = (ui::button(accept) || enter) && !typed().empty();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ok || ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return ok;
+    };
+    ImGui::BeginDisabled(s.profiles.size() >= kMaxFlightProfiles);
+    if (ui::button("New")) {
+        snprintf(m_profileName, sizeof m_profileName, "Profile %d", (int)s.profiles.size() + 1);
+        ImGui::OpenPopup("New flight profile");
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ui::button("Rename")) {
+        snprintf(m_profileName, sizeof m_profileName, "%s", s.profiles[s.profile].name.c_str());
+        ImGui::OpenPopup("Rename flight profile");
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(s.profiles.size() < 2);
+    if (ui::button("Delete")) ImGui::OpenPopup("Delete flight profile?");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    if (namePopup("New flight profile", "Create")) addFlightProfile(typed());
+    if (namePopup("Rename flight profile", "Save name")) renameFlightProfile(s.profile, typed());
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Delete flight profile?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24);
+        ImGui::TextWrapped("Delete \"%s\", with its settings and its shortcuts? This cannot be undone.",
+                           s.profiles[s.profile].name.c_str());
+        ImGui::PopTextWrapPos();
+        if (ui::button("Delete it")) {
+            std::string note;
+            deleteFlightProfile(s.profile, note);
+            m_bf.invalidate();
+            if (!note.empty()) showMessage(note);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (m_messageLeft > 0) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%s", m_message.c_str());
+    if (locked)
+        ImGui::TextDisabled("Locked while a drone is out: cheats are off.");
+    else if (s.profiles.size() < 2)
+        ImGui::TextDisabled("Make another one to switch the drone, the simulation, the camera and the sound at once.");
+    else
+        ImGui::TextDisabled("Holds the drone, simulation, video, camera and sound settings, and keeps your changes. "
+                            "Give each one a key or a radio switch in the Controls tab.");
+}
+
+// The simulation options every quad shares (D32), and "Disable collisions",
+// for this session only (never saved). Cheats off: shown as they are in
+// effect, and locked.
+void Overlay::simulationSection() {
+    Lib &L = lib();
+    sectionTitle("Simulation");
+    const bool locked = cheatsLocked();
+    if (locked) ImGui::TextDisabled("Locked: cheats are off.");
+    bool drain = effBatteryDrain(), damage = effDamage(), off = effCollisionsOff();
+    ImGui::BeginDisabled(locked);
+    bool changed = ui::checkbox("Battery drains", locked ? &drain : &L.settings.batteryDrain);
+    ImGui::TextDisabled(drain ? "The pack empties as you fly."
+                              : "The pack stays at its current charge (a respawn brings a full one); its voltage still dips under load.");
+    changed |= ui::checkbox("Props, motors and VTX take damage", locked ? &damage : &L.settings.damage);
+    ImGui::TextDisabled(damage ? "Hits, water, fire and bullets break props; overheated motors burn out; hard "
+                                 "hits, fire and blasts weaken the video transmitter."
+                               : "Props, motors and the VTX are never damaged (a hit still shakes the picture).");
+    if (ui::checkbox("Disable collisions", &off) && !locked) {
+        L.collisionsOff = off;
+        applyCollisions();
+    }
+    ImGui::TextDisabled("The drone flies through everything, the ground included.");
+    ImGui::EndDisabled();
+    if (changed && !locked) {
+        applySimOptions();
+        saveSettings();
+    }
+}
+
+// The RC link (D36), on by default, and the virtual pilot who keeps it (D67).
+void Overlay::rcLinkSection() {
+    Lib &L = lib();
+    sectionTitle("RC link");
+    const bool locked = cheatsLocked();
+    if (locked) ImGui::TextDisabled("Its checkboxes are locked: cheats are off.");
+    bool rcOn = effRcLink();
+    ImGui::BeginDisabled(locked);
+    bool rcChanged = ui::checkbox("Simulate the radio link (ExpressLRS)", locked ? &rcOn : &L.settings.rcLink);
+    ImGui::EndDisabled();
+    rcChanged = rcChanged && !locked;
+    ImGui::TextDisabled(rcOn ? "Range, walls, trees and the frame cost packets: stale sticks, RXLOSS, failsafe."
+                             : "A perfect link: every packet arrives, however far. The OSD hides its link elements.");
+    if (rcOn) {
+        const char *modeName = rcLinkMode(L.settings.rcLinkMode).name;
+        int pick = ui::comboPick("Packet rate", FPV_RC_LINK_MODE_COUNT, L.settings.rcLinkMode);
+        if (pick >= 0) {
+            L.settings.rcLinkMode = pick;
+            rcChanged = true;
+        }
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
+        if (ui::beginCombo("Packet rate", modeName)) {
+            for (int m = 0; m < FPV_RC_LINK_MODE_COUNT; m++) {
+                const RcLinkMode &mode = rcLinkMode(m);
+                char label[96];
+                std::snprintf(label, sizeof label, "%s, %.0f dBm", mode.name, mode.sensitivityDbm);
+                if (ui::selectable(label, m == L.settings.rcLinkMode)) {
+                    L.settings.rcLinkMode = m;
+                    rcChanged = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        int level = rcPowerLevel(L.settings.rcLinkMaxPowerMw);
+        char power[16];
+        std::snprintf(power, sizeof power, "%d mW", kRcPowerLevels[level]);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
+        if (ui::sliderInt(L.settings.rcLinkDynamic ? "Max power" : "Power", &level, 0, kRcPowerLevelCount - 1, power)) {
+            L.settings.rcLinkMaxPowerMw = kRcPowerLevels[level];
+            rcChanged = true;
+        }
+        rcChanged |= ui::checkbox("Dynamic power", &L.settings.rcLinkDynamic);
+        ImGui::TextDisabled(L.settings.rcLinkDynamic ? "From 10 mW close by up to the maximum as the link needs it."
+                                                     : "Always at that power.");
+        FlightSnapshot prev, cur;
+        double prevWall, curWall;
+        L.server->snapshots(prev, prevWall, cur, curWall);
+        if (cur.rcLinkOn) {
+            const RcLinkStatus &st = cur.rcLink;
+            if (st.connected)
+                ImGui::Text("LQ %3.0f%%   RSSI %4.0f dBm   SNR %3.0f dB   %d mW", st.lq, st.rssiDbm, st.snrDb,
+                            st.txPowerMw);
+            else
+                ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "No link: the receiver is searching (%d mW)",
+                                   st.txPowerMw);
+        }
+        ImGui::TextDisabled("Show it in the OSD: Link quality, RSSI dBm, RSNR and TX uplink power.");
+    }
+    if (rcChanged) {
+        applySimOptions();
+        saveSettings();
+    }
+
+    bool keep = effKeepPilotInRange();
+    ImGui::BeginDisabled(locked);
+    if (ui::checkbox("Keep the pilot in range", &keep) && !locked) {
+        L.settings.keepPilotInRange = keep;  // the choice stays while cheats are off
+        saveSettings();
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("When the video or RC link is lost, a virtual pilot moves under the drone and the signal is "
+                        "back. The OSD's home is where they are. You stay where you are, and take over again once "
+                        "the drone is back in your range.");
+    const bool video = (L.config.flags & FPV_INIT_VIDEO_FEED) && effVideoNoise();
+    if (keep && !video && !effRcLink())
+        ImGui::TextDisabled("Nothing to do now: neither the RC link nor the video noise is simulated.");
 }
 
 // "Enable cheats", in games that have them (fpv_cheats_set_support).
@@ -998,6 +1212,8 @@ void channelEditor(InputManager &in, const RawDevice &d, DeviceMapping m) {
 
 }  // namespace
 
+static std::vector<ControlDesc> controlsToSetUp();
+
 void Overlay::tabRadio() {
     Lib &L = lib();
     std::vector<RawDevice> devs = L.input.devicesSnapshot();
@@ -1086,7 +1302,7 @@ void Overlay::tabRadio() {
         if (mapped) {
             ImGui::SameLine();
             if (ImGui::Button("Forget")) L.input.forgetMapping(d.guid);
-            std::vector<ControlDesc> controls = L.input.controls();
+            std::vector<ControlDesc> controls = controlsToSetUp();
             if (!controls.empty()) {
                 ImGui::SameLine();
                 if (ImGui::Button("Set up game controls")) startControlSetup(d, controls);
@@ -1105,6 +1321,15 @@ void Overlay::tabRadio() {
         sectionTitle("Game controls");
         controlStates();
     }
+}
+
+// A setup of all of them leaves out the flight profiles: each has its own
+// "Set" in the Controls tab.
+static std::vector<ControlDesc> controlsToSetUp() {
+    std::vector<ControlDesc> out;
+    for (const ControlDesc &c : lib().input.controls())
+        if (c.name.rfind(kFlightProfilePrefix, 0) != 0) out.push_back(c);
+    return out;
 }
 
 void Overlay::startControlSetup(const RawDevice &dev, const std::vector<ControlDesc> &controls) {
@@ -1186,7 +1411,9 @@ void Overlay::gameControlsSection() {
             bool on = L.input.controlOn(c.id);
             ImGui::TextColored(on ? ImVec4(0.5f, 1, 0.5f, 1) : ImVec4(1, 1, 1, 1), "%s", c.label.c_str());
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(c.kind == ControlKind::Instant ? "Happens once per press (on a radio switch: per flip, either way)."
+                ImGui::SetTooltip(c.name.rfind(kFlightProfilePrefix, 0) == 0
+                                      ? "Switches to this flight profile (on a radio switch: when flipped to this position)."
+                                  : c.kind == ControlKind::Instant ? "Happens once per press (on a radio switch: per flip, either way)."
                                   : c.kind == ControlKind::Hold  ? "Acts while held."
                                                                  : "On or off: each press flips it.");
             ImGui::TableNextColumn();
@@ -1217,7 +1444,7 @@ void Overlay::gameControlsSection() {
         }
         ImGui::EndTable();
     }
-    if (radioDev && ImGui::Button("Set up all on the radio")) startControlSetup(*radioDev, controls);
+    if (radioDev && ImGui::Button("Set up all on the radio")) startControlSetup(*radioDev, controlsToSetUp());
     (void)st;
 }
 
@@ -1470,85 +1697,6 @@ void Overlay::tabDrone() {
 
     gravitySection();
 
-    sectionTitle("Simulation");
-    // cheats off: shown as they are in effect, and locked
-    bool locked = cheatsLocked();
-    bool drain = effBatteryDrain(), damage = effDamage();
-    ImGui::BeginDisabled(locked);
-    bool changed = ui::checkbox("Battery drains", locked ? &drain : &L.settings.batteryDrain);
-    ImGui::TextDisabled(drain ? "The pack empties as you fly."
-                              : "The pack stays at its current charge (a respawn brings a full one); its voltage still dips under load.");
-    changed |= ui::checkbox("Props, motors and VTX take damage", locked ? &damage : &L.settings.damage);
-    ImGui::TextDisabled(damage ? "Hits, water, fire and bullets break props; overheated motors burn out; hard "
-                                 "hits, fire and blasts weaken the video transmitter."
-                               : "Props, motors and the VTX are never damaged (a hit still shakes the picture).");
-    ImGui::EndDisabled();
-    if (locked) lockedNote();
-    if (changed && !locked) {
-        applySimOptions();
-        saveSettings();
-    }
-
-    // the RC link (D36), on by default
-    sectionTitle("RC link");
-    bool rcOn = effRcLink();
-    ImGui::BeginDisabled(locked);
-    bool rcChanged = ui::checkbox("Simulate the radio link (ExpressLRS)", locked ? &rcOn : &L.settings.rcLink);
-    ImGui::EndDisabled();
-    if (locked) lockedNote();
-    rcChanged = rcChanged && !locked;
-    ImGui::TextDisabled(rcOn ? "Range, walls, trees and the frame cost packets: stale sticks, RXLOSS, failsafe."
-                             : "A perfect link: every packet arrives, however far. The OSD hides its link elements.");
-    if (rcOn) {
-        const char *modeName = rcLinkMode(L.settings.rcLinkMode).name;
-        int pick = ui::comboPick("Packet rate", FPV_RC_LINK_MODE_COUNT, L.settings.rcLinkMode);
-        if (pick >= 0) {
-            L.settings.rcLinkMode = pick;
-            rcChanged = true;
-        }
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
-        if (ui::beginCombo("Packet rate", modeName)) {
-            for (int m = 0; m < FPV_RC_LINK_MODE_COUNT; m++) {
-                const RcLinkMode &mode = rcLinkMode(m);
-                char label[96];
-                std::snprintf(label, sizeof label, "%s, %.0f dBm", mode.name, mode.sensitivityDbm);
-                if (ui::selectable(label, m == L.settings.rcLinkMode)) {
-                    L.settings.rcLinkMode = m;
-                    rcChanged = true;
-                }
-            }
-            ImGui::EndCombo();
-        }
-        int level = rcPowerLevel(L.settings.rcLinkMaxPowerMw);
-        char power[16];
-        std::snprintf(power, sizeof power, "%d mW", kRcPowerLevels[level]);
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
-        if (ui::sliderInt(L.settings.rcLinkDynamic ? "Max power" : "Power", &level, 0, kRcPowerLevelCount - 1, power)) {
-            L.settings.rcLinkMaxPowerMw = kRcPowerLevels[level];
-            rcChanged = true;
-        }
-        rcChanged |= ui::checkbox("Dynamic power", &L.settings.rcLinkDynamic);
-        ImGui::TextDisabled(L.settings.rcLinkDynamic ? "From 10 mW close by up to the maximum as the link needs it."
-                                                     : "Always at that power.");
-        FlightSnapshot prev, cur;
-        double prevWall, curWall;
-        L.server->snapshots(prev, prevWall, cur, curWall);
-        if (cur.rcLinkOn) {
-            const RcLinkStatus &st = cur.rcLink;
-            if (st.connected)
-                ImGui::Text("LQ %3.0f%%   RSSI %4.0f dBm   SNR %3.0f dB   %d mW", st.lq, st.rssiDbm, st.snrDb,
-                            st.txPowerMw);
-            else
-                ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "No link: the receiver is searching (%d mW)",
-                                   st.txPowerMw);
-        }
-        ImGui::TextDisabled("Show it in the OSD: Link quality, RSSI dBm, RSNR and TX uplink power.");
-    }
-    if (rcChanged) {
-        applySimOptions();
-        saveSettings();
-    }
-
     sectionTitle("Reset");
     // confirmation popups; `what` returns the status line
     auto confirm = [&](const char *button, const char *title, const char *text, fpv_result (*what)(),
@@ -1583,8 +1731,9 @@ void Overlay::tabDrone() {
     ImGui::SameLine();
     confirm("Reset everything", "Reset everything?",
             "Put every libfpv setting back as on the first launch: the Betaflight configuration of every drone, "
-            "the shipped drone presets, radio setups, camera, sound, controls and the selected drone. Drone files "
-            "you added yourself are kept. This cannot be undone.",
+            "the shipped drone presets, radio setups, camera, sound, controls and the selected drone. Your flight "
+            "profiles are deleted: only \"Default\" is left. Drone files you added yourself are kept. This cannot be "
+            "undone.",
             &resetEverything, "Everything reset to libfpv's defaults.");
 }
 
@@ -1831,6 +1980,8 @@ void Overlay::tabOsd() {
     ImGui::EndGroup();
     if (!stacked) ImGui::SameLine();
     ImGui::BeginGroup();
+    // off at every start: a stray click on the preview moves nothing
+    ui::checkbox("Allow editing", &L.osdEditing);
     ImGui::TextWrapped("Select an element, then click where it should go. Live preview:");
     // preview grid drawn with the OSD font texture: the HD font on an HD
     // canvas once the host draws with it, else Betaflight's analog font
@@ -1878,7 +2029,7 @@ void Overlay::tabOsd() {
     ImGui::InvisibleButton("osdgrid", size);
     bool place = ImGui::IsItemClicked();
 #endif
-    if (place && haveSel) {
+    if (place && haveSel && L.osdEditing) {
         ImVec2 m = ImGui::GetIO().MousePos;
         int c = std::clamp((int)((m.x - p0.x) / cw), 0, cols - 1);
         int r = std::clamp((int)((m.y - p0.y) / chh), 0, rows - 1);
@@ -1979,19 +2130,19 @@ void Overlay::tabCamera() {
         done = true;
     }
     // Betaflight's FPV camera angle follows the uptilt (FPV ANGLE MIX mode)
-    m_cameraAnglePending |= done;
+    L.cameraAnglePending |= done;
     bool armed = false;
-    if (m_cameraAnglePending && L.droneExists) {
+    if (L.cameraAnglePending && L.droneExists) {
         FlightSnapshot prev, cur;
         double prevWall, curWall;
         L.server->snapshots(prev, prevWall, cur, curWall);
         armed = cur.armed;
     }
-    if (m_cameraAnglePending && !armed) {
+    if (L.cameraAnglePending && !armed) {
         syncBetaflightCameraAngle();
-        m_cameraAnglePending = false;
+        L.cameraAnglePending = false;
     }
-    if (m_cameraAnglePending) ImGui::TextDisabled("Betaflight's FPV camera angle follows when you disarm");
+    if (L.cameraAnglePending) ImGui::TextDisabled("Betaflight's FPV camera angle follows when you disarm");
     sectionTitle("Chase camera");
     bool chaseDone = false;
     ui::sliderFloat("Distance behind (m)", &L.settings.chaseDistance, 0.5f, 6.0f, "%.1f");
@@ -2816,6 +2967,11 @@ void Overlay::showNotice(int notice) {
     }
 }
 
+void Overlay::showMessage(const std::string &text) {
+    m_message = text;
+    m_messageLeft = kNoticeLinger;
+}
+
 void Overlay::previewNotice(int notice) {
     for (int i = 0; i < kHintCount; i++) {
         if (kHints[i].notice != notice || (i == kHintBombSwitches && !lib().kamikaze)) continue;
@@ -2881,9 +3037,9 @@ void Overlay::hintText(int hint) {
                                "be repaired. Abandon it (F7 while flying, or hold R, in the PC ports) and launch a "
                                "new one.");
         else
-            ImGui::TextWrapped("Crashed: broken props or a burned motor, so it won't fly. Press R in the PC ports or "
-                               "Repair in %s > Fly, or turn off \"Props, motors and VTX take damage\" in %s > Drone.",
-                               key, key);
+            ImGui::TextWrapped("Crashed: broken props or a burned motor, so it won't fly. Press R in the PC ports, or "
+                               "in %s > Fly press Repair or turn off \"Props, motors and VTX take damage\".",
+                               key);
         break;
     case kHintArming: {
         ImGui::TextWrapped("Won't arm? Betaflight refuses to, and says why:");
@@ -2909,18 +3065,19 @@ void Overlay::hintText(int hint) {
             ImGui::TextWrapped("Battery empty. With cheats off there is no fresh pack in the field: abandon the drone "
                                "(F7 while flying, or hold R, in the PC ports) and launch a new one.");
         else
-            ImGui::TextWrapped("Battery empty? Repair in %s > Fly puts in a fresh pack, or turn off \"Battery drains\" "
-                               "in %s > Drone to fly as long as you like.",
-                               key, key);
+            ImGui::TextWrapped("Battery empty? In %s > Fly, Repair puts in a fresh pack, or turn off \"Battery "
+                               "drains\" to fly as long as you like.",
+                               key);
         break;
     case kHintSignalLost:
         if (cheatsLocked())
             ImGui::TextWrapped("Lost signal? Walls, hills and distance between you and the drone cut the video and the "
                                "radio. Climb, or fly back towards where you stand.");
         else
-            ImGui::TextWrapped("Lost signal? Go to %s > Drone to disable RC link and to %s > Camera & sound to disable "
-                               "\"Analog video noise\" to fly further.",
-                               key, key);
+            ImGui::TextWrapped("Lost signal? To fly further, disable the RC link in %s > Fly and \"Analog video "
+                               "noise\" in %s > Camera & sound.\nWant to keep the video effects? Enable "
+                               "\"Keep the pilot in range\" in %s > Fly instead.",
+                               key, key, key);
         break;
     case kHintBombSwitches:
         ImGui::TextWrapped("Your radio's bomb switches aren't set up: without the bomb arm switch the warhead can "
@@ -2952,6 +3109,7 @@ void Overlay::hintText(int hint) {
     }
 }
 
+// hint -1: showMessage's line.
 void Overlay::hintToast(int hint) {
     Lib &L = lib();
     float w = std::min(m_w - 20, 560 * m_scale);
@@ -2963,8 +3121,9 @@ void Overlay::hintToast(int hint) {
                              ImGuiWindowFlags_AlwaysAutoResize;
     if (ImGui::Begin("##hint", nullptr, flags)) {
         beginWrap();
-        hintText(hint);
-        if (hint != kHintNoRespawn && hint != kHintAbandoned)
+        if (hint < 0) ImGui::TextUnformatted(m_message.c_str());
+        else hintText(hint);
+        if (hint >= 0 && hint != kHintNoRespawn && hint != kHintAbandoned)
             ImGui::TextDisabled("Open %s and press \"Got it\" to stop this hint.", keyName(L.settings.overlayToggleKey));
         ImGui::PopTextWrapPos();
     }
@@ -3003,7 +3162,7 @@ void Overlay::hintSection(int hint) {
         if (cheatsLocked()) break;
         if (drone && ImGui::SmallButton("Repair")) fpv_drone_repair(&L.drone);
         if (drone) ImGui::SameLine();
-        if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
+        if (ImGui::SmallButton("Fly")) m_requestTab = &Overlay::tabFly;
         break;
     case kHintArming:
         if (ImGui::SmallButton("Fly")) m_requestTab = &Overlay::tabFly;
@@ -3023,7 +3182,7 @@ void Overlay::hintSection(int hint) {
         break;
     case kHintSignalLost:
         if (cheatsLocked()) break;
-        if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
+        if (ImGui::SmallButton("Fly")) m_requestTab = &Overlay::tabFly;
         ImGui::SameLine();
         if (ImGui::SmallButton("Camera & sound")) m_requestTab = &Overlay::tabCamera;
         break;
@@ -3113,8 +3272,21 @@ void Overlay::runtimeNotice() {
 
 namespace ui {
 
+static bool takeFlip(const char *label) {
+    if (g_flipLabel.empty() || g_flipLabel != label) return false;
+    g_flipLabel.clear();
+    // a click does nothing on a disabled one
+    return !(ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled);
+}
+
+bool button(const char *label) {
+    const bool pressed = ImGui::Button(label);
+    return takeFlip(label) || pressed;
+}
+
 bool checkbox(const char *label, bool *v) {
     int f = exploreItem(ImGui::GetID(label), 2, *v ? 1 : 0, false, label);
+    if (takeFlip(label)) f = *v ? 0 : 1;
     if (f >= 0 && (f != 0) != *v) {
         *v = f != 0;
         ImGui::Checkbox(label, v);
@@ -3526,15 +3698,18 @@ const fpv_draw_data *Overlay::render(float dt) {
         }
     }
     float step = (dt > 0 && std::isfinite(dt)) ? std::min(dt, 0.25f) : 1.0f / 60.0f;
+    if (L.initialized) pollFlightProfiles();
     updateHints(step);
+    m_messageLeft = std::max(m_messageLeft - step, 0.0f);
     // Without libfpv running (split builds missing their runtime) only the
     // runtime's dialog. The collision view and the hints draw with the
     // overlay closed too.
     bool ui = m_open && L.initialized;
     int toast = !ui && L.initialized ? toastHint() : -1;
+    const bool message = !ui && L.initialized && m_messageLeft > 0;  // before a hint: it is shorter
     bool notice = runtimeNoticeUp();
     bool collision = m_collision.on() && L.initialized && !cheatsLocked();
-    if (!ui && toast < 0 && !notice && !collision) {
+    if (!ui && toast < 0 && !message && !notice && !collision) {
         dropBacklog();  // no frame takes it this time
         return nullptr;
     }
@@ -3554,7 +3729,8 @@ const fpv_draw_data *Overlay::render(float dt) {
 #endif
     if (collision) m_collision.draw(ImGui::GetBackgroundDrawList(), m_w, m_h, m_time);
     if (ui) buildUi();
-    if (toast >= 0) hintToast(toast);
+    if (message) hintToast(-1);
+    else if (toast >= 0) hintToast(toast);
     runtimeNotice();
     ImGui::Render();
     checkLayout();

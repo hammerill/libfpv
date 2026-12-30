@@ -1164,7 +1164,7 @@ the D25 one exactly.
 
 ### D32. Simulation options: no battery drain, no damage
 
-Players can turn off two parts of the simulation in F8 > Drone (saved in
+Players can turn off two parts of the simulation in F8 > Fly (saved in
 `settings.json`, `fpv_sim_set_options` for the game): the battery's drain
 and the damage to props and motors. Both are on by default.
 
@@ -4022,3 +4022,103 @@ drone they were flown with.
 - *Current at a given rpm* changes the noise above 2 kHz by at most 0.4 dB per
   dB, and is left out.
 - *The sound onboard* was never recorded: it is the same source, undirected.
+
+### D67. "Keep the pilot in range": a virtual pilot
+
+Players who want the video noise and the RC link simulated, but also to fly
+farther than both reach, had to turn them off. F8 > Fly > "Keep the pilot in
+range" (`Settings::keepPilotInRange`, off by default, not in effect while
+cheats are off) moves the links' other end instead (`Lib::linkPilot`,
+`updateLinkPilot` in `frame.cpp`).
+
+**One setting for every quad, in the Fly tab.** It is how the player wants to
+fly, not a property of a quad. The other simulation options that every quad
+shares (battery, damage, the RC link) moved there from the Drone tab for the
+same reason: that tab keeps what belongs to the quad.
+
+**Two pilots.** The virtual one is the other end of the video and RC links and
+the OSD's home. The real one (`Lib::pilotPos`) stays for everything else: the
+LOS camera, hearing, replays, the game. The OSD's home distance is the sign
+that the option is on. GPS Rescue shares that home and flies to the virtual
+pilot: accepted, since who practises it flies without this option.
+
+**Leaving.** When a link is lost, at most once a second:
+
+- *Video:* the lost signal hint's condition, without its timer.
+- *RC:* 0.2 s without a packet. The hint waits for Betaflight's failsafe, which
+  has disarmed the quad by then (1.5 s, DROP, by default). The server then
+  runs the respawn's grace (`Server::recoverRcLink`): the link is up at once
+  and Betaflight stays armed. A short RXLOSS on the OSD is expected.
+
+The virtual pilot stands on the ground under the drone, at most 50 m below it:
+right overhead both ends' antennas are weak, and a 25 mW VTX can lose its
+picture from about 200 m up. With no ground found it is 50 m too. The goggles
+are never above the drone, where a low ceiling could be in between.
+
+**Coming back.** Once a second the real pilot's link budget is computed from
+the same formulas as the live one (`videoRxPowerDbm`, `rcPathGainDb`), with one
+ray for obstacles, and one back for their depth if it hits. There is never a
+second video feed or packet simulation: the feed is far too expensive. Every
+simulated link needs 10 dB to spare twice in a row, so the pilot doesn't jump
+back and forth at the edge of the range.
+
+**Home.** `applyHome` alone sends it to the server: the virtual pilot's, else
+the game's, else Betaflight's own. Betaflight only takes its own when it arms,
+so until the quad disarms the arming point is sent in its place.
+
+### D68. Flight profiles
+
+A player who flies two ways in one session (HD with nothing simulated, then
+analog with everything on) had to change the drone and five settings in three
+tabs. F8 > Fly > "Flight profile" switches them together. Always the full name:
+Betaflight has PID and rate profiles, and a preset is a drone.
+
+**What one holds** (`FlightSettings`, the base of `Settings`): the drone,
+battery, damage, the RC link, "Keep the pilot in range", wind, video noise and
+resolution, the FPV camera and the sound. Not what is saved per quad already
+(rates, tune, OSD, gravity feel), nor the player's equipment (radio, keys),
+nor cheats, which are the game's rule, nor "Disable collisions", which every
+start resets.
+
+**Live, not snapshots.** The active profile is the current settings, so every
+change stays in it. Saved snapshots would need a "modified" state, a Save
+button and an answer for forgotten changes.
+
+**In settings.json** the active profile's values stay at the top level, where
+older versions read them; `flightProfiles` holds the others. An older version
+that saves its settings drops that list.
+
+**Switching** needs no more than the overlay already did: `selectPreset` for
+another drone (so not while armed), `applySimOptions` for the rest. The same
+drone's profiles switch in flight. Betaflight's copy of the camera angle waits
+for the disarm. With cheats off and a drone out it is locked, like the drone.
+
+**Shortcuts** are controls of libfpv's own, as "Save flight" is, one for each
+profile once there are two (`kFlightProfileControl`, named by the profile's id
+so a rename keeps them). They are `Hold` controls: an instant one also fires
+when its switch is flipped back, and two profiles on one switch would both
+fire. "Set up game controls" leaves them out, so it doesn't get longer.
+
+### D69. The radio's arm switch is filtered for 30 ms
+
+On 2026-12-30 one flight disarmed twice in the air by itself. Betaflight's
+blackbox gave the arm switch as the reason, while the recording had the arm
+channel on in the frames right before and after, and the sticks never
+stopped: AUX1 alone was off for less than a frame, most likely a single USB
+report (that radio sends one every 8 ms). Betaflight wants 4 packets in a
+row to disarm, but at 500 Hz they are all read from the same report.
+
+So a change of AUX1 on a mapped radio counts once it has held for
+`kControlDebounce` (30 ms), as the game controls' switches already did
+(`ArmFilter`, `src/client/input/input.h`). Both ways: a spike can't arm a quad
+on the ground either. Real arming and disarming come 30 ms later.
+
+- **The clock itself**, not the wall time the runner gives each step: catching
+  up after a hitch, many steps run at once on one reading, each with the
+  later time it stands for, and would use the 30 ms up.
+- **Only the arm switch.** A glitch of a mode switch lasts as long as the
+  glitch; a disarm in the air is a crash. A game's own channels, the gamepad
+  and the keyboard are not filtered, and an unplugged radio is a failsafe
+  at once.
+- **Logged**: every ignored change (at most one line a second) with its raw
+  values, since the glitch itself is the radio's to fix.

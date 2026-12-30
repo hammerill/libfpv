@@ -8,6 +8,7 @@
 
 #include "libfpv.h"
 #include "nlohmann/json.hpp"
+#include "util/clock.h"
 #include "util/fs.h"
 #include "util/log.h"
 
@@ -94,6 +95,10 @@ void InputManager::key(int key, bool down) {
 
 void InputManager::loadMappings() {
     m_mappings.clear();
+    // the chosen device is this folder's too, never the last one's
+    m_preferredGuid.clear();
+    m_preferredName.clear();
+    m_preferredWasMissing = false;
     if (m_dataDir.empty()) return;
     std::string text;
     if (!readTextFile(pathFromUtf8(m_dataDir) / "radio_mappings.json", text)) return;
@@ -201,6 +206,13 @@ void InputManager::forgetMapping(const std::string &guid) {
     m_mappings.erase(std::remove_if(m_mappings.begin(), m_mappings.end(), [&](auto &m) { return m.guid == guid; }),
                      m_mappings.end());
     saveMappings();
+}
+
+void InputManager::forgetControl(const std::string &name) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    size_t gone = 0;
+    for (DeviceMapping &m : m_mappings) gone += m.controls.erase(name);
+    if (gone) saveMappings();
 }
 
 void InputManager::forgetAllMappings() {
@@ -327,21 +339,45 @@ static float applyCalibration(const ChannelBinding &b, float raw) {
     return b.inverted ? -v : v;
 }
 
+// The arm switch through its filter; a change it ignored is logged, at most
+// one a second (a failing switch can flicker all the time).
+float InputManager::filterArm(float v, float raw) {
+    const double now = m_clock ? m_clock() : wallSeconds();
+    const float before = m_armFilter.raw;
+    v = m_armFilter.update(v, raw, now);
+    if (!m_armFilter.ignored) return v;
+    m_armFilter.raw = raw;
+    if (now - m_armLogTime < 1.0) {
+        m_armLogSkipped++;
+        return v;
+    }
+    FPV_LOGW("input: ignored a %.0f ms glitch of the radio's arm switch (raw %.3f, before it %.3f; %d more not logged)",
+             m_armFilter.ignoredFor * 1e3, m_armFilter.pendingRaw, before, m_armLogSkipped);
+    m_armLogTime = now;
+    m_armLogSkipped = 0;
+    return v;
+}
+
 bool InputManager::mapRadio(const RawDevice &d, const DeviceMapping &m, float out[kChannelCount]) {
     if (m_toggleGuid != m.guid) {
         m_toggleGuid = m.guid;
         m_togglePressed.fill(false);
         m_toggleOn.fill(false);
+        m_armFilter = {};
     }
     for (int c = 0; c < kChannelCount; c++) {
         const ChannelBinding &b = m.channels[c];
         float v = (c == kThrottle || c >= kAux1) ? -1.0f : 0.0f;
+        float raw = 0;
         if (b.axis >= 0 && b.axis < (int)d.axes.size()) {
+            raw = d.axes[b.axis];
             v = c >= kAux1 && !b.analog ? switchPosition(m, c, d.axes[b.axis]) : applyCalibration(b, d.axes[b.axis]);
         } else if (b.button >= 0 && b.button < (int)d.buttons.size()) {
             bool pressed = d.buttons[b.button] != 0;
+            raw = pressed ? 1.0f : 0.0f;
             v = (pressed != b.inverted) ? 1.0f : -1.0f;
         }
+        if (c == kAux1) v = filterArm(v, raw);  // a toggle: its press
         if (b.toggle && c >= kAux1) {
             // a press (not the release) flips the switch
             bool pressed = v > 0;
@@ -486,6 +522,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
     float ch[kChannelCount];
     setIdleChannels(ch);
 
+    bool radioRead = false;                   // a set-up radio flies
     const RawDevice *controlRadio = nullptr;  // the game controls' radio, if one flies
     const DeviceMapping *controlMap = nullptr;
     // Host channels win while fresh.
@@ -533,6 +570,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
             controlRadio = radio;
             controlMap = radioMap;
             mapRadio(*radio, *radioMap, ch);
+            radioRead = true;
             st.source = InputSource::Radio;
             st.deviceName = radio->name;
             if (m_bombRequired) {
@@ -564,6 +602,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
             }
         }
     }
+    if (!radioRead) m_armFilter = {};  // unplugged, or the game flies: afresh when it is back
     if (m_wizardActive && st.source != InputSource::Host) {
         // hold idle and disarmed while the player wiggles sticks in the wizard
         ch[kRoll] = ch[kPitch] = ch[kYaw] = 0;

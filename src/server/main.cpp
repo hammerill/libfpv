@@ -244,6 +244,7 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         if (wire::unpack(r, pos)) server.setPilotPosition(pos);
         return true;
     }
+    case wire::kRecoverRcLink: server.recoverRcLink(); return true;
     case wire::kPush: {
         Vec3 v;
         bool replace = false;
@@ -334,6 +335,11 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
         std::vector<Contact> planes;
         std::vector<ProxyMove> moves;
         if (wire::unpack(r, planes, moves)) server.worldSetProxyPlanes(planes, moves);
+        return true;
+    }
+    case wire::kWorldSetEnabled: {
+        bool on = true;
+        if (wire::unpack(r, on)) server.worldSetEnabled(on);
         return true;
     }
     // time

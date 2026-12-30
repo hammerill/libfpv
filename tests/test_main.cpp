@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "libfpv.h"
+#include "temp_dir.h"
 #include "overlay/osd_element_names.h"  // header-only: the overlay's OSD element names
 
 #if defined(_WIN32)
@@ -451,9 +452,41 @@ struct RecordedFlight {
 };
 RecordedFlight flyAndRecord(Session &s);
 
+static std::string readSettings() {
+    std::ifstream in(std::filesystem::path(g_dataDir) / "settings.json");
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+static void writeSettings(const std::string &text) {
+    std::ofstream(std::filesystem::path(g_dataDir) / "settings.json") << text;
+}
+
+static void nextOverlayTab() {
+    fpv_input_key(FPV_KEY_LCTRL, 1);
+    fpv_input_key(FPV_KEY_PAGE_DOWN, 1);
+    fpv_input_key(FPV_KEY_PAGE_DOWN, 0);
+    fpv_input_key(FPV_KEY_LCTRL, 0);
+    for (int i = 0; i < 4; i++) fpv_overlay_render(0.016f);
+}
+
+// Clicks a checkbox of the overlay once (LIBFPV_OVERLAY_FLIP): on the tab
+// shown, or on whichever tab has it.
+static void flipOverlayCheckbox(const char *label, bool anyTab) {
+    fpv_overlay_set_open(0);
+    setEnv("LIBFPV_OVERLAY_FLIP", label);
+    fpv_overlay_set_open(1);
+    setEnv("LIBFPV_OVERLAY_FLIP", "");
+    for (int i = 0; i < 3; i++) fpv_overlay_render(0.016f);
+    for (int t = 0; anyTab && t < 20; t++) nextOverlayTab();
+}
+
 void overlayLayout(uint32_t flags) {
     // the game draws the video feed: the overlay's video feed settings show
     fpv_global_terminate();
+    // two flight profiles, one with the longest name: the picker's list, and
+    // their rows in the Controls tab
+    const std::string original = readSettings();
+    writeSettings(R"({"version": 1, "flightProfiles": [{"id": 1, "name": "Default"},
+        {"id": 2, "name": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", "preset": "freestyler-hd-5"}]})");
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
     cfg.data_dir = g_dataDir.c_str();
@@ -516,6 +549,24 @@ void overlayLayout(uint32_t flags) {
             fpv_overlay_render(0.016f);
         }
         fpv_overlay_set_embedded(0);
+        // the flight profile popups, which the exploration doesn't press
+        // (last: they need the Fly tab, wherever the overlay is)
+        fpv_cheats_set_enabled(1);
+        for (const char *popup : {"New", "Rename", "Delete"}) {
+            fpv_overlay_set_open(0);
+            fpv_overlay_set_open(1);
+            for (int t = 0; t < 14; t++) {
+                flipOverlayCheckbox(popup, false);
+                for (int i = 0; i < 12; i++) fpv_overlay_render(0.016f);
+                nextOverlayTab();
+            }
+            fpv_input_key(FPV_KEY_ESCAPE, 1);  // Cancel
+            fpv_input_key(FPV_KEY_ESCAPE, 0);
+            for (int i = 0; i < 4; i++) fpv_overlay_render(0.016f);
+        }
+        fpv_overlay_set_open(0);
+        fpv_overlay_render(0.016f);
+        fpv_cheats_set_enabled(0);
         if (&d == &displays[0]) {
             // and with no drone: the tabs that show the drone say so instead
             s.destroy();
@@ -540,6 +591,7 @@ void overlayLayout(uint32_t flags) {
     fpv_cheats_set_support(0);
     if (flags & FPV_INIT_KAMIKAZE) fpv_kamikaze_set_bomb_switch_setup(0);
     fpv_global_terminate();
+    writeSettings(original);
     init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));  // as the other tests have it
 }
 // Without the kamikaze feature (its promotion's tab shows instead), and with it.
@@ -6003,6 +6055,513 @@ void testCheats() {
     fpv_rc_link_set_config(&rcBefore);
 }
 
+// The overlay's next tab.
+// F8 > Fly > "Disable collisions": the drone falls through every kind of
+// ground, the host's raycast is left alone, and all of it counts again after.
+void testDisableCollisions() {
+    const fpv_coord_system cs = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1);
+    auto restart = [&] {
+        fpv_global_terminate();
+        return init(cs);
+    };
+    const char *flip = "Disable collisions";
+    World level = makeLevel(Host(cs), 100, 0);
+    const char *how[] = {"static surfaces", "surface object", "raycast callback"};
+    for (int c = 0; c < 3; c++) {
+        const float y = c == 2 ? 50.0f : 0.0f;
+        uint32_t object = 0;
+        fpv_static_surfaces_clear();
+        if (c == 0) loadWorld(level);
+        if (c == 1) {
+            fpv_mesh m = level.mesh();
+            fpv_transform at{};
+            at.rotation[3] = 1;
+            at.scale[0] = at.scale[1] = at.scale[2] = 1;
+            CHECK(fpv_surface_object_create(&m, &at, &object) == FPV_OK, "object: %s", fpv_last_error());
+        }
+        if (c == 2) fpv_world_set_raycast_callback(raycastLedgeLogged, nullptr);
+        Session s;
+        float p[3] = {0, y, 0};
+        s.spawn(p);
+        s.run(0.5f);
+        CHECK(std::fabs(s.f.position[1] - y) < 0.1f, "%s: rests at y %.2f", how[c], s.f.position[1]);
+        flipOverlayCheckbox(flip, true);
+        g_rayFrom.clear();
+        s.run(1.0f);
+        CHECK(s.f.position[1] < y - 2, "%s, disabled: falls through, y %.2f", how[c], s.f.position[1]);
+        fpv_drone_reset(s.drone, p, nullptr);
+        CHECK(g_rayFrom.empty(), "%s, disabled: %zu rays asked of the host", how[c], g_rayFrom.size());
+        flipOverlayCheckbox(flip, true);
+        s.run(1.0f);
+        CHECK(std::fabs(s.f.position[1] - y) < 0.1f, "%s, enabled again: rests at y %.2f", how[c], s.f.position[1]);
+        s.destroy();
+        fpv_world_set_raycast_callback(nullptr, nullptr);
+        if (object) fpv_surface_object_delete(object);
+    }
+    loadWorld(level);
+    Session s;
+    float p[3] = {0, 0, 0};
+    s.spawn(p);
+    flipOverlayCheckbox(flip, true);
+    s.run(0.5f);
+    CHECK(s.f.position[1] < -0.5f, "disabled: falls, y %.2f", s.f.position[1]);
+    // cheats off: collisions are back, and the checkbox is locked
+    fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);
+    fpv_cheats_set_enabled(0);
+    fpv_drone_reset(s.drone, p, nullptr);
+    s.run(0.5f);
+    CHECK(std::fabs(s.f.position[1]) < 0.1f, "cheats off: rests at y %.2f", s.f.position[1]);
+    flipOverlayCheckbox(flip, true);
+    fpv_cheats_set_support(0);  // the player's choice again: still disabled
+    s.run(0.5f);
+    CHECK(s.f.position[1] < -0.5f, "cheats on again: falls, y %.2f", s.f.position[1]);
+    fpv_overlay_set_open(0);
+    s.destroy();
+    // not kept by a new start
+    if (!restart()) return;
+    loadWorld(level);
+    s.spawn(p);
+    s.run(0.5f);
+    CHECK(std::fabs(s.f.position[1]) < 0.1f, "a new start: rests at y %.2f", s.f.position[1]);
+    s.destroy();
+}
+
+// F8 > Fly > "Keep the pilot in range": out of range a virtual pilot takes
+// the links over, the quad stays armed, and the real pilot gets them back.
+void testKeepPilotInRange() {
+    const fpv_coord_system cs = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1);
+    const char *flip = "Keep the pilot in range";
+    auto start = [&] {
+        fpv_global_terminate();
+        fpv_global_config cfg;
+        fpv_global_config_defaults(&cfg);
+        cfg.data_dir = g_dataDir.c_str();
+        cfg.coords = cs;
+        cfg.timing = FPV_TIMING_MANUAL;
+        cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | FPV_INIT_VIDEO_FEED | kamikazeFlag();
+        cfg.log = logCb;
+        CHECK(fpv_global_init(&cfg) == FPV_OK, "init: %s", fpv_last_error());
+    };
+    start();
+    loadWorld(makeLevel(Host(cs), 100, 0));
+    fpv_rc_link_config before, rc;
+    fpv_rc_link_config_defaults(&before);
+    fpv_rc_link_get_config(&before);
+    rc = before;
+    rc.enabled = 1;
+    fpv_rc_link_set_config(&rc);
+
+    Session s;
+    const float at[3] = {0, 0, 0};
+    s.spawn(at);
+    char *out = nullptr;
+    const std::string cmd = "set osd_home_dist_pos = " + std::to_string(1 | (3 << 5) | (1 << 11)) + "\nsave";
+    CHECK(fpv_cli_exec(cmd.c_str(), &out) == FPV_OK, "osd setup: %s", fpv_last_error());
+    fpv_free(out);
+    auto homeM = [&] {
+        std::string digits;
+        for (int x = 1; x < 9; x++) {
+            uint8_t c = s.f.osd[3 * FPV_OSD_COLS + x];
+            if ((c >= '0' && c <= '9') || (c == '.' && !digits.empty())) digits += (char)c;
+            else if (!digits.empty()) break;
+        }
+        return digits.empty() ? -1.0f : (float)std::atof(digits.c_str());
+    };
+    auto pilotAt = [&](float z) {
+        const float p[3] = {0, 0, z};
+        fpv_drone_set_pilot_position(s.drone, p);
+    };
+    fpv_rc_link_state st{};
+    st.struct_size = sizeof st;
+    // armed on the ground, the pilot 20 m away
+    auto ready = [&] {
+        s.rc.ch[4] = -1;
+        pilotAt(20);
+        s.run(1.0f);
+        fpv_drone_reset(s.drone, at, nullptr);
+        s.run(1.0f);
+        s.arm();
+        s.rc.ch[2] = -0.8f;
+        s.run(2.5f);
+        CHECK(s.armed(), "armed: %s", s.f.arming_disable_text);
+    };
+    // the real pilot 60 km away for 4 s: whether the quad came through
+    auto outOfRange = [&](const char *what, bool kept) {
+        pilotAt(60000);
+        bool failsafe = false;
+        s.run(4.0f, [&](float) { failsafe |= (s.f.flags & FPV_DRONE_FAILSAFE) != 0; });
+        fpv_rc_link_get_state(&st);
+        std::printf("    %s: armed %d, failsafe %d, LQ %.0f, video %.2f, home %g\n", what, s.armed(), failsafe,
+                    st.link_quality, s.f.video.signal_strength, homeM());
+        CHECK(failsafe == !kept, "%s: failsafe %d", what, failsafe);
+        CHECK(kept == (s.f.video.signal_strength > 0.3f), "%s: video %.2f", what, s.f.video.signal_strength);
+        if (!kept) return;
+        CHECK(s.armed(), "%s: stays armed", what);
+        CHECK(st.connected && st.link_quality > 95, "%s: the link is back, LQ %.0f", what, st.link_quality);
+        CHECK(homeM() >= 0 && homeM() <= 2, "%s: home is under the drone, %g m", what, homeM());
+        CHECK(std::fabs(s.f.los_camera.position[2] - 60000) < 1, "%s: the real pilot stays, z %.0f", what,
+              s.f.los_camera.position[2]);
+    };
+
+    ready();
+    outOfRange("off", false);
+
+    flipOverlayCheckbox(flip, true);
+    fpv_overlay_set_open(0);
+    ready();
+    CHECK(std::fabs(homeM() - 20) <= 1, "on: home is the real pilot, %g m", homeM());
+    outOfRange("on", true);
+    pilotAt(20);
+    s.run(4.0f);
+    CHECK(s.armed() && std::fabs(homeM() - 20) <= 1, "in range again: home is the real pilot, %g m", homeM());
+
+    // the video alone
+    rc.enabled = 0;
+    fpv_rc_link_set_config(&rc);
+    pilotAt(60000);
+    s.run(3.0f);
+    CHECK(s.f.video.signal_strength > 0.3f && homeM() <= 2, "video only: signal %.2f, home %g m",
+          s.f.video.signal_strength, homeM());
+    pilotAt(20);
+    s.run(4.0f);
+    CHECK(std::fabs(homeM() - 20) <= 1, "video only, in range again: home %g m", homeM());
+
+    // at any distance the pilot settles in one place
+    int worst = 0;
+    for (float z = 500; z < 60000; z *= 1.4f) {
+        pilotAt(z);
+        s.run(1.5f);
+        int changes = 0;
+        bool under = homeM() <= 2;
+        s.run(6.0f, [&](float) {
+            const float m = homeM();
+            if (m < 0 || (m <= 2) == under) return;
+            under = !under;
+            changes++;
+        });
+        worst = std::max(worst, changes);
+    }
+    CHECK(worst <= 1, "the pilot moved %d times at one distance", worst);
+
+    // the game's own home comes back when the option goes off
+    rc.enabled = 1;
+    fpv_rc_link_set_config(&rc);
+    pilotAt(20);
+    const float pad[3] = {0, 0, 70};
+    fpv_gps_set_home(pad);
+    ready();
+    CHECK(std::fabs(homeM() - 20) <= 1, "over the game's home: %g m", homeM());
+    // cheats off: the option isn't in effect
+    fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);
+    fpv_cheats_set_enabled(0);
+    s.run(1.0f);
+    CHECK(std::fabs(homeM() - 70) <= 1, "cheats off: the game's home again, %g m", homeM());
+    outOfRange("cheats off", false);
+    fpv_cheats_set_support(0);
+    fpv_gps_set_home(nullptr);
+    s.destroy();
+
+    // kept by a new start
+    start();
+    s.spawn(at);
+    ready();
+    outOfRange("a new start", true);
+    flipOverlayCheckbox(flip, true);
+    fpv_overlay_set_open(0);
+    s.run(1.0f);
+    CHECK(homeM() <= 2, "off while armed: home is the arming point, %g m", homeM());
+    fpv_rc_link_set_config(&before);
+    s.destroy();
+    fpv_global_terminate();
+    init(cs);
+}
+
+// The Fly tab's simulation options (moved there from the Drone tab): each
+// checkbox works, and does nothing with cheats off.
+void testFlyTabOptions() {
+    Session s;
+    const float at[3] = {0, 0, 0};
+    s.spawn(at);
+    fpv_rc_link_config rc;
+    fpv_rc_link_config_defaults(&rc);
+    auto rcOn = [&] {
+        fpv_rc_link_get_config(&rc);
+        return rc.enabled != 0;
+    };
+    const uint32_t before = fpv_sim_get_options();
+    const bool rcBefore = rcOn();
+    const char *labels[] = {"Battery drains", "Props, motors and VTX take damage", "Simulate the radio link (ExpressLRS)"};
+    const uint32_t bits[] = {FPV_SIM_NO_BATTERY_DRAIN, FPV_SIM_NO_DAMAGE, 0};
+    for (int locked = 0; locked < 2; locked++) {
+        if (locked) {
+            fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);
+            fpv_cheats_set_enabled(0);
+        }
+        for (int i = 0; i < 3; i++) {
+            flipOverlayCheckbox(labels[i], true);
+            CHECK(fpv_sim_get_options() == (locked ? before : before ^ bits[i]), "%s%s: options %u", labels[i],
+                  locked ? ", cheats off" : "", fpv_sim_get_options());
+            CHECK(rcOn() == (!locked && i == 2 ? !rcBefore : rcBefore), "%s%s: RC link %d", labels[i],
+                  locked ? ", cheats off" : "", rc.enabled);
+            if (!locked) flipOverlayCheckbox(labels[i], true);
+        }
+    }
+    fpv_cheats_set_support(0);
+    fpv_overlay_set_open(0);
+    s.destroy();
+}
+
+// Flight profiles (D68): switched by their keys and from the overlay; the
+// active one keeps every change.
+void testFlightProfiles() {
+    const fpv_coord_system cs = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1);
+    fpv_global_terminate();
+    const std::string original = readSettings();
+    // from before the profiles: "Default", with the settings as they are
+    writeSettings(R"({"version": 1, "preset": "freestyler-5", "batteryDrain": false, "beepVolume": 0.3})");
+    if (!init(cs)) return;
+    loadWorld(makeLevel(Host(cs), 100, 0));
+    CHECK(fpv_sim_get_options() == FPV_SIM_NO_BATTERY_DRAIN, "old settings are kept: %u", fpv_sim_get_options());
+    fpv_global_terminate();
+    CHECK(readSettings().find("\"Default\"") != std::string::npos, "old settings become the profile Default");
+
+    // 1: all on, analog. 2: all off, HD. 3: as 1, no damage. 4: its drone is gone.
+    writeSettings(R"({"version": 1, "preset": "freestyler-5", "batteryDrain": true, "chaseDistance": 2.5, "flightProfile": 1,
+        "controlKeys": {"libfpv.flight_profile.1": 71, "libfpv.flight_profile.2": 72,
+                        "libfpv.flight_profile.3": 74, "libfpv.flight_profile.4": 75},
+        "flightProfiles": [{"id": 1, "name": "Default"},
+            {"id": 2, "name": "Free", "preset": "freestyler-hd-5", "batteryDrain": false, "damage": false,
+             "rcLink": false, "rcLinkMode": 1, "rcLinkMaxPowerMw": 100, "rcLinkDynamic": false,
+             "keepPilotInRange": true, "windEnabled": false, "windStrength": 0.5, "videoNoise": false,
+             "videoResolution": false, "cameraUptilt": 12, "cameraFov": 101, "cameraFisheye": 0.25,
+             "cameraRealLens": false, "audioVolume": 0.5, "beepVolume": 0.75, "windNoiseVolume": 0.25,
+             "hearFrom": "pilot"},
+            {"id": 3, "name": "No damage", "preset": "freestyler-5", "damage": false},
+            {"id": 4, "name": "Gone", "preset": "no-such-quad", "batteryDrain": false},
+            {"id": 3, "name": "Twice"}, {"id": 5, "name": 7}]})");
+    if (!init(cs)) return;
+    loadWorld(makeLevel(Host(cs), 100, 0));
+    Session s;
+    const float at[3] = {0, 0, 0};
+    fpv_drone_desc d;
+    fpv_drone_desc_defaults(&d);
+    std::memcpy(d.position, at, sizeof at);
+    CHECK(fpv_drone_create(&d, &s.drone) == FPV_OK, "drone: %s", fpv_last_error());
+    s.run(0.5f);
+    auto press = [&](int k) {
+        fpv_input_key(k, 1);
+        s.run(0.03f);
+        fpv_input_key(k, 0);
+        s.run(0.03f);
+    };
+    auto top = [](const char *key) {  // the live settings: the file's top level, two spaces in
+        const std::string t = readSettings(), k = std::string("\n  \"") + key + "\": ";
+        size_t p = t.find(k);
+        if (p == std::string::npos) return std::string("?");
+        p += k.size();
+        return t.substr(p, t.find_first_of(",\n", p) - p);
+    };
+    auto preset = [&] {
+        const std::string q = top("preset");
+        return q.size() > 2 ? q.substr(1, q.size() - 2) : q;
+    };
+    const uint32_t none = FPV_SIM_NO_BATTERY_DRAIN | FPV_SIM_NO_DAMAGE;
+    CHECK(fpv_sim_get_options() == 0, "starts in Default");
+    press('H');
+    CHECK(preset() == "freestyler-hd-5" && fpv_sim_get_options() == none, "to Free: %s, options %u", preset().c_str(),
+          fpv_sim_get_options());
+    const char *const all[][2] = {{"rcLink", "false"}, {"rcLinkMode", "1"}, {"rcLinkMaxPowerMw", "100"},
+        {"rcLinkDynamic", "false"}, {"keepPilotInRange", "true"}, {"windEnabled", "false"}, {"windStrength", "0.5"},
+        {"videoNoise", "false"}, {"videoResolution", "false"}, {"cameraUptilt", "12.0"}, {"cameraFov", "101.0"},
+        {"cameraFisheye", "0.25"}, {"cameraRealLens", "false"}, {"audioVolume", "0.5"}, {"beepVolume", "0.75"},
+        {"windNoiseVolume", "0.25"}, {"hearFrom", "\"pilot\""}, {"chaseDistance", "2.5"}};
+    for (auto &kv : all) CHECK(top(kv[0]) == kv[1], "Free: %s is %s, not %s", kv[0], top(kv[0]).c_str(), kv[1]);
+    char *out = nullptr;
+    fpv_cli_exec("get fpv_mix_degrees", &out);
+    CHECK(out && std::strstr(out, "fpv_mix_degrees = 12"), "Betaflight's camera angle follows: %s", out ? out : "");
+    fpv_free(out);
+
+    // live: a change stays in its profile
+    fpv_sim_set_options(FPV_SIM_NO_DAMAGE);
+    press('G');
+    CHECK(preset() == "freestyler-5" && fpv_sim_get_options() == 0, "back to Default: %s, %u", preset().c_str(),
+          fpv_sim_get_options());
+    CHECK(top("rcLink") == "true" && top("chaseDistance") == "2.5", "Default's own, and nothing else changed");
+    press('H');
+    CHECK(fpv_sim_get_options() == FPV_SIM_NO_DAMAGE, "Free kept its change: %u", fpv_sim_get_options());
+
+    // a drone that is gone
+    press('K');
+    CHECK(preset() == "freestyler-hd-5" && fpv_sim_get_options() == FPV_SIM_NO_BATTERY_DRAIN,
+          "Gone: the current drone stays, %s, %u", preset().c_str(), fpv_sim_get_options());
+    press('G');
+
+    // armed: the same drone only
+    s.arm();
+    CHECK(s.armed(), "armed: %s", s.f.arming_disable_text);
+    fpv_overlay_render(0.016f);
+    press('H');
+    CHECK(preset() == "freestyler-5" && fpv_sim_get_options() == 0 && s.armed(), "armed: no other drone");
+    CHECK(fpv_overlay_render(0.016f) != nullptr, "the overlay closed, a line says why");
+    press('J');
+    CHECK(fpv_sim_get_options() == FPV_SIM_NO_DAMAGE && s.armed(), "armed: the same drone's other profile");
+    s.rc.ch[4] = -1;
+    s.run(0.3f);
+
+    // cheats off with a drone out: locked
+    fpv_cheats_set_support(FPV_CHEATS_SUPPORTED);
+    fpv_cheats_set_enabled(0);
+    press('G');
+    CHECK(top("flightProfile") == "3", "cheats off: stays, %s", top("flightProfile").c_str());
+    fpv_cheats_set_support(0);
+
+    // closed with Esc, let go with the overlay closed: it isn't held when the
+    // overlay opens again, or it would close the popups below
+    fpv_overlay_set_open(1);
+    fpv_overlay_render(0.016f);
+    fpv_input_key(FPV_KEY_ESCAPE, 1);
+    fpv_overlay_render(0.016f);
+    fpv_input_key(FPV_KEY_ESCAPE, 0);
+    CHECK(!fpv_overlay_is_open(), "Esc closes the overlay");
+
+    // from the overlay: rename (the key stays), new, delete (its key goes)
+    auto click = [](const char *open, const char *accept) {
+        const std::string before = readSettings();
+        // on the Fly tab, wherever the overlay is now; the popup's button
+        // before another tab closes it
+        for (int t = 0; t < 20 && readSettings() == before; t++) {
+            flipOverlayCheckbox(open, false);
+            flipOverlayCheckbox(accept, false);
+            if (readSettings() == before) nextOverlayTab();
+        }
+        CHECK(readSettings() != before, "%s, %s: nothing happened", open, accept);
+        fpv_overlay_set_open(0);
+    };
+    auto renameTyped = [&](const char *name) {
+        // the popup selects nothing: the new text goes after the old
+        const std::string before = readSettings();
+        for (int t = 0; t < 20 && readSettings() == before; t++) {
+            flipOverlayCheckbox("Rename", false);
+            fpv_overlay_text(name);
+            for (int i = 0; i < 3; i++) fpv_overlay_render(0.016f);
+            flipOverlayCheckbox("Save name", false);
+            if (readSettings() == before) nextOverlayTab();
+        }
+        fpv_overlay_set_open(0);
+        CHECK(readSettings().find(name) != std::string::npos && readSettings().find("\"No damage\"") == std::string::npos,
+              "renamed to %s", name);
+    };
+    auto count = [] {
+        const std::string t = readSettings();
+        int n = 0;
+        for (size_t p = 0; (p = t.find("\"id\": ", p)) != std::string::npos; p++) n++;
+        return n;
+    };
+    click("New", "Create");
+    fpv_overlay_set_open(0);
+    CHECK(count() == 5 && top("flightProfile") == "5" && fpv_sim_get_options() == FPV_SIM_NO_DAMAGE,
+          "new: a copy, active: %d, %s", count(), top("flightProfile").c_str());
+    click("Delete", "Delete it");
+    CHECK(count() == 4 && top("flightProfile") == "4", "deleted: its neighbour, %d, %s", count(),
+          top("flightProfile").c_str());
+    press('J');
+    renameTyped("Practice");
+    press('G');
+    press('J');
+    CHECK(top("flightProfile") == "3", "renamed: its key still works, %s", top("flightProfile").c_str());
+    CHECK(count() == 4, "%d profiles", count());
+    press('J');
+    click("Delete", "Delete it");
+    CHECK(count() == 3 && readSettings().find("flight_profile.3") == std::string::npos, "deleted, with its key: %d", count());
+    CHECK(top("flightProfile") == "2" && preset() == "freestyler-hd-5", "deleted: its neighbour, %s",
+          top("flightProfile").c_str());
+    s.destroy();
+
+    // a new start keeps the active one
+    fpv_global_terminate();
+    if (!init(cs)) return;
+    CHECK(preset() == "freestyler-hd-5" && top("flightProfile") == "2", "a new start: %s", preset().c_str());
+    fpv_global_terminate();
+    writeSettings(original);
+    init(cs);
+}
+
+// The OSD tab moves an element by a click on its preview only with "Allow
+// editing" ticked.
+void testOsdAllowEditing() {
+    auto cli = [](const char *cmd) {
+        char *out = nullptr;
+        CHECK(fpv_cli_exec(cmd, &out) == FPV_OK, "%s: %s", cmd, fpv_last_error());
+        std::string s = out ? out : "";
+        fpv_free(out);
+        return s;
+    };
+    auto vbatPos = [&] {
+        std::string s = cli("get osd_vbat_pos");
+        size_t at = s.find("osd_vbat_pos = ");
+        return at == std::string::npos ? -1 : std::atoi(s.c_str() + at + 15);
+    };
+    Session s;
+    float p[3] = {0, 0, 0};
+    s.spawn(p);
+    const int before = vbatPos();
+    CHECK(before >= 0, "osd_vbat_pos reads");
+    const int start = (1 << 11) | (2 << 5) | 2;
+    cli(("set osd_vbat_pos = " + std::to_string(start)).c_str());
+    s.run(5.0f);  // past the boot logo
+    fpv_overlay_set_display(1280, 720, 1.0f);
+    fpv_overlay_set_embedded(1);
+    fpv_overlay_set_open(1);
+    // the last glyph of the OSD preview, drawn with the OSD's font
+    auto glyph = [](float at[2]) {
+        const fpv_draw_data *od = fpv_overlay_render(0.016f);
+        bool any = false;
+        for (uint32_t l = 0; od && l < od->list_count; l++) {
+            const fpv_draw_list &dl = od->lists[l];
+            for (uint32_t c = 0; c < dl.command_count; c++) {
+                const fpv_draw_cmd &cmd = dl.commands[c];
+                if (cmd.texture_id != FPV_TEXTURE_OSD_FONT || cmd.index_count < 6) continue;
+                float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+                for (uint32_t i = cmd.index_count - 6; i < cmd.index_count; i++) {
+                    const float *q = dl.vertices[cmd.vertex_offset + dl.indices[cmd.index_offset + i]].pos;
+                    for (int k = 0; k < 2; k++) lo[k] = std::min(lo[k], q[k]), hi[k] = std::max(hi[k], q[k]);
+                }
+                for (int k = 0; k < 2; k++) at[k] = (lo[k] + hi[k]) * 0.5f;
+                any = true;
+            }
+        }
+        return any;
+    };
+    float at[2] = {0, 0};
+    bool found = false;
+    for (int t = 0; t < 20 && !(found = glyph(at)); t++) nextOverlayTab();
+    CHECK(found, "the OSD tab's preview shows");
+    auto click = [&] {
+        for (int i = 0; i < 3; i++) glyph(at);  // where it is now
+        fpv_overlay_mouse_move(at[0], at[1]);
+        fpv_overlay_render(0.016f);
+        fpv_overlay_mouse_button(0, 1);
+        fpv_overlay_render(0.016f);
+        fpv_overlay_mouse_button(0, 0);
+        for (int i = 0; i < 3; i++) fpv_overlay_render(0.016f);
+        s.run(0.1f);
+    };
+    if (found) {
+        click();
+        CHECK(vbatPos() == start, "editing off: a click moves nothing (%d, was %d)", vbatPos(), start);
+        flipOverlayCheckbox("Allow editing", false);
+        click();
+        CHECK(vbatPos() != start, "editing on: a click moves the element (%d)", vbatPos());
+        flipOverlayCheckbox("Allow editing", false);
+    }
+    fpv_overlay_set_open(0);
+    fpv_overlay_render(0.016f);
+    fpv_overlay_set_embedded(0);
+    cli(("set osd_vbat_pos = " + std::to_string(before) + "\nsave").c_str());
+    s.run(1.0f);
+    s.destroy();
+}
+
 // The pilot's features: only what the game supports, the player's choice.
 void testPilotConfig() {
     fpv_pilot_config c{};
@@ -6798,6 +7357,98 @@ void testKamikazeOff() {
     restart(was);
 }
 
+// The settings are the data folder's: a new start on another folder, or on
+// one whose settings.json is gone, takes nothing from the last one (the quads
+// with a bomb came along, so a quad had one in a folder that never installed it).
+void testSettingsPerFolder() {
+    namespace fs = std::filesystem;
+    const fpv_coord_system cs = fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1);
+    const bool was = g_kamikaze;
+    const int bomb = g_bomb;
+    const std::string dataDir = g_dataDir;
+    g_kamikaze = true;
+    g_bomb = -1;  // as the quad has it
+    auto restart = [&](const char *folder) {
+        fpv_global_terminate();
+        g_dataDir = dataDir + folder;
+        init(cs);
+        loadWorld(makeLevel(Host(cs), 100, 0));
+    };
+    fpv_control_desc c;
+    std::memset(&c, 0, sizeof c);
+    c.struct_size = sizeof c;
+    c.id = 1;
+    c.name = "test.fire";
+    c.label = "Fire";
+    c.kind = FPV_CONTROL_INSTANT;
+    c.key = 'G';
+    c.gamepad_button = FPV_GAMEPAD_NONE;
+    CHECK(fpv_controls_set(&c, 1) == FPV_OK, "controls_set: %s", fpv_last_error());
+    // the bomb on the quad, and the player's key for "Fire" (K, not G)
+    auto check = [&](const char *what, bool theirs) {
+        const float p[3] = {0, 0, 0};
+        Session s;
+        s.spawn(p);
+        s.run(0.2f);
+        const fpv_kamikaze_state k = warhead(s.drone);
+        CHECK((fpv_kamikaze_is_installed() != 0) == theirs, "%s: bomb installed %d", what, fpv_kamikaze_is_installed());
+        CHECK(((k.flags & FPV_KAMIKAZE_INSTALLED) != 0) == theirs && (k.payload_mass > 0) == theirs,
+              "%s: the drone's bomb (flags %x, %.3f kg)", what, k.flags, k.payload_mass);
+        for (int key : {'K', 'G'}) {
+            uint32_t n = 0;
+            fpv_input_key(key, 1);
+            s.run(0.02f);
+            fpv_input_key(key, 0);
+            s.run(0.02f);
+            fpv_control_poll(1, &n);
+            CHECK((n == 1) == ((key == 'K') == theirs), "%s: %c fires %u times", what, key, n);
+        }
+        CHECK(fpv_sim_get_options() == (theirs ? (uint32_t)FPV_SIM_NO_BATTERY_DRAIN : 0u), "%s: options %u", what,
+              fpv_sim_get_options());
+        s.destroy();
+    };
+
+    fpv_global_terminate();
+    g_dataDir = dataDir + "/one";
+    fs::create_directories(g_dataDir);
+    writeSettings(R"({"version": 1, "preset": "freestyler-5", "batteryDrain": false,
+        "controlKeys": {"test.fire": 75}, "kamikazeInstalled": ["freestyler-5"]})");
+    restart("/one");
+    check("the first folder", true);
+    fpv_overlay_set_toggle_key(FPV_KEY_F8 + 1);
+    restart("/two");
+    check("a new folder", false);
+    restart("/one");
+    check("the first folder again", true);
+    fpv_global_terminate();
+    fs::remove(fs::path(g_dataDir) / "settings.json");
+    restart("/one");
+    check("its settings.json deleted", false);
+    // but the overlay stays reachable with the key the game chose
+    fpv_sim_set_options(0);  // saves
+    CHECK(readSettings().find("\"overlayToggleKey\": " + std::to_string(FPV_KEY_F8 + 1)) != std::string::npos,
+          "the overlay's key is kept");
+
+    fpv_overlay_set_toggle_key(FPV_KEY_F8);
+    fpv_controls_set(nullptr, 0);
+    g_kamikaze = was;
+    g_bomb = bomb;
+    restart("");
+}
+
+// The camera's field of view before the first start: no drone presets yet and
+// no data folder, so nothing to read past and no settings.json to leave in the
+// folder the game runs in.
+void testFovBeforeInit() {
+    namespace fs = std::filesystem;
+    const fs::path stray = "settings.json";
+    std::error_code ec;
+    CHECK(!fs::exists(stray, ec), "a settings.json in the folder the tests run in: delete it");
+    CHECK(fpv_camera_set_fov(100) == FPV_OK && fpv_camera_get_fov() == 100, "set before init: %.1f", fpv_camera_get_fov());
+    CHECK(fpv_camera_set_fov(0) == FPV_OK, "back to the preset's: %s", fpv_last_error());
+    CHECK(!fs::exists(stray, ec), "no settings.json without a data folder");
+}
+
 int main(int argc, char **argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep output if a test crashes
     std::string filter = argc > 1 ? argv[1] : "";
@@ -6807,12 +7458,13 @@ int main(int argc, char **argv) {
     const char *kamikazeEnv = std::getenv("LIBFPV_TEST_KAMIKAZE");
     const bool allKamikaze = kamikazeEnv && std::strcmp(kamikazeEnv, "1") == 0;
     namespace fs = std::filesystem;
-    g_dataDir = (fs::temp_directory_path() / ("libfpv-test-" + std::to_string((long long)std::time(nullptr)) + (allKamikaze ? "-k" : ""))).string();
+    g_dataDir = makeTempDir("libfpv-test", allKamikaze ? "-k" : "").string();
     std::string corpus = LIBFPV_TEST_DIFF_DIR;
     // tests built on one machine and run on another (CI's Windows runner)
     if (const char *dir = std::getenv("LIBFPV_TEST_DIFF_DIR")) corpus = dir;
 
     testVersionAndErrors();
+    testFovBeforeInit();
     testSharedDataDir();
     // the shared folder's files (Time on sticks) in the test's folder, not
     // the player's
@@ -6879,6 +7531,11 @@ int main(int argc, char **argv) {
         {"osd_refresh", testOsdRefresh},
         {"sim_options", testSimOptions},
         {"cheats", testCheats},
+        {"disable_collisions", testDisableCollisions},
+        {"keep_pilot_in_range", testKeepPilotInRange},
+        {"fly_tab_options", testFlyTabOptions},
+        {"flight_profiles", testFlightProfiles},
+        {"osd_allow_editing", testOsdAllowEditing},
         {"pilot_config", testPilotConfig},
         {"video_host_raycast", testVideoHostRaycast},
         {"rc_link", testRcLink},
@@ -6902,6 +7559,7 @@ int main(int argc, char **argv) {
         {"pinned", testPinned},
         {"real_time_overrun", testRealTimeOverrun},
         {"terminate_reinit", testTerminateReinit},
+        {"settings_per_folder", testSettingsPerFolder},
         {"threaded", testThreadedMode},
         {"portals", testPortals},
         {"push", testPush},

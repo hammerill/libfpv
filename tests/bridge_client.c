@@ -89,11 +89,12 @@ static void sleep_ms(int ms) {
 #endif
 }
 
-static void make_dir(const char *path) {
+// 1 when this call made it, 0 when it was there (or can't be made).
+static int make_dir(const char *path) {
 #if defined(_WIN32)
-    CreateDirectoryA(path, NULL);
+    return CreateDirectoryA(path, NULL) != 0;
 #else
-    mkdir(path, 0755);
+    return mkdir(path, 0755) == 0;
 #endif
 }
 
@@ -530,8 +531,16 @@ int main(int argc, char **argv) {
     snprintf(tmp, sizeof tmp, "%.300s/", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
     unsigned long pid = (unsigned long)getpid();
 #endif
-    snprintf(root, sizeof root, "%slibfpv-bridge-test-%lu" SEP, tmp, pid);
-    make_dir(root);
+    // a new folder: an earlier run with the same process id left its own
+    int made = 0;
+    for (int n = 0; n < 1000 && !made; n++) {
+        snprintf(root, sizeof root, "%slibfpv-bridge-test-%lu-%d" SEP, tmp, pid, n);
+        made = make_dir(root);
+    }
+    if (!made) {
+        printf("no temporary folder in %s\n", tmp);
+        return 1;
+    }
     snprintf(data, sizeof data, "%sdata", root);
     snprintf(textures, sizeof textures, "%sgame" SEP "temp" SEP "libfpv" SEP, root);
     snprintf(wrong, sizeof wrong, "%sgame" SEP "temp" SEP "notlibfpv" SEP, root);

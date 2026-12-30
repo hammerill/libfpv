@@ -41,9 +41,10 @@ enum class HearFrom { Auto = 0, Drone = 1, Pilot = 2 };
 // Settings::gravityScales' range (the overlay slider's, loadSettings clamps to it)
 constexpr float kGravityScaleMin = 0.5f, kGravityScaleMax = 2.0f;
 
-struct Settings {
+// What a flight profile holds (D68): everything here changes with it. A
+// field added here also goes into readFlight and writeFlight (api.cpp).
+struct FlightSettings {
     std::string preset;          // file name of the selected preset
-    int overlayToggleKey = FPV_KEY_F8;
     float audioVolume = 0.1f;  // the motors, with the beeper switch's beeps (DShot beacon)
     float beepVolume = 0.1f;   // Betaflight's other beeps
     float windNoiseVolume = 0.1f;  // the air over the onboard camera's mic
@@ -54,32 +55,49 @@ struct Settings {
     // the camera model's measured lens instead of the two above, where the
     // picture is drawn at the camera's resolution and aspect (usesRealLens)
     bool cameraRealLens = true;
-    bool chaseSmoothing = true;
     // the video feed post-process (frame.video_feed), on by default in games that draw it
     bool videoNoise = true;        // the link's noise
     bool videoResolution = true;   // the camera's resolution and aspect
+    bool windEnabled = true;  // the game's wind, sources and blasts move the air
+    float windStrength = 1.0f;  // scales the weather's wind, 0..2
+    bool batteryDrain = true;   // off: FPV_SIM_NO_BATTERY_DRAIN
+    bool damage = true;         // off: FPV_SIM_NO_DAMAGE
+    // the RC link (fpv_rc_link_*, D36): on by default; off = a perfect link
+    bool rcLink = true;
+    int rcLinkMode = FPV_RC_LINK_2G4_500HZ;
+    int rcLinkMaxPowerMw = 1000;
+    bool rcLinkDynamic = true;
+    // "Keep the pilot in range" (D67), see Lib::LinkPilot
+    bool keepPilotInRange = false;
+};
+
+struct FlightProfile {
+    uint32_t id = 1;  // its control's (kFlightProfileControl), kept by a rename
+    std::string name = "Default";
+    FlightSettings saved;  // stale for the active one: Settings has its values
+};
+constexpr size_t kMaxFlightProfiles = 16;
+constexpr size_t kFlightProfileName = 32;  // bytes, with the final 0
+
+// The FlightSettings part is the active profile's, live.
+struct Settings : FlightSettings {
+    std::vector<FlightProfile> profiles{FlightProfile{}};  // never empty
+    size_t profile = 0;                                    // the active one
+    int overlayToggleKey = FPV_KEY_F8;
+    bool chaseSmoothing = true;
     // Chase camera: metres behind and above the drone, and how fast it follows
     // (1/s). loadSettings clamps them to the overlay sliders' ranges.
     float chaseDistance = 1.3f, chaseHeight = 0.45f, chaseFollow = 6.0f;
     KeyboardHover keyboardHover = KeyboardHover::Auto;  // automatic hover throttle, see InputManager
     float keyboardThrottleExpo = kDefaultKeyboardThrottleExpo;  // 1/s, see InputManager
     float keyboardYawExpo = kDefaultKeyboardYawExpo;            // 1/s, see InputManager
-    bool windEnabled = true;  // the game's wind, sources and blasts move the air
-    float windStrength = 1.0f;  // scales the weather's wind, 0..2
     // "Gravity feel" (D54): each drone's factor on the game's gravity, 0.5..2,
     // by preset file name (a floaty quad drops faster above 1); absent = 1
     std::map<std::string, float> gravityScales;
-    bool batteryDrain = true;   // off: FPV_SIM_NO_BATTERY_DRAIN
-    bool damage = true;         // off: FPV_SIM_NO_DAMAGE
     bool bootLogoOnSpawn = false;  // Betaflight's boot logo on every spawn (Configurator tab)
     // the player's "Enable cheats" (fpv_cheats_*), shown only in games that
     // have cheats; off by default
     bool cheats = false;
-    // the RC link (fpv_rc_link_*, D36): on by default; off = a perfect link
-    bool rcLink = true;
-    int rcLinkMode = FPV_RC_LINK_2G4_500HZ;
-    int rcLinkMaxPowerMw = 1000;
-    bool rcLinkDynamic = true;
     // the pilot character (fpv_pilot_*): the player's choices, applied
     // only where the game supports them; distances in metres, < 0 = the game's
     bool pilotStandIn = true, pilotPose = true;
@@ -192,18 +210,50 @@ struct Lib {
         Quat rot;
     } beforeReplay;
     Vec3 pilotPos;  // where the pilot stands (spawn, fpv_drone_set_pilot_position)
+    // The virtual pilot of "Keep the pilot in range" (frame.cpp, D67): the
+    // other end of the video and RC links, and the OSD's home. Everything
+    // else uses pilotPos.
+    struct LinkPilot {
+        bool on = false;    // the option is in effect
+        bool away = false;  // at `pos`, not with the real pilot
+        Vec3 pos;           // the feet, internal frame
+        double movedAt = -1e9;     // simulation time
+        double nextCheck = 0;      // whether the real pilot is in range again
+        int inRange = 0;           // checks in a row that said so
+    } linkPilot;
+    Vec3 linkPilotPos() const { return linkPilot.away ? linkPilot.pos : pilotPos; }
+    // The home point: the game's (fpv_gps_set_home), and what the server has.
+    struct HomePoint {
+        bool set = false;
+        Vec3 pos;
+        bool sentSet = false;
+        Vec3 sentPos;
+        bool wasArmed = false;
+        Vec3 armedAt;  // Betaflight's own home, to give back after the virtual pilot's
+    } home;
     bool droneExists = false;
+    // the uptilt changed in flight: Betaflight's copy follows when disarmed
+    bool cameraAnglePending = false;
+    std::vector<ControlDesc> gameControls;  // fpv_controls_set's
 
     // the host's raycast: one of the two (hostRay calls whichever is set)
     fpv_raycast_fn raycast = nullptr;
     fpv_raycast_ex_fn raycastEx = nullptr;
     void *raycastUser = nullptr;
-    bool hasHostRaycast() const { return raycast || raycastEx; }
+    // The overlay's session switches: never saved, back to these at every
+    // fpv_global_init.
+    bool collisionsOff = false;  // "Disable collisions", as ticked (effCollisionsOff)
+    bool osdEditing = false;     // "Allow editing" in the OSD tab
+    // What is in effect (applyCollisions). Off, the host's raycast counts as
+    // not there and is never called.
+    bool collisionsOn = true;
+    bool hasHostRaycast() const { return collisionsOn && (raycast || raycastEx); }
     // One host ray (host units); false on a miss. out.flags is 0 from the
     // plain callback.
     bool hostRay(const float origin[3], const float dir[3], float maxDist, fpv_raycast_hit_ex &out) const {
         out = fpv_raycast_hit_ex{};
         out.struct_size = sizeof out;
+        if (!collisionsOn) return false;
         if (raycastEx) return raycastEx(raycastUser, origin, dir, maxDist, &out) != 0;
         if (raycast) return raycast(raycastUser, origin, dir, maxDist, &out.hit) != 0;
         return false;
@@ -422,6 +472,7 @@ bool osdNtscLines();
 // The analog OSD's box, width / height: the aspect the goggles show an analog
 // camera's signal at (its display aspect), 4:3 on digital links.
 float osdAspect();
+int findPreset(const std::string &key);  // its index in Lib::presets, or -1
 fpv_result selectPreset(const std::string &nameOrFile, bool applyToFlight);
 // Erases the current quad's Betaflight EEPROM and restores its shipped preset
 // files, so it flies on libfpv's own configuration again. Disarm first.
@@ -454,6 +505,23 @@ uint32_t kamikazeEndingThen();
 constexpr uint32_t kSaveFlightControl = 0xF9F05AFEu;
 // The game's controls with libfpv's own after them.
 void applyControls(const std::vector<ControlDesc> &game);
+// The same after the flight profiles changed.
+void refreshControls();
+// Flight profiles (api_profiles.cpp, D68): each has a control of libfpv's
+// own, for a key or a radio switch, once there are two.
+constexpr uint32_t kFlightProfileControl = 0xF9F10000u;  // + FlightProfile::id
+constexpr const char *kFlightProfilePrefix = "libfpv.flight_profile.";
+// Why the active profile can't change to the one at `index` now, or "".
+std::string flightProfileBlocked(size_t index);
+// Switches; false when blocked. `note`: why, or what didn't come with it.
+bool switchFlightProfile(size_t index, std::string &note);
+// A copy of the active one, and switches to it.
+void addFlightProfile(const std::string &name);
+void renameFlightProfile(size_t index, const std::string &name);
+// Not the last one. The active one: switches to its neighbour first.
+bool deleteFlightProfile(size_t index, std::string &note);
+// The players' shortcuts, every tick and overlay frame.
+void pollFlightProfiles();
 // The recorder's folder and limits from the settings.
 void applyRecorderSettings();
 // The replay's camera (fpv_camera_kind): the player's choice (NULL) or the
@@ -498,6 +566,14 @@ float effWindStrength();
 float effGravityScale();
 bool effVideoNoise();
 bool effVideoResolution();
+bool effCollisionsOff();
+bool effKeepPilotInRange();
+// The virtual pilot goes back to the real one (frame.cpp).
+void resetLinkPilot();
+// Sends the home point in effect to the server, if it changed.
+void applyHome();
+// After effCollisionsOff may have changed: the collision worlds follow it.
+void applyCollisions();
 // The FPV view goes through the camera model's measured lens (D64).
 bool usesRealLens();
 // The vertical field of view the FPV picture shows, degrees.

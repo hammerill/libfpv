@@ -608,6 +608,8 @@ void CollisionView::drawLegend(ImDrawList *dl, float w, float h) {
     char status[160];
     if (!L.lastFrameValid)
         std::snprintf(status, sizeof status, "no drone flying");
+    else if (!L.collisionsOn)
+        std::snprintf(status, sizeof status, "collisions are disabled (F8 > Fly)");
     else if (m_noWorld && !planes)
         std::snprintf(status, sizeof status, "no collision geometry from the game");
     else if (m_noWorld)

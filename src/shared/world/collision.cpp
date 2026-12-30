@@ -455,6 +455,11 @@ bool CollisionWorld::deleteObject(uint32_t id) {
     return m_objects.erase(id) > 0;
 }
 
+void CollisionWorld::setEnabled(bool on) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_enabled = on;
+}
+
 // A mover with no move for this long is dropped (the drone flew away from it).
 constexpr double kMoverExpiry = 2.0;
 
@@ -505,6 +510,7 @@ bool CollisionWorld::proxyPlaneAt(const Contact &p, double simTime, Contact &out
 bool CollisionWorld::debugTriangles(Vec3 lo, Vec3 hi, double simTime, size_t limit,
                                     std::vector<DebugTriangle> &out) const {
     bool complete = true;
+    if (!m_enabled) return complete;
     if (m_static) {
         m_static->queryAabb(lo, hi, [&](const Triangle &t) {
             if (out.size() >= limit) {
@@ -534,7 +540,7 @@ bool CollisionWorld::debugTriangles(Vec3 lo, Vec3 hi, double simTime, size_t lim
 
 void CollisionWorld::gatherStatic(Vec3 lo, Vec3 hi, std::vector<StaticCandidate> &out) const {
     out.clear();
-    if (!m_static) return;
+    if (!m_enabled || !m_static) return;
     // the tree's leaves come in the same order as for any smaller box in this
     // one: each sphere's list below is in the order its own walk had
     m_static->queryAabb(lo, hi, [&](const Triangle &t) {
@@ -552,6 +558,7 @@ void CollisionWorld::gatherStatic(Vec3 lo, Vec3 hi, std::vector<StaticCandidate>
 
 void CollisionWorld::gatherObjects(Vec3 lo, Vec3 hi, double simTime, std::vector<ObjectCandidate> &out) const {
     out.clear();
+    if (!m_enabled) return;
     Vec3 centre = (lo + hi) * 0.5f;
     float reach = length(hi - lo) * 0.5f;
     for (auto &kv : m_objects) {
@@ -580,6 +587,7 @@ size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std
 
 size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std::vector<StaticCandidate> *statics,
                                       const std::vector<ObjectCandidate> *objects, std::vector<Contact> &out) const {
+    if (!m_enabled) return 0;
     size_t before = out.size();
     auto addTri = [&](const Triangle &t, Vec3 centre, const auto &toWorldPoint, const auto &toWorldDir,
                       const auto &velAt, Vec3 angVel, uint32_t objectId) {
@@ -661,6 +669,7 @@ size_t CollisionWorld::sphereContacts(Vec3 c, float r, double simTime, const std
 // Caller must hold mutex().
 bool CollisionWorld::raycast(Vec3 o, Vec3 d, float maxDist, double simTime, float &outT, Vec3 &outN,
                              uint8_t &outMat, uint32_t &outObj, bool forVideo) const {
+    if (!m_enabled) return false;
     uint32_t skip = forVideo ? kMatTransparentToVideo : kMatNoCollision;
     bool any = false;
     float best = maxDist;

@@ -86,6 +86,12 @@ inline float defaultVtxShadowDb(float armLengthM) { return std::clamp(2.0f + 50.
 // standing up; elevation of the drone seen from the pilot, radians. Right
 // overhead both are weak.
 float rxAntennaGainDb(float elevationRad);
+// What a fully damaged VTX costs the link budget, dB (a tenth of the range).
+constexpr float kVtxDamageLossDb = 20.0f;
+// The mean power the goggles receive, dBm. `fromRx`: the drone seen from the
+// goggles; `heightM`: the drone's over the ground; `lossDb`: obstacles, damage.
+float videoRxPowerDbm(float powerMw, Vec3 fromRx, Quat droneRot, Vec3 up, float heightM, float frameShadowDb,
+                      float lossDb);
 // FM clicks (sparklies) per active line below the threshold, after Rice:
 // rate = B / (2 sqrt 3) * erfc(sqrt(CNR)), B the IF bandwidth.
 float fmClicksPerLine(float cnrDb);

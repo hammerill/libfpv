@@ -135,6 +135,14 @@ float rxAntennaGainDb(float elevation) {
     return std::max(patch, omni);
 }
 
+float videoRxPowerDbm(float powerMw, Vec3 d, Quat rot, Vec3 up, float height, float frameShadowDb, float lossDb) {
+    float dist = length(d);
+    float elevation = dist > 0.01f ? std::asin(std::clamp(dot(d, up) / dist, -1.0f, 1.0f)) : 0.0f;
+    return 10.0f * std::log10(std::max(powerMw, 0.01f)) + txAntennaGainDb(rotate(conj(rot), -d), frameShadowDb) +
+           rxAntennaGainDb(elevation) - freeSpaceLossDb(dist) -
+           groundLossDb(dist, std::max(height, 0.1f), kVideoRxHeight) - lossDb - kVideoSystemLossDb;
+}
+
 float fmClicksPerLine(float cnrDb) {
     double rho = std::pow(10.0, cnrDb / 10.0);
     double rate = kIfBandwidthHz / (2.0 * std::sqrt(3.0)) * std::erfc(std::sqrt(std::max(rho, 0.0)));

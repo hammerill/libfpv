@@ -55,27 +55,108 @@ void clearError() { t_lastError[0] = '\0'; }
 
 // --- settings ------------------------------------------------------------
 
+// A flight profile's part of settings.json: the active one's at the top
+// level, where versions before the profiles had it.
+static void readFlight(const json &j, FlightSettings &s) {
+    s.preset = j.value("preset", s.preset);
+    s.audioVolume = std::clamp(j.value("audioVolume", s.audioVolume), 0.0f, 2.0f);
+    s.beepVolume = std::clamp(j.value("beepVolume", s.beepVolume), 0.0f, 2.0f);
+    s.windNoiseVolume = std::clamp(j.value("windNoiseVolume", s.windNoiseVolume), 0.0f, 2.0f);
+    s.cameraUptilt = j.value("cameraUptilt", s.cameraUptilt);
+    s.cameraFov = j.value("cameraFov", s.cameraFov);
+    s.cameraFisheye = std::clamp(j.value("cameraFisheye", s.cameraFisheye), 0.0f, 1.0f);
+    s.cameraRealLens = j.value("cameraRealLens", s.cameraRealLens);
+    s.videoNoise = j.value("videoNoise", s.videoNoise);
+    s.videoResolution = j.value("videoResolution", s.videoResolution);
+    s.windEnabled = j.value("windEnabled", s.windEnabled);
+    s.windStrength = std::clamp(j.value("windStrength", s.windStrength), 0.0f, 2.0f);
+    s.batteryDrain = j.value("batteryDrain", s.batteryDrain);
+    s.damage = j.value("damage", s.damage);
+    s.rcLink = j.value("rcLink", s.rcLink);
+    s.rcLinkMode = std::clamp(j.value("rcLinkMode", s.rcLinkMode), 0, FPV_RC_LINK_MODE_COUNT - 1);
+    s.rcLinkMaxPowerMw = std::clamp(j.value("rcLinkMaxPowerMw", s.rcLinkMaxPowerMw), 10, 1000);
+    s.rcLinkDynamic = j.value("rcLinkDynamic", s.rcLinkDynamic);
+    s.keepPilotInRange = j.value("keepPilotInRange", s.keepPilotInRange);
+    std::string hear = j.value("hearFrom", std::string("auto"));
+    s.hearFrom = hear == "drone" ? HearFrom::Drone : hear == "pilot" ? HearFrom::Pilot : HearFrom::Auto;
+}
+
+static void writeFlight(json &j, const FlightSettings &s) {
+    j["preset"] = s.preset;
+    j["audioVolume"] = s.audioVolume;
+    j["beepVolume"] = s.beepVolume;
+    j["windNoiseVolume"] = s.windNoiseVolume;
+    j["cameraUptilt"] = s.cameraUptilt;
+    j["cameraFov"] = s.cameraFov;
+    j["cameraFisheye"] = s.cameraFisheye;
+    j["cameraRealLens"] = s.cameraRealLens;
+    j["videoNoise"] = s.videoNoise;
+    j["videoResolution"] = s.videoResolution;
+    j["windEnabled"] = s.windEnabled;
+    j["windStrength"] = s.windStrength;
+    j["batteryDrain"] = s.batteryDrain;
+    j["damage"] = s.damage;
+    j["rcLink"] = s.rcLink;
+    j["rcLinkMode"] = s.rcLinkMode;
+    j["rcLinkMaxPowerMw"] = s.rcLinkMaxPowerMw;
+    j["rcLinkDynamic"] = s.rcLinkDynamic;
+    j["keepPilotInRange"] = s.keepPilotInRange;
+    j["hearFrom"] = s.hearFrom == HearFrom::Drone ? "drone" : s.hearFrom == HearFrom::Pilot ? "pilot" : "auto";
+}
+
+static void readProfiles(const json &j, Settings &s) {
+    std::vector<FlightProfile> all;
+    size_t activeAt = 0;
+    const uint32_t active = j.value("flightProfile", 1u);
+    auto list = j.find("flightProfiles");
+    if (list != j.end() && list->is_array()) {
+        for (const json &e : *list) {
+            FlightProfile p;
+            try {
+                p.id = e.value("id", 0u);
+                p.name = e.value("name", std::string());
+                readFlight(e, p.saved);
+            } catch (const std::exception &) {
+                continue;  // edited by hand: only this one is lost
+            }
+            if (p.name.size() >= kFlightProfileName) {
+                size_t end = kFlightProfileName - 1;
+                while (end > 0 && ((unsigned char)p.name[end] & 0xc0) == 0x80) end--;  // whole UTF-8 characters
+                p.name.resize(end);
+            }
+            bool skip = p.id == 0 || p.id > 0xffff || p.name.empty() || all.size() >= kMaxFlightProfiles;
+            for (const FlightProfile &o : all) skip |= o.id == p.id;
+            if (skip) continue;
+            if (p.id == active) activeAt = all.size();
+            all.push_back(std::move(p));
+        }
+    }
+    if (all.empty()) all.push_back(FlightProfile{});
+    s.profiles = std::move(all);
+    s.profile = activeAt;
+}
+
 void loadSettings() {
     Lib &L = lib();
+    // Another start in this process: nothing comes along from the last data
+    // folder, whatever this one's file leaves out (or if it has none). What
+    // the game set before the first start stays, and the overlay's key does
+    // always: the overlay must stay reachable with the one the game chose.
+    if (L.everInitialized) {
+        for (const auto &kv : L.settings.controlKeys) L.input.setControlKey(kv.first, -1);
+        const int toggleKey = L.settings.overlayToggleKey;
+        L.settings = Settings{};
+        L.settings.overlayToggleKey = toggleKey;
+    }
     std::string text;
     if (!readTextFile(pathFromUtf8(L.dataDir) / "settings.json", text)) return;
     try {
         json j = json::parse(text);
         Settings &s = L.settings;
-        s.preset = j.value("preset", s.preset);
+        readFlight(j, s);
+        readProfiles(j, s);
         s.overlayToggleKey = j.value("overlayToggleKey", s.overlayToggleKey);
-        s.audioVolume = std::clamp(j.value("audioVolume", s.audioVolume), 0.0f, 2.0f);
-        s.beepVolume = std::clamp(j.value("beepVolume", s.beepVolume), 0.0f, 2.0f);
-        s.windNoiseVolume = std::clamp(j.value("windNoiseVolume", s.windNoiseVolume), 0.0f, 2.0f);
-        std::string hear = j.value("hearFrom", std::string("auto"));
-        s.hearFrom = hear == "drone" ? HearFrom::Drone : hear == "pilot" ? HearFrom::Pilot : HearFrom::Auto;
-        s.cameraUptilt = j.value("cameraUptilt", s.cameraUptilt);
-        s.cameraFov = j.value("cameraFov", s.cameraFov);
-        s.cameraFisheye = std::clamp(j.value("cameraFisheye", s.cameraFisheye), 0.0f, 1.0f);
-        s.cameraRealLens = j.value("cameraRealLens", s.cameraRealLens);
         s.chaseSmoothing = j.value("chaseSmoothing", s.chaseSmoothing);
-        s.videoNoise = j.value("videoNoise", s.videoNoise);
-        s.videoResolution = j.value("videoResolution", s.videoResolution);
         // the overlay sliders' ranges (overlay.cpp tabCamera)
         s.chaseDistance = std::clamp(j.value("chaseDistance", s.chaseDistance), 0.5f, 6.0f);
         s.chaseHeight = std::clamp(j.value("chaseHeight", s.chaseHeight), 0.0f, 3.0f);
@@ -90,8 +171,6 @@ void loadSettings() {
         }
         s.keyboardThrottleExpo = std::clamp(j.value("keyboardThrottleExpo", s.keyboardThrottleExpo), 0.5f, 10.0f);
         s.keyboardYawExpo = std::clamp(j.value("keyboardYawExpo", s.keyboardYawExpo), 0.5f, 20.0f);
-        s.windEnabled = j.value("windEnabled", s.windEnabled);
-        s.windStrength = std::clamp(j.value("windStrength", s.windStrength), 0.0f, 2.0f);
         s.gravityScales.clear();
         auto gravity = j.find("gravityScales");
         if (gravity != j.end()) {
@@ -105,14 +184,8 @@ void loadSettings() {
             if (all != 1.0f)
                 for (const DronePreset &p : L.presets) s.gravityScales[p.fileName] = all;
         }
-        s.batteryDrain = j.value("batteryDrain", s.batteryDrain);
-        s.damage = j.value("damage", s.damage);
         s.bootLogoOnSpawn = j.value("bootLogoOnSpawn", s.bootLogoOnSpawn);
         s.cheats = j.value("cheats", s.cheats);
-        s.rcLink = j.value("rcLink", s.rcLink);
-        s.rcLinkMode = std::clamp(j.value("rcLinkMode", s.rcLinkMode), 0, FPV_RC_LINK_MODE_COUNT - 1);
-        s.rcLinkMaxPowerMw = std::clamp(j.value("rcLinkMaxPowerMw", s.rcLinkMaxPowerMw), 10, 1000);
-        s.rcLinkDynamic = j.value("rcLinkDynamic", s.rcLinkDynamic);
         s.pilotStandIn = j.value("pilotStandIn", s.pilotStandIn);
         s.pilotPose = j.value("pilotPose", s.pilotPose);
         s.standInDistance = j.value("standInDistance", s.standInDistance);
@@ -163,23 +236,11 @@ void loadSettings() {
 
 void saveSettings() {
     Lib &L = lib();
+    if (L.dataDir.empty()) return;  // before the first init: nowhere to save yet
     const Settings &s = L.settings;
     json j = {{"version", 1},
-              {"preset", s.preset},
               {"overlayToggleKey", s.overlayToggleKey},
-              {"audioVolume", s.audioVolume},
-              {"beepVolume", s.beepVolume},
-              {"windNoiseVolume", s.windNoiseVolume},
-              {"hearFrom", s.hearFrom == HearFrom::Drone   ? "drone"
-                           : s.hearFrom == HearFrom::Pilot ? "pilot"
-                                                           : "auto"},
-              {"cameraUptilt", s.cameraUptilt},
-              {"cameraFov", s.cameraFov},
-              {"cameraFisheye", s.cameraFisheye},
-              {"cameraRealLens", s.cameraRealLens},
               {"chaseSmoothing", s.chaseSmoothing},
-              {"videoNoise", s.videoNoise},
-              {"videoResolution", s.videoResolution},
               {"chaseDistance", s.chaseDistance},
               {"chaseHeight", s.chaseHeight},
               {"chaseFollow", s.chaseFollow},
@@ -188,20 +249,21 @@ void saveSettings() {
                                                                         : "auto"},
               {"keyboardThrottleExpo", s.keyboardThrottleExpo},
               {"keyboardYawExpo", s.keyboardYawExpo},
-              {"windEnabled", s.windEnabled},
-              {"windStrength", s.windStrength},
-              {"batteryDrain", s.batteryDrain},
-              {"damage", s.damage},
               {"bootLogoOnSpawn", s.bootLogoOnSpawn},
               {"cheats", s.cheats},
-              {"rcLink", s.rcLink},
-              {"rcLinkMode", s.rcLinkMode},
-              {"rcLinkMaxPowerMw", s.rcLinkMaxPowerMw},
-              {"rcLinkDynamic", s.rcLinkDynamic},
               {"pilotStandIn", s.pilotStandIn},
               {"pilotPose", s.pilotPose},
               {"standInDistance", s.standInDistance},
               {"standInReturnDistance", s.standInReturnDistance}};
+    writeFlight(j, s);
+    j["flightProfile"] = s.profiles[s.profile].id;
+    json profiles = json::array();
+    for (size_t i = 0; i < s.profiles.size(); i++) {
+        json p = {{"id", s.profiles[i].id}, {"name", s.profiles[i].name}};
+        if (i != s.profile) writeFlight(p, s.profiles[i].saved);  // the active one's are above
+        profiles.push_back(std::move(p));
+    }
+    j["flightProfiles"] = std::move(profiles);
     if (!s.controlKeys.empty()) j["controlKeys"] = s.controlKeys;
     if (!s.gravityScales.empty()) j["gravityScales"] = s.gravityScales;
     if (!s.hintsSeen.empty()) j["hintsSeen"] = s.hintsSeen;
@@ -230,6 +292,10 @@ void saveSettings() {
 
 const DronePreset &currentPreset() {
     Lib &L = lib();
+    if (L.presets.empty()) {  // before the first init
+        static const DronePreset none;
+        return none;
+    }
     return L.presets[std::clamp(L.presetIndex, 0, (int)L.presets.size() - 1)];
 }
 
@@ -239,7 +305,7 @@ OsdTarget currentOsdTarget() {
     return t;
 }
 
-static int findPreset(const std::string &key) {
+int findPreset(const std::string &key) {
     Lib &L = lib();
     for (size_t i = 0; i < L.presets.size(); i++) {
         if (L.presets[i].fileName == key || L.presets[i].name == key) return (int)i;
@@ -447,6 +513,8 @@ float effGravityScale() {
 Vec3 Lib::effGravity() const { return gravity * effGravityScale(); }
 bool effVideoNoise() { return cheatsLocked() || lib().settings.videoNoise; }
 bool effVideoResolution() { return cheatsLocked() || lib().settings.videoResolution; }
+bool effCollisionsOff() { return !cheatsLocked() && lib().collisionsOff; }
+bool effKeepPilotInRange() { return !cheatsLocked() && lib().settings.keepPilotInRange; }
 
 bool usesRealLens() {
     const Lib &L = lib();
@@ -469,6 +537,7 @@ void applyCheats() {
     Lib &L = lib();
     if (!L.initialized) return;
     applySimOptions();
+    applyCollisions();
     applyKamikazeSettings();  // FPV_CHEATS_BOMB_ALWAYS
     if (cheatsLocked()) {
         L.server->setPaused(false);  // no pause button with cheats off (the overlay hides the collision view)
@@ -496,6 +565,8 @@ fpv_result resetEverything() {
     L.input.setKeyboardThrottleExpo(L.settings.keyboardThrottleExpo);
     L.input.setKeyboardYawExpo(L.settings.keyboardYawExpo);
     L.input.forgetAllMappings();
+    refreshControls();  // one flight profile again
+    fpv_audio_set_volume(L.settings.audioVolume);
 
     std::string err;
     if (!materializePresets(err, true)) FPV_LOGW("presets: %s", err.c_str());
@@ -778,6 +849,13 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     // steps already have them.
     L.world.setMaterial(0, Material{});
     L.server->worldSetMaterial(0, Material{});
+    // a new server process has no home yet
+    L.home.sentSet = false;
+    L.server->setHome(false, {});
+    L.linkPilot = {};
+    applyHome();
+    L.collisionsOff = L.osdEditing = false;
+    applyCollisions();
     applySimOptions();
     applyKamikazeSettings();
     ServerConfig sc;
@@ -814,7 +892,7 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
     L.frameClock = {};
     L.manualClockSet = false;
     applyRecorderSettings();
-    applyControls(L.input.controls());  // libfpv's own "Save flight" with the game's
+    refreshControls();  // libfpv's own "Save flight" with the game's
     // Time on sticks: in the shared data folder, whatever folder the game
     // gave, so every libfpv game adds to the same file (the game's own
     // folder where there is no shared one: a browser)
@@ -1032,6 +1110,32 @@ Vec3 bottomUnder(Vec3 centre, Quat rot) { return centre - rotate(rot, Vec3{0, ce
 
 void planesAround(Vec3 bottom, Quat rot) { proxiesAt(bottom, rot); }
 
+// The raycast's planes around the drone as it is now.
+static void planesNow() {
+    Lib &L = lib();
+    FlightSnapshot prev, cur;
+    double prevWall, curWall;
+    L.server->snapshots(prev, prevWall, cur, curWall);
+    if (cur.simTime == L.placedSnapTime)
+        proxiesAt(L.placedPos, L.placedRot);  // not stepped since it was placed
+    else
+        refreshRaycastProxies(cur);
+}
+
+void applyCollisions() {
+    Lib &L = lib();
+    const bool on = !effCollisionsOff();
+    if (on == L.collisionsOn) return;
+    L.collisionsOn = on;
+    // the planes are from where the drone was at the last switch
+    L.world.setProxyPlanes({});
+    L.server->worldSetProxyPlanes({}, {});
+    // new ones first: the drone may be falling already
+    if (on && L.droneExists && L.hasHostRaycast()) planesNow();
+    L.world.setEnabled(on);
+    L.server->worldSetEnabled(on);
+}
+
 void placeDrone(Vec3 pos, Quat rot) {
     Lib &L = lib();
     // the host's hits around the old spot are gone: the planes around the
@@ -1063,13 +1167,7 @@ static void setRaycast(fpv_raycast_fn cb, fpv_raycast_ex_fn cbEx, void *user) {
     } else if (L.droneExists) {
         // the planes now, not at the next fpv_drone_tick: the drone may
         // already be falling
-        FlightSnapshot prev, cur;
-        double prevWall, curWall;
-        L.server->snapshots(prev, prevWall, cur, curWall);
-        if (cur.simTime == L.placedSnapTime)
-            proxiesAt(L.placedPos, L.placedRot);  // not stepped since it was placed
-        else
-            refreshRaycastProxies(cur);
+        planesNow();
     }
 }
 
@@ -1123,6 +1221,9 @@ FPV_API fpv_result fpv_drone_create(const fpv_drone_desc *descIn, fpv_drone **ou
     notePlaced(pos, rot);
     L.droneExists = true;
     L.pilotPos = pilot;
+    L.linkPilot = {};
+    L.home.wasArmed = false;
+    applyHome();
     L.spawnPos = pos;
     L.spawnRot = rot;
     L.groundHold.active = false;
@@ -1142,6 +1243,9 @@ FPV_API fpv_result fpv_drone_delete(fpv_drone *d) {
     L.recorder.endFlight();
     L.server->despawn();
     L.droneExists = false;
+    L.linkPilot = {};
+    L.home.wasArmed = false;
+    applyHome();
     L.groundHold.active = false;
     L.beforeReplay = {};
     // the synth would otherwise keep the last frame's sound (a beeper on, the motors) for good
@@ -1172,6 +1276,7 @@ FPV_API fpv_result fpv_drone_reset(fpv_drone *d, const float position[3], const 
     L.groundHold.active = false;
     L.beforeReplay.ground = false;
     placeDrone(pos, rot);
+    resetLinkPilot();
     L.recorder.marker(FPV_MARKER_RESPAWN, 0);
     if (L.replay.playing && L.replay.ghost) {
         L.replay.time = 0;  // a new attempt: the ghost starts again with it
@@ -1206,8 +1311,9 @@ FPV_API fpv_result fpv_drone_set_pilot_position(fpv_drone *d, const float positi
     if (!position) return setError(FPV_ERROR_INVALID_ARGUMENT, "position is NULL");
     Vec3 p = L.conv.posToInternal({position[0], position[1], position[2]});
     if (!finite(p)) return setError(FPV_ERROR_INVALID_ARGUMENT, "pilot position is not finite");
-    L.server->setPilotPosition(p);
     L.pilotPos = p;
+    if (!L.linkPilot.away) L.server->setPilotPosition(p);
+    applyHome();
     return FPV_OK;
 }
 
@@ -1454,7 +1560,7 @@ FPV_API fpv_result fpv_controls_set(const fpv_control_desc *controls, uint32_t c
             const fpv_control_desc &c = *reinterpret_cast<const fpv_control_desc *>(base + (size_t)i * stride);
             if (!c.id || !c.name || !c.name[0])
                 return setError(FPV_ERROR_INVALID_ARGUMENT, "control %u: a non-zero id and a name", i);
-            if (c.id == kSaveFlightControl || std::strncmp(c.name, "libfpv.", 7) == 0)
+            if (c.id == kSaveFlightControl || (c.id & 0xffff0000u) == kFlightProfileControl || std::strncmp(c.name, "libfpv.", 7) == 0)
                 return setError(FPV_ERROR_INVALID_ARGUMENT, "control %u: id %u and names starting with \"libfpv.\" are libfpv's own", i, c.id);
             for (const ControlDesc &o : out)
                 if (o.id == c.id || o.name == c.name)
@@ -1494,12 +1600,16 @@ FPV_API fpv_result fpv_drone_set_preset(fpv_drone *d, const char *preset) {
 FPV_API fpv_result fpv_gps_set_home(const float position[3]) {
     REQUIRE_INIT();
     if (!position) {
-        L.server->setHome(false, {});
+        L.home.set = false;
+        L.home.wasArmed = false;  // from the next arming point
+        applyHome();
         return FPV_OK;
     }
     Vec3 home = L.conv.posToInternal({position[0], position[1], position[2]});
     if (!finite(home)) return setError(FPV_ERROR_INVALID_ARGUMENT, "home position is not finite");
-    L.server->setHome(true, home);
+    L.home.set = true;
+    L.home.pos = home;
+    applyHome();
     return FPV_OK;
 }
 

@@ -42,6 +42,17 @@ This is only about the radio. "Your own X" is fine where the ownership is
 the point ("replays of your own driving"), and so is a plain "your radio"
 in instructions ("move a stick on your radio").
 
+### Wording: never "Your X, your Y."
+
+Never write the "Your X, your Y." pattern ("Your quad, your rules.", "Your
+game, your sky.") or its variations ("Your X. Your Y.", "Your X, your way"),
+in the same places as above and above all in taglines, headings and
+descriptions. It says nothing and reads as AI slop. Say what the thing does
+instead: "A realistic FPV drone simulator inside the game".
+
+This is about the slogan. A plain list in a sentence is fine ("your rates and
+your OSD layout are saved per quad").
+
 ## Real flight sessions
 
 - When the user provides session data (blackbox `.bbl`, goggles DVR,

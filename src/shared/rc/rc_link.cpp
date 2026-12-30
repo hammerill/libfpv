@@ -1,6 +1,7 @@
 // libfpv - the RC control link (D36).
 // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 #include "rc/rc_link.h"
+#include "video/video_link.h"
 
 #include <algorithm>
 #include <cmath>
@@ -72,6 +73,12 @@ float rcRxAntennaGainDb(RcBand band, Vec3 d) {
     // the frame, battery and stack between the antenna and a pilot ahead
     float shadow = (band == RcBand::Ghz24 ? 8.0f : 3.0f) * smoothstep(0.0f, 0.8f, d.z);
     return kRcRxGainDbi + 10.0f * std::log10(s2) - shadow;
+}
+
+float rcPathGainDb(RcBand band, Vec3 d, Quat rot, float height, float lossDb) {
+    float dist = length(d), lambda = rcWavelength(band);
+    return kRcTxGainDbi + rcRxAntennaGainDb(band, rotate(conj(rot), -d)) - freeSpaceLossDb(dist, lambda) -
+           groundLossDb(dist, std::max(height, 0.1f), kRcTxHeight, lambda) - lossDb - kRcSystemLossDb;
 }
 
 float RcLink::packetSuccess(float marginDb) {

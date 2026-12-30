@@ -248,6 +248,7 @@ set(LIBFPV_CLIENT_SOURCES
   src/client/api.cpp
   src/client/api_kamikaze.cpp
   src/client/api_present.cpp
+  src/client/api_profiles.cpp
   src/client/api_replay.cpp
   src/client/frame.cpp
   src/client/input/input.cpp

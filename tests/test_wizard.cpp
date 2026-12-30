@@ -422,6 +422,10 @@ void testInstantOnSwitch() {
     CHECK(run(ControlKind::Instant, true, {1, 1, 0, 1}) == 2, "a switch ON at the start is no press, its flips are");
     CHECK(run(ControlKind::Instant, false, {0, 1, 1, 0, 0, 1, 0}) == 2, "instant on a button: presses only");
     CHECK(run(ControlKind::Hold, false, {0, 1, 1, 0}) == 1, "hold: the press, not the release");
+    // two hold controls on one 3-position switch (flight profiles): each
+    // flip is one press, of the position flipped to
+    CHECK(run(ControlKind::Hold, false, {1, 0, 0, 1}) == 1 && run(ControlKind::Hold, false, {0, 0, 1, 0}) == 1,
+          "positions: only flipping to one is a press, the start isn't");
     ControlState st;
     ControlReading on;
     on.levelValid = on.level = true;

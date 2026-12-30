@@ -403,7 +403,7 @@ file gives `powerMw`, `powerNoise` (0..1, motor noise reaching the video),
 ## The RC link
 
 By default the radio link is a simulated ExpressLRS link (2.4 GHz 500 Hz,
-1 W maximum with dynamic power). The player can turn it off in F8 > Drone >
+1 W maximum with dynamic power). The player can turn it off in F8 > Fly >
 "RC link", for a perfect link where every stick movement reaches
 Betaflight, however far the drone flies. A game needs nothing for it
 beyond what the video link uses: the pilot position
@@ -513,6 +513,12 @@ fpv_gps_set_home(NULL);            /* back to Betaflight: the next arming point 
     (examples/standalone sets its launch pad).
   - **Nothing.** Leave it alone. Respawning (`fpv_drone_reset`) does not
     move home, but re-arming does.
+- With F8 > Fly > "Keep the pilot in range" on (off by default, not in
+  effect while cheats are off), the OSD's home is libfpv's virtual pilot
+  instead, and GPS Rescue flies there. Keep calling `fpv_gps_set_home` and
+  `fpv_drone_set_pilot_position` with the real ones: your home comes back
+  when the option goes off, and everything in `fpv_frame` still uses the real
+  pilot.
 - Altitude and the vario are relative to where the drone armed, not to
   home, as in Betaflight. GPS Rescue's climb and descent use that same
   zero.
@@ -950,7 +956,7 @@ off, also shakes the analog picture for a moment.
     it instead (a prop within a few tens of centimetres, about 2 per
     second), since nothing should sink into lava either.
 - **Don't check the setting.** The player can make the drone immune
-  (F8 > Drone > "Props, motors and VTX take damage" off, `FPV_SIM_NO_DAMAGE`):
+  (F8 > Fly > "Props, motors and VTX take damage" off, `FPV_SIM_NO_DAMAGE`):
   libfpv then ignores all of it, including `fpv_drone_damage_props`. The game
   always calls it.
 - Effects that are only the game's (sparks, smoke, sound) can still play
@@ -1362,6 +1368,14 @@ plays them in F8 > Replay, as the goggles showed them (the DVR) or through a
 **free camera** flown around the drone. libfpv adds a "Save flight" control to the game's controls
 (`libfpv.save_flight`; names starting with `libfpv.` are libfpv's own, and
 `fpv_controls_set` refuses them).
+
+The player can keep several **flight profiles** (F8 > Fly): the drone, the
+simulation options, the camera and the sound, switched together from the
+overlay, a key or a radio switch (controls named `libfpv.flight_profile.*`,
+there once the player has two profiles). A game needs nothing for them, but the
+drone and these options can change between two ticks. What the game sets itself
+(`fpv_drone_set_preset`, `fpv_sim_set_options`, `fpv_audio_set_volume`...)
+changes the active profile only.
 
 A replay plays through `fpv_drone_tick`: while one plays, the simulation is
 paused and the frames come from the recording, with
@@ -2708,6 +2722,11 @@ move (see "Moving surfaces").
   drone has ground under it before its first tick. Call these where your
   engine's line test already works: with the world loaded, not from another
   thread or mid-physics-step.
+- The player can tick F8 > Fly > "Disable collisions" (off at every start,
+  locked while cheats are off). libfpv then ignores all collision data and
+  doesn't call your raycast callback until it is unticked, so don't take a
+  silent callback for an error. Keep loading and moving your surfaces as
+  usual: they count again as soon as it is unticked.
 - The same raycast is useful outside libfpv: for the near plane, for
   placing the character at "move here", and for logging a probe sweep
   around the spawn to check it works.

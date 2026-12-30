@@ -104,6 +104,7 @@ public:
     double simTime() const { return m_simTime; }
     Vec3 pilotPosition() const { return m_pilotPos; }
     void setPilotPosition(Vec3 p) { m_pilotPos = p; }  // simulation thread
+    void rcRespawnGrace();  // 1 s without RC packet loss (simulation thread)
     // The video link's obstruction as the game's own raycast sees it (host
     // thread, frame.cpp): the loss in dB and K factor, combined with what the
     // simulation's collision world blocks. lossDb < 0: none (no host raycast).
@@ -140,7 +141,6 @@ private:
     void buildShape();
     float shapeBottom() const;
     void stopMotors();
-    void rcRespawnGrace();  // 1 s without RC packet loss
     void syncPropDirection();
     void resolveContacts(float dt);
     void propStrikes(float dt);

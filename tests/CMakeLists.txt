@@ -59,7 +59,7 @@ endif()
 
 # The input device the pilot picks ("Fly with"), with a fake device backend.
 add_executable(fpv_input_tests test_input.cpp ${PROJECT_SOURCE_DIR}/src/client/input/input.cpp
-  ${PROJECT_SOURCE_DIR}/src/shared/util/fs.cpp ${PROJECT_SOURCE_DIR}/src/shared/util/log.cpp)
+  ${PROJECT_SOURCE_DIR}/src/shared/util/clock.cpp ${PROJECT_SOURCE_DIR}/src/shared/util/fs.cpp ${PROJECT_SOURCE_DIR}/src/shared/util/log.cpp)
 target_include_directories(fpv_input_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/client ${PROJECT_SOURCE_DIR}/src/shared
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/third_party)
 target_compile_features(fpv_input_tests PRIVATE cxx_std_17)

@@ -97,6 +97,9 @@ void RadioWizard::enterControl() {
                         "\", or Skip. It happens once per press. On a switch (untick the box below) it happens on "
                         "every flip, to ON and back to OFF, so you never flip it back for nothing. A position of a "
                         "3-position switch that no other mode uses works too.";
+    else if (c.name.rfind("libfpv.flight_profile.", 0) == 0)
+        m_controlText = "Optional: flip a switch to the position that should pick \"" + c.label +
+                        "\" (or press a button), or Skip. The other positions can pick other profiles.";
     else if (c.kind == ControlKind::Hold)
         m_controlText = "Optional: press the button (or flip the switch) that should do \"" + c.label +
                         "\", or Skip. It acts while held; a momentary switch or a push button works best. A "

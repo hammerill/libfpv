@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cmath>
 #include <cstdio>
-#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
 
+#include "temp_dir.h"
 #include "util/fs.h"
 #include "util/time_on_sticks.h"
 
@@ -124,9 +124,8 @@ void testBrokenFile(const std::string &file) {
 }  // namespace
 
 int main() {
-    fs::path dir = fs::temp_directory_path() / ("libfpv-sticks-test-" + std::to_string((long long)std::time(nullptr)));
+    fs::path dir = makeTempDir("libfpv-sticks-test");
     std::error_code ec;
-    fs::remove_all(dir, ec);
     testFormat();
     testCounting(pathToUtf8(dir / "a" / "time_on_sticks.json"));
     fs::create_directories(dir / "b", ec);

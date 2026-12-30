@@ -39,8 +39,6 @@ constexpr float kMaxAngularSpeed = 100.0f;   // rad/s, SimITL's own clamp
 // world (a water plane following the drone, its own damage checks) still
 // describes the old spot. Spawned straight into lava, the props still go.
 constexpr double kRespawnDamageGrace = 0.25;
-// What a fully damaged VTX costs the link budget, dB (a tenth of the range).
-constexpr float kVtxDamageLossDb = 20.0f;
 constexpr float kPayloadRadius = 0.035f;     // the warhead's size (its own inertia)
 constexpr float kAutoPayloadRatio = 0.6f;    // automatic payload: 60% of the quad's mass
 // Contacts slower than this never reach the fuse: resting contact jitter
@@ -319,7 +317,8 @@ void Flight::teleport(Vec3 pos, Quat rot) {
 
 // A respawned (moved or repaired) drone gets 1 s in which no RC packet is
 // lost, so a link that was down (a wall, a blast) never leaves Betaflight in
-// RXLOSS, refusing to arm, right after the respawn.
+// RXLOSS, refusing to arm, right after the respawn. Also when the virtual
+// pilot moves back in range (D67): the quad stays armed.
 void Flight::rcRespawnGrace() {
     m_rcImmuneUntil = m_simTime + 1.0;
     // and Betaflight skips its own recovery (FAILSAFE, then NOT_DISARMED)
@@ -921,13 +920,9 @@ void Flight::updateVideo(float dt) {
     m_rcLossDb += (m_rcLossTarget - m_rcLossDb) * a;
 
     const VtxSettings &vtx = m_preset.vtx;
-    float powerDbm = 10.0f * std::log10(std::max(vtx.powerMw, 0.01f));
-    Vec3 toPilotLocal = rotate(conj(m_rot), -d);
-    float elevation = dist > 0.01f ? std::asin(std::clamp(dot(d, up()) / dist, -1.0f, 1.0f)) : 0.0f;
     float height = m_snap.altitude >= 0 ? m_snap.altitude : 10.0f;
-    float rxDbm = powerDbm + txAntennaGainDb(toPilotLocal, m_preset.vtxShadowDb) + rxAntennaGainDb(elevation) - freeSpaceLossDb(dist) -
-                  groundLossDb(dist, std::max(height, 0.1f), kVideoRxHeight) - v.lossDb - kVideoSystemLossDb -
-                  kVtxDamageLossDb * m_vtxDamage;
+    float rxDbm = videoRxPowerDbm(vtx.powerMw, d, m_rot, up(), height, m_preset.vtxShadowDb,
+                                  v.lossDb + kVtxDamageLossDb * m_vtxDamage);
     // low over the ground the reflection is a strong second path
     float k = v.kFactor * std::clamp(height / 3.0f, 0.3f, 1.0f);
     m_snap.videoRxDbm = rxDbm;
@@ -944,13 +939,9 @@ void Flight::updateVideo(float dt) {
     // the pilot's chest, the receiver's antenna on the frame, the same
     // ground and obstacles at the link's wavelength.
     const RcBand band = rcLinkMode(m_rcLink.config().mode).band;
-    const float lambda = rcWavelength(band);
-    Vec3 dr = m_pos - (m_pilotPos + Vec3{0, kRcTxHeight, 0});
-    float rdist = length(dr);
-    m_rcPathGain = kRcTxGainDbi + rcRxAntennaGainDb(band, rotate(conj(m_rot), -dr)) - freeSpaceLossDb(rdist, lambda) -
-                   groundLossDb(rdist, std::max(height, 0.1f), kRcTxHeight, lambda) - m_rcLossDb - kRcSystemLossDb;
+    m_rcPathGain = rcPathGainDb(band, m_pos - (m_pilotPos + Vec3{0, kRcTxHeight, 0}), m_rot, height, m_rcLossDb);
     m_rcK = k;
-    m_rcDoppler = length(m_vel) / lambda;
+    m_rcDoppler = length(m_vel) / rcWavelength(band);
 }
 
 void Flight::setRcLinkConfig(const RcLinkConfig &cfg) {

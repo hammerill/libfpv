@@ -66,6 +66,10 @@ float rcObstructionDb(RcBand band, bool centre, int offsets, float depth);
 // the frame, pointing back and down; the frame, battery and stack shadow it
 // forward. Drone-local direction to the pilot (X right, Y up, Z forward).
 float rcRxAntennaGainDb(RcBand band, Vec3 dirToPilotLocal);
+// Everything between the radio's output and the receiver's input, dB.
+// `fromTx`: the drone seen from the radio; `heightM`: the drone's over the
+// ground; `lossDb`: obstacles.
+float rcPathGainDb(RcBand band, Vec3 fromTx, Quat droneRot, float heightM, float lossDb);
 
 struct RcLinkConfig {
     bool enabled = false;  // off: a perfect link, the way libfpv always flew

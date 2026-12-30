@@ -16,13 +16,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <filesystem>
 #include <string>
 #include <vector>
 
 #include "bridge/ray_hits.h"
 #include "libfpv.h"
+#include "temp_dir.h"
 
 namespace {
 
@@ -376,7 +376,7 @@ void ground() {
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    std::string data = (std::filesystem::temp_directory_path() / ("libfpv-gaps-" + std::to_string((long long)std::time(nullptr)))).string();
+    std::string data = makeTempDir("libfpv-gaps").string();
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
     cfg.data_dir = data.c_str();

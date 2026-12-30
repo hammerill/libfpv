@@ -276,6 +276,7 @@ public:
     void replaceProps() override { post(wire::kReplaceProps); }
     void damageProps(int motor, float amount) override { post(wire::kDamageProps, motor, amount); }
     void setPilotPosition(Vec3 pos) override { post(wire::kSetPilotPosition, pos); }
+    void recoverRcLink() override { post(wire::kRecoverRcLink); }
     void push(Vec3 velocity, bool replace) override { post(wire::kPush, velocity, replace); }
     void setGravity(Vec3 gravity) override { post(wire::kSetGravity, gravity); }
     void setCargo(const Cargo &cargo) override { post(wire::kSetCargo, cargo); }
@@ -303,6 +304,7 @@ public:
     void worldSetProxyPlanes(const std::vector<Contact> &planes, const std::vector<ProxyMove> &moves) override {
         post(wire::kWorldSetProxyPlanes, planes, moves);
     }
+    void worldSetEnabled(bool on) override { post(wire::kWorldSetEnabled, on); }
 
     // --- time -----------------------------------------------------------------------------------
     bool threaded() override { return m_threaded; }
