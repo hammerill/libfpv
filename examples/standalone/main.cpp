@@ -1152,7 +1152,40 @@ int main(int argc, char **argv) {
         SDL_GetWindowSizeInPixels(win, &fbw, &fbh);
         int ww, wh;
         SDL_GetWindowSize(win, &ww, &wh);
-        const int sw = fbw, sh = fbh;  // the scene's size
+
+        // the view
+        const fpv_camera *camPtr = camMode == 0 ? &frame.camera : camMode == 1 ? &frame.chase_camera : &frame.los_camera;
+        bool cutscene = false;
+        fpv_camera orbit;
+        if (ending.showing && ending.view == FPV_KAMIKAZE_VIEW_CUTSCENE) {
+            // explosion cutscene: orbit the blast until the view ends
+            float a = (float)(time - blast.start) * 0.5f;
+            orbit = lookCamera(blast.pos + V3{std::sin(a) * 14, 6, std::cos(a) * 14}, blast.pos, 60);
+            camPtr = &orbit;
+            cutscene = true;
+            ending.cutsceneFrames++;
+        } else if (ending.showing) {
+            camPtr = &frame.camera;  // signal lost: the dead FPV feed, whatever the camera mode
+        }
+        const fpv_camera &cam = *camPtr;
+        bool fpv = camMode == 0 && !cutscene;
+        if (ending.showing && ending.view == FPV_KAMIKAZE_VIEW_SIGNAL_LOST) fpv = true;
+        float lost = 0;
+        if (fpv && (frame.flags & FPV_DRONE_DETONATED)) lost = 1;  // the camera went with the drone
+        // With the video feed's noise on, a lost feed (the VTX went with the
+        // drone) is the feed's own: the receiver's snow, from libfpv's link.
+        bool feedNoise = (frame.video_feed.flags & FPV_VIDEO_FEED_NOISE) != 0;
+        const bool drawFeed = fpv && videoOk && (lost == 0 || feedNoise);
+
+        // The scene's size: the window's, or with the feed's resolution effect in
+        // a window narrower than the camera's picture (a phone held upright), the
+        // picture's shape. The feed cuts its picture out of the scene, so a
+        // narrower scene would lose its top and bottom and look zoomed in.
+        const int sw = fbw;
+        int sh = fbh;
+        const fpv_video_feed &feed = frame.video_feed;
+        if (drawFeed && (feed.flags & FPV_VIDEO_FEED_RESOLUTION) && (float)fbw < (float)fbh * feed.picture_aspect)
+            sh = std::max(1, (int)std::lround((float)fbw / feed.picture_aspect));
         if (sw != fboW || sh != fboH) {
             if (fbo) {
                 glDeleteFramebuffers(1, &fbo);
@@ -1177,21 +1210,7 @@ int main(int argc, char **argv) {
         }
 
         // scene into the offscreen target
-        const fpv_camera *camPtr = camMode == 0 ? &frame.camera : camMode == 1 ? &frame.chase_camera : &frame.los_camera;
-        bool cutscene = false;
-        fpv_camera orbit;
-        if (ending.showing && ending.view == FPV_KAMIKAZE_VIEW_CUTSCENE) {
-            // explosion cutscene: orbit the blast until the view ends
-            float a = (float)(time - blast.start) * 0.5f;
-            orbit = lookCamera(blast.pos + V3{std::sin(a) * 14, 6, std::cos(a) * 14}, blast.pos, 60);
-            camPtr = &orbit;
-            cutscene = true;
-            ending.cutsceneFrames++;
-        } else if (ending.showing) {
-            camPtr = &frame.camera;  // signal lost: the dead FPV feed, whatever the camera mode
-        }
-        const fpv_camera &cam = *camPtr;
-        float aspect = (float)fbw / (float)std::max(1, fbh);
+        float aspect = (float)sw / (float)std::max(1, sh);
         M4 viewProj = mul(perspective(cam.fov_y_degrees, aspect, std::max(0.01f, cam.near_plane), 2000), viewFromCamera(cam));
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glViewport(0, 0, sw, sh);
@@ -1285,8 +1304,6 @@ int main(int argc, char **argv) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fbw, fbh);
         glDisable(GL_DEPTH_TEST);
-        bool fpv = camMode == 0 && !cutscene;
-        if (ending.showing && ending.view == FPV_KAMIKAZE_VIEW_SIGNAL_LOST) fpv = true;
         float flash = 0;
         if (blast.start >= 0 && !fpv) flash = (float)std::fmax(0.0, 0.8 - (time - blast.start) * 3);
         glUseProgram(postProg);
@@ -1294,8 +1311,6 @@ int main(int argc, char **argv) {
         glBindTexture(GL_TEXTURE_2D, fboTex);
         glUniform1i(glGetUniformLocation(postProg, "scene"), 0);
         glUniform1f(glGetUniformLocation(postProg, "flash"), flash);
-        float lost = 0;
-        if (fpv && (frame.flags & FPV_DRONE_DETONATED)) lost = 1;  // the camera went with the drone
         glUniform1f(glGetUniformLocation(postProg, "lost"), lost);
         // the lens: the FPV camera's (a replay's free camera has none)
         bool lens = fpv;
@@ -1303,10 +1318,7 @@ int main(int argc, char **argv) {
         glUniform1f(glGetUniformLocation(postProg, "zoom"), lens ? cam.distortion_zoom : 1.0f);
         glUniform1f(glGetUniformLocation(postProg, "aspect"), aspect);
         glUniform1f(glGetUniformLocation(postProg, "time"), (float)time);
-        // With the video feed's noise on, a lost feed (the VTX went with the
-        // drone) is the feed's own: the receiver's snow, from libfpv's link.
-        bool feedNoise = (frame.video_feed.flags & FPV_VIDEO_FEED_NOISE) != 0;
-        if (fpv && videoOk && (lost == 0 || feedNoise)) {
+        if (drawFeed) {
             // the goggles: lens, the video feed and the OSD (fpv_video_gl3.h)
             fpv_video_gl3_draw(&video, &ui, &frame, fboTex, sw, sh, fbw, fbh, 1);
         } else {

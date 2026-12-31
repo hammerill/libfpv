@@ -292,9 +292,17 @@ MarbleMarcher-fpv `fpv_video_gl3.h`, and rdr2-fpv `fpv_video_d3d11.h`.
 Render the scene with `fov_y_degrees` as the vertical FOV at the screen's
 aspect, as usual. When the picture is 4:3, its middle is used. With the
 resolution effect on, the lens works on the camera's own aspect
-(`aspect_hint`), so the FOV is exact. A host with another renderer ports it
-in five steps (the first only for analog with the resolution effect, the
-second only for analog with the noise):
+(`aspect_hint`), so the FOV is exact as long as the scene is at least as wide
+as the camera's picture (`picture_aspect`). On a narrower screen (a phone held
+upright, a 16:9 camera on a 16:10 screen) the picture would lose its top and
+bottom and look zoomed in. There, render the scene at `picture_aspect` into a
+texture as wide as the screen and pass that texture's size, or, when the game
+only renders at the screen's aspect, widen the vertical FOV:
+`fov = 2·atan(tan(fov_y/2) · picture_aspect / screen_aspect)`.
+
+A host with another renderer ports it in five steps (the first only for
+analog with the resolution effect, the second only for analog with the
+noise):
 
 1. **The camera's sensor** (analog with the resolution effect). First draw
    the scene through the lens (the formula above, with the picture's
@@ -2577,7 +2585,10 @@ finding it all out again.
   squared radius of the top edge's centre). Then
   `fov = 2·atan(tan(fov_y/2) · edge(aspect_hint) / edge(real_aspect))`.
   Clamp it to an angle the engine accepts (170°). At 16:9 the default FPV
-  camera comes out at about 119°.
+  camera comes out at about 119°. With the video feed's resolution effect on,
+  `real_aspect` is the feed's `picture_aspect`, and a screen narrower than
+  that needs a taller view: multiply the tangent by
+  `picture_aspect / screen_aspect` too ([The video feed](#the-video-feed)).
 - **If you don't draw the lens pass, pass `FPV_INIT_NO_LENS_DISTORTION`.**
   Otherwise the FOV is widened for a warp that never happens, and the view
   looks too wide. The lens and the OSD only belong to the FPV view, not to

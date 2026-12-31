@@ -53,6 +53,56 @@ instead: "A realistic FPV drone simulator inside the game".
 This is about the slogan. A plain list in a sentence is fine ("your rates and
 your OSD layout are saved per quad").
 
+## Updating integrations
+
+When the user, in an integration's repository (`*-fpv` or any other game
+that uses libfpv), asks to "support libfpv X.Y.Z", "update to the new
+libfpv" or the like, bring the integration up to everything
+`docs/INTEGRATION.md` asks of it since its last release. Without a version,
+the target is libfpv's latest release.
+
+1. **Find the base**: the libfpv version the integration last followed.
+   - Its journal (`MODLOG.md` or the like) or a commit may name it: "synced
+     with libfpv A.B.C", "Support libfpv A.B.C". Use the newest such
+     version. One named for a single feature ("Add support for libfpv
+     1.10.0 HD OSD font") doesn't count: the rest of that version's guide
+     may not be done.
+   - Otherwise take the commit of the integration's latest release, or its
+     latest commit if it has no releases. The base is libfpv's last commit
+     before that commit's date:
+     `git log -1 --format=%H --before=<date> main`.
+   - The libfpv a release was built with proves nothing: CI takes the
+     newest one, even when nobody did what its guide newly asks for.
+   - In doubt, take the older base.
+2. **Find the target**: the tag `vX.Y.Z`, or the `libfpv X.Y.Z: ...` commit
+   when there is no tag. Uncommitted changes in the libfpv checkout aren't
+   part of it: leave them out, and tell the user if they touch the guide.
+3. **Read the whole diff**, in the libfpv checkout:
+   `git diff <base> <target> -- docs/INTEGRATION.md include/ docs/renderers/ examples/standalone/main.cpp`.
+   It can be thousands of lines: save it to a file and read all of it in
+   parts, never only its start or its headings.
+   The guide says what to do; the rest shows the exact API. Read the full
+   section around each change (`git show <target>:docs/INTEGRATION.md`), and
+   the diff of `docs/WEB.md`, `docs/VITA.md` or `docs/PUBLISHING.md` when
+   the integration follows them.
+4. **List every point** the diff asks of a game: new, changed and removed
+   ones, from the whole guide ("Lessons" included), not only its checklist.
+   Mark each one: to do, already done (checked in the integration's code),
+   or not applicable, with the reason.
+5. **Do all the points that apply**, without asking about each. Ask only
+   when one needs the user's decision.
+6. **Update the integration's records**: its copy of the checklist,
+   "synced with libfpv X.Y.Z on <date>" in its journal, and its libfpv
+   version pin if it has one (beamng-fpv's `LIBFPV_VERSION`).
+7. **Build, test and deploy locally** against X.Y.Z, with the integration's
+   own scripts. In the checklist "done" still means verified in game: what
+   wasn't stays "to do", with what to check.
+8. **Report every point** with its state. Don't commit, push or release
+   unless told to.
+
+If the guide is wrong or unclear, say so and propose the fix to libfpv's
+docs; don't work around it silently.
+
 ## Real flight sessions
 
 - When the user provides session data (blackbox `.bbl`, goggles DVR,
