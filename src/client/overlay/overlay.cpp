@@ -1444,8 +1444,20 @@ void Overlay::gameControlsSection() {
         }
         ImGui::EndTable();
     }
+    // libfpv's own keys the keyboard steers with are off while it flies
+    if (st.source == InputSource::Keyboard) {
+        std::string muted;
+        std::vector<int> seen;
+        for (const ControlDesc &c : controls)
+            if (c.key > 0 && c.name.rfind("libfpv.", 0) == 0 && L.input.keyboardFlightKey(c.key) &&
+                std::find(seen.begin(), seen.end(), c.key) == seen.end()) {
+                seen.push_back(c.key);
+                muted += std::string(muted.empty() ? "" : ", ") + keyName(c.key);
+            }
+        if (!muted.empty())
+            ImGui::TextDisabled("Off while the keyboard flies (it steers with them): %s.", muted.c_str());
+    }
     if (radioDev && ImGui::Button("Set up all on the radio")) startControlSetup(*radioDev, controlsToSetUp());
-    (void)st;
 }
 
 // The warhead's state, while the bomb is installed or the drone destroyed.

@@ -423,7 +423,7 @@ struct Lib {
         float batteryEmpty = 0; // the pack drained flat
         // the pilot view hint: the views seen since FPV (1 << fpv_view),
         // s back in FPV after a chase and a LOS view (-1: not counting),
-        // and whether the player ever took the goggles off
+        // and whether the player took the goggles off this session
         uint32_t viewsSince = 0;
         float backInFpv = -1;
         bool pilotViewUsed = false;

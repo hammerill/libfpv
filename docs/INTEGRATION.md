@@ -1347,8 +1347,9 @@ bool grab = fpv_control_poll(2, NULL);
 - Keys only count while the overlay is closed. The keys of libfpv's own
   controls (`libfpv.*`: Save flight, the flight profiles) also count only
   while a drone is out and the view isn't `FPV_VIEW_PILOT`, so the player
-  can give them letters the character walks with; your controls' keys
-  always count, as your game decides. Choose default keys that the
+  can give them letters the character walks with, and not while the
+  keyboard flies when the key is one it flies with (W A S D...). Your
+  controls' keys always count, as your game decides. Choose default keys that the
   keyboard fallback doesn't fly with (W A S D, the arrows, Enter, B, T) and
   that the standard libfpv keys don't use (F, Y, F7, F8), and gamepad buttons
   other than SOUTH, EAST and NORTH.

@@ -346,6 +346,9 @@ public:
     // its views, not its own camera (FPV_VIEW_PILOT), where these keys are
     // the character's. The game's controls are the game's to decide.
     void setOwnKeys(bool on) { m_ownKeys = on; }
+    // A key the keyboard flies with (mapKeyboard). While the keyboard flies,
+    // a libfpv.* control on one of them is off too: it steers.
+    bool keyboardFlightKey(int key) const;
     // The clock of the arm switch's filter, for tests (seconds).
     void setClock(double (*clock)()) { m_clock = clock; }
 
@@ -356,7 +359,7 @@ private:
     float filterArm(float v, float raw);
     void mapGamepad(const RawDevice &d, float dt, float out[kChannelCount]);
     void mapKeyboard(float dt, bool radioDetected, float out[kChannelCount]);
-    void updateControls(const RawDevice *radio, const DeviceMapping *map, float dt);
+    void updateControls(const RawDevice *radio, const DeviceMapping *map, float dt, bool keyboardFlies);
 
     std::mutex m_mutex;
     std::string m_dataDir;

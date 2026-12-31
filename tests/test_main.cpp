@@ -6417,7 +6417,7 @@ void testFlightProfiles() {
     // 1: all on, analog. 2: all off, HD. 3: as 1, no damage. 4: its drone is gone.
     writeSettings(R"({"version": 1, "preset": "freestyler-5", "batteryDrain": true, "chaseDistance": 2.5, "flightProfile": 1,
         "controlKeys": {"libfpv.flight_profile.1": 71, "libfpv.flight_profile.2": 72,
-                        "libfpv.flight_profile.3": 74, "libfpv.flight_profile.4": 75},
+                        "libfpv.flight_profile.3": 74, "libfpv.flight_profile.4": 68},
         "flightProfiles": [{"id": 1, "name": "Default"},
             {"id": 2, "name": "Free", "preset": "freestyler-hd-5", "batteryDrain": false, "damage": false,
              "rcLink": false, "rcLinkMode": 1, "rcLinkMaxPowerMw": 100, "rcLinkDynamic": false,
@@ -6468,6 +6468,33 @@ void testFlightProfiles() {
     s.run(0.03f);
     CHECK(fpv_sim_get_options() == 0, "a key held since the pilot view: no switch, options %u", fpv_sim_get_options());
     fpv_set_view(FPV_VIEW_FPV);
+    // the keyboard flies: a key it steers with (D, yaw) is off, the others work
+    fpv_input_clear_channels();
+    auto keyRun = [&](float seconds) {  // no rc.send(): the game's channels stay off
+        for (int i = 0, n = (int)std::lround(seconds / 0.01f); i < n; i++) {
+            fpv_step(0.01f);
+            fpv_drone_tick(s.drone, 0.01f, &s.f);
+        }
+    };
+    auto keyPress = [&](int k) {
+        fpv_input_key(k, 1);
+        keyRun(0.03f);
+        fpv_input_key(k, 0);
+        keyRun(0.03f);
+    };
+    keyRun(0.03f);
+    fpv_input_status ist{};
+    ist.struct_size = sizeof ist;
+    fpv_input_get_status(&ist);
+    // a gamepad or radio plugged into the machine running the tests flies instead
+    if (ist.source == FPV_INPUT_SOURCE_KEYBOARD) {
+        keyPress('D');
+        CHECK(fpv_sim_get_options() == 0, "keyboard flies: D steers, no switch, options %u", fpv_sim_get_options());
+        keyPress('H');
+        CHECK(fpv_sim_get_options() == none, "keyboard flies: H still switches, options %u", fpv_sim_get_options());
+        keyPress('G');
+        CHECK(fpv_sim_get_options() == 0, "keyboard flies: G back, options %u", fpv_sim_get_options());
+    }
     press('H');
     CHECK(preset() == "freestyler-hd-5" && fpv_sim_get_options() == none, "to Free: %s, options %u", preset().c_str(),
           fpv_sim_get_options());
@@ -6492,7 +6519,7 @@ void testFlightProfiles() {
     CHECK(fpv_sim_get_options() == FPV_SIM_NO_DAMAGE, "Free kept its change: %u", fpv_sim_get_options());
 
     // a drone that is gone
-    press('K');
+    press('D');
     CHECK(preset() == "freestyler-hd-5" && fpv_sim_get_options() == FPV_SIM_NO_BATTERY_DRAIN,
           "Gone: the current drone stays, %s, %u", preset().c_str(), fpv_sim_get_options());
     press('G');
@@ -7641,9 +7668,10 @@ int main(int argc, char **argv) {
         {"pilot_config", testPilotConfig},
         {"video_host_raycast", testVideoHostRaycast},
         {"rc_link", testRcLink},
-        // before anything that opens the pilot view: once the goggles have
-        // come off (pilotViewUsed, kept for the process), the pilot view hint
-        // never shows again
+        // before anything that opens the pilot view without a new
+        // fpv_global_init after it: once the goggles have come off
+        // (pilotViewUsed, kept for the session), the pilot view hint never
+        // shows again
         {"hints", testHints},
         {"pilot_ears_y_up_right", [] { testPilotEars(FPV_COORDS_Y_UP_RIGHT_HANDED, 1); }},
         {"pilot_ears_z_up_right_in", [] { testPilotEars(FPV_COORDS_Z_UP_RIGHT_HANDED, 39.37f); }},

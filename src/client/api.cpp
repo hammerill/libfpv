@@ -822,6 +822,9 @@ FPV_API fpv_result fpv_global_init(const fpv_global_config *cfgIn) {
         L.cheatsFlags &= ~(uint32_t)FPV_CHEATS_BOMB_ALWAYS;
         L.input.setBombSwitchesRequired(false);
     }
+    // a new session: the hints count from nothing, and the goggles have not
+    // come off yet (pilotViewUsed), whatever an earlier init in this process saw
+    L.hints = {};
     fs::path root = pathFromUtf8(L.dataDir);
     std::error_code ec;
     fs::create_directories(root, ec);

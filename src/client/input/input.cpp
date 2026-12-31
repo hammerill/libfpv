@@ -271,7 +271,7 @@ bool InputManager::controlOn(uint32_t id) {
 // Called with m_mutex held, at the simulation rate, so a short tap of a
 // button is never missed between two host frames. Every source counts at
 // once: the radio's binding, the key and the gamepad button.
-void InputManager::updateControls(const RawDevice *radio, const DeviceMapping *map, float dt) {
+void InputManager::updateControls(const RawDevice *radio, const DeviceMapping *map, float dt, bool keyboardFlies) {
     uint32_t padButtons = 0;
     float padLT = 0, padRT = 0;
     for (const RawDevice &d : m_devices) {
@@ -320,9 +320,10 @@ void InputManager::updateControls(const RawDevice *radio, const DeviceMapping *m
         if (c.name.compare(0, 7, "libfpv.") == 0) {
             // off: a key held now counts only after its release, so a key
             // held when the drone view comes back is no press
-            if (!m_ownKeys) st.keyMuted = r.key;
+            const bool off = !m_ownKeys || (keyboardFlies && keyboardFlightKey(key));
+            if (off) st.keyMuted = r.key;
             else if (st.keyMuted && !r.key) st.keyMuted = false;
-            if (!m_ownKeys || st.keyMuted) r.key = false;
+            if (off || st.keyMuted) r.key = false;
         }
         if (c.padButton == kPadLeftTrigger) r.pad = padLT > 0.5f;
         else if (c.padButton == kPadRightTrigger) r.pad = padRT > 0.5f;
@@ -440,6 +441,19 @@ constexpr float kYawStart = 0.15f;  // keyboard yaw right after A/D, grows to fu
 void InputManager::setHoverFeedback(const HoverFeedback &f) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_hover = f;
+}
+
+// The keys mapKeyboard reads: keep the two in step.
+bool InputManager::keyboardFlightKey(int key) const {
+    switch (key) {
+    case 'W': case 'A': case 'S': case 'D': case 'T': case 'B':
+    case FPV_KEY_LEFT: case FPV_KEY_RIGHT: case FPV_KEY_UP: case FPV_KEY_DOWN: case FPV_KEY_ENTER:
+        return true;
+    case 'K': case 'X':
+        return m_bombSwitches;
+    default:
+        return false;
+    }
 }
 
 // Keyboard (degraded): A/D yaw (from a small rate, growing exponentially to
@@ -619,7 +633,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
         m_toggleGuid.clear();
     }
     // the wizard's presses are not the game's
-    if (!m_wizardActive) updateControls(controlRadio, controlMap, dt);
+    if (!m_wizardActive) updateControls(controlRadio, controlMap, dt, st.source == InputSource::Keyboard);
     if (!m_bombSwitches) {
         ch[kAux7] = ch[kAux8] = -1;
         m_kbBomb = m_padBomb = false;
