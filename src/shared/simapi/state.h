@@ -33,6 +33,7 @@ struct MotorSnapshot {
 struct FlightSnapshot {
     double simTime = 0;
     bool active = false;  // a drone exists
+    bool powered = true;  // false: the battery is too dead to run the electronics
     Vec3 pos, vel, angVel;
     Quat rot;
     std::array<MotorSnapshot, 4> motors{};

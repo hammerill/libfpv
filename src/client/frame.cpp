@@ -486,7 +486,7 @@ static void updateLinkPilot(const FlightSnapshot &s, bool video, bool pictureGon
     v.on = effKeepPilotInRange() && (video || rcOn);
     if (!v.on) resetLinkPilot();
     applyHome();
-    if (!v.on || !s.active || s.warhead.state == WarheadState::Detonated) return;
+    if (!v.on || !s.active || !s.powered || s.warhead.state == WarheadState::Detonated) return;
     if (s.simTime < v.movedAt) v.movedAt = v.nextCheck = s.simTime;  // the clock started again
     if (s.simTime - v.movedAt < kLinkPilotCooldown) return;
 
@@ -665,8 +665,8 @@ static void updateHintTimers(const FlightSnapshot &cur, const fpv_frame &f, bool
     count(h.upsideDown, onBack && !cur.crashed && !cur.turtle);
 
     int cells = std::max<int>(1, (int)f.battery.cell_count);
-    count(h.batteryEmpty, effBatteryDrain() && f.battery.cell_count > 0 &&
-                              cur.batVoltage / cells < kEmptyCellVolts);
+    count(h.batteryEmpty, !cur.powered || (effBatteryDrain() && f.battery.cell_count > 0 &&
+                                           cur.batVoltage / cells < kEmptyCellVolts));
 }
 
 // Kamikaze builds before 1.13.0 had two more channels in the middle of
@@ -1015,7 +1015,6 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
         bool feed = (L.config.flags & FPV_INIT_VIDEO_FEED) != 0;  // the game draws it
         vin.noise = feed && effVideoNoise();
         vin.resolution = feed && effVideoResolution();
-        vin.cellVoltage = f.battery.cell_voltage > 0 ? f.battery.cell_voltage : 4.0f;
         float throttle = 0;
         for (int i = 0; i < 4; i++) {
             throttle += cur.motors[i].command * 0.25f;

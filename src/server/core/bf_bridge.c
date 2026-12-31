@@ -303,6 +303,23 @@ void bfb_reboot(void)
     systemReset();
 }
 
+void bfb_power_off(void)
+{
+    disarm(DISARM_REASON_ARMING_DISABLED);
+}
+
+void bfb_power_on(void)
+{
+    /* the player's unsaved tuning is not worth losing to a flat battery */
+    if (isConfigDirty()) {
+        writeEEPROM();
+    }
+    systemReset();
+    osdFlyTime = 0;
+    /* a fresh receiver and failsafe, and NOT_DISARMED until the switch is off */
+    bfb_rx_recovered();
+}
+
 int bfb_reboot_required(void)
 {
     return (getArmingDisableFlags() & ARMING_DISABLED_REBOOT_REQUIRED) != 0;

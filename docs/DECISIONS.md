@@ -2009,8 +2009,7 @@ maps to:
 - the antenna switch's glitch, a sideways kick visible only on weak lines.
 
 Per field it decides the colour killer (with hysteresis), vertical lock
-and the roll, impact jolts, brownouts (cell voltage below the VTX's
-`minCellVoltage`: the VTX resets for 0.4-1 s), the ESC's 48 kHz PWM
+and the roll, impact jolts, the ESC's 48 kHz PWM
 (`interference`: 2.5 cycles a line, stepping 0.05 a line, so diagonal
 stripes that crawl) and the motors' electrical hum bars, both scaled by
 throttle and the VTX's `powerNoise`. The result goes to the host as a
@@ -2160,7 +2159,8 @@ pass `FPV_INIT_VIDEO_FEED`. It is opt-in, unlike the lens's opt-out
 opt-out would have shown settings that do nothing in every integration
 that has not ported the renderer yet. Presets name real parts: the Freestyler is a Caddx
 Ratel 2 (4:3, NTSC) on a TBS Unify Pro32 HV at 400 mW, and the Air65 II a
-BetaFPV C03 on its Matrix 1S AIO VTX at 25 mW (1S brownouts).
+BetaFPV C03 on its Matrix 1S AIO VTX at 25 mW. (Until D71 its video also
+cut out under 2.9 V a cell.)
 
 Reversing: both settings off is the old picture without its static. The
 old `fpv_video_state` fields remain, derived from the new budget.
@@ -4213,3 +4213,41 @@ What is not modelled: the chip's column 0 wanders between 8 and 9 samples
 into the line, even within a clip (libfpv uses 8); the DVR's own compression;
 some of the false colour over even areas (5.5 levels against 10.1). PAL's
 colour is from theory: there is no PAL DVR to compare.
+
+### D71. A dead battery takes the whole quad down
+
+The Air65's VTX used to reset for 0.4 to 1 s whenever its cell sagged under
+2.9 V, with Betaflight flying on, and no other quad ever lost power, even at
+0 V. Real quads do neither: the video holds until the pack can't feed the
+board, then the flight controller goes with it. The per-VTX `minCellVoltage`
+is gone (old preset files that have it still load).
+
+Now every quad has one power state (`Flight::updatePower`), from the loaded
+voltage of the whole pack:
+
+| | Off, under (for 20 ms) | On again, over (for 0.3 s) |
+|---|---|---|
+| 1S | 1.8 V | 2.4 V |
+| 2S and up | 4.5 V | 5.5 V |
+
+- **Where the numbers come from.** They are estimates; no measured cutoff of
+  a whole board was found. ST's datasheets put the lowest reset level at
+  1.64 V falling on an STM32G473 and 1.68 V on an STM32F405, to which the
+  3.3 V regulator adds a little. BetaFPV rates a similar Matrix 1S board's
+  5 V supply down to 2.85 V, which is its rated limit, not where it dies.
+  Boards for 2S and up step the pack down to 5 V, so it is the pack's total
+  that counts, not volts a cell.
+- **Off:** Betaflight's scheduler doesn't run and its clock stands still
+  (SimITL patch 0035), the motors get no drive, and there is no video, OSD,
+  beeper, receiver or electronics' draw. The physics goes on.
+- **On again** is not random: without the load the pack's voltage comes back,
+  or it doesn't. A pack that died on a punch usually boots again, a flat one
+  stays dead. Betaflight boots in real time, disarmed. Its variables survive
+  the in-process reboot, the armed flag too, so it is disarmed when the power
+  goes, and `NOT_DISARMED` is set after the boot: the arm switch has to be
+  cycled. Settings not saved yet are saved first, unlike on a real quad.
+- **A fresh pack** (Repair, a respawn, another quad) boots at once, with the
+  usual warm-up, so it can arm right away.
+- **A parked simulation** (no drone) always has power, for the Configurator.
+- The overlay's "Battery empty?" hint covers it, not the lost signal one, and
+  "Keep the pilot in range" leaves it alone.

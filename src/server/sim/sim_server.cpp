@@ -620,6 +620,7 @@ void SimServer::setDefaultDiff(const std::string &diff) {
 
 void SimServer::selectPreset(const DronePreset &p) {
     m_runner.call([&] {
+        const bool dead = !m_flight.powered();
         activateEepromFor(p);
         // the same quad with another camera
         if (syncVideoSystem(p)) {
@@ -627,6 +628,7 @@ void SimServer::selectPreset(const DronePreset &p) {
             warmUpBetaflight();
         }
         m_flight.applyPreset(p);
+        if (dead) warmUpBetaflight();  // it booted on the fresh pack
     });
 }
 
@@ -662,7 +664,7 @@ void SimServer::finishImport(const DronePreset &p) {
         bool synced = syncVideoSystem(p);
         if (synced || bfb_reboot_required() != 0 || bfb_features_pending() != 0) {
             bfb_reboot();
-            warmUpBetaflight();
+            if (m_flight.powered()) warmUpBetaflight();  // else it boots with the power
         }
     });
 }
@@ -736,16 +738,22 @@ bool SimServer::setConfiguratorLan(bool open) {
 
 void SimServer::spawn(const DronePreset &preset, Vec3 pos, Quat rot, Vec3 pilot) {
     m_runner.call([&] {
+        const bool dead = !m_flight.powered();
         activateEepromFor(preset);
         m_flight.setCargo({});  // a new drone carries nothing
         m_flight.spawn(preset, {0, 0, 0}, rot, pilot);
         m_flight.teleport(m_flight.clearOfGround(pos + rotate(rot, Vec3{0, m_flight.restHeight() + kSpawnClearance, 0}), rot), rot);
+        if (dead) warmUpBetaflight();  // it booted on the fresh pack
         if (m_bootLogoOnSpawn) bfb_osd_restart();  // a new drone powers up: the boot logo
     });
 }
 
 void SimServer::despawn() {
-    m_runner.call([&] { m_flight.despawn(); });
+    m_runner.call([&] {
+        const bool dead = !m_flight.powered();
+        m_flight.despawn();
+        if (dead) warmUpBetaflight();  // parked it always runs: ready for the next drone
+    });
 }
 
 void SimServer::reset(Vec3 pos, Quat rot) {
@@ -756,7 +764,11 @@ void SimServer::reset(Vec3 pos, Quat rot) {
 }
 
 void SimServer::repair() {
-    m_runner.call([&] { m_flight.repair(); });
+    m_runner.call([&] {
+        const bool dead = !m_flight.powered();
+        m_flight.repair();
+        if (dead) warmUpBetaflight();  // it booted on the fresh pack
+    });
 }
 
 void SimServer::replaceProps() {

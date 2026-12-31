@@ -47,7 +47,6 @@ struct VtxSettings {
     float rangeM = 1100.0f;      // when powerMw is missing, the power is derived from it
     float powerMw = 25.0f;
     float powerNoise = 0.15f;    // 0..1: motor and ESC noise reaching the video (analog)
-    float minVoltage = 0.0f;     // per cell: below it the VTX browns out (1S whoops), 0 = never
     // digital: the transmitted mode, and how the link fails
     int height = 720;
     float fps = 60.0f;

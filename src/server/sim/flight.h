@@ -68,6 +68,10 @@ public:
     // Zeroes Betaflight's total armed time, the OSD flight timer.
     void resetFlightTime();
     void applyPreset(const DronePreset &preset);
+    // False while the battery is too dead to run the electronics (D71). A
+    // fresh pack (applyPreset, repair) reboots Betaflight at once: the caller
+    // then runs its warm-up. Simulation thread.
+    bool powered() const { return m_powered; }
     const DronePreset &preset() const { return m_preset; }
 
     // One simulation step of dt seconds with Betaflight channel values
@@ -141,6 +145,8 @@ private:
     void buildShape();
     float shapeBottom() const;
     void stopMotors();
+    void updatePower(float dt);  // after each step's battery
+    void powerOn();
     void syncPropDirection();
     void resolveContacts(float dt);
     void propStrikes(float dt);
@@ -165,6 +171,8 @@ private:
     bool m_bfReady = false;
     bool m_active = false;
     bool m_held = false;
+    bool m_powered = true;
+    float m_powerTimer = 0;  // s the voltage has been past the threshold that switches it
     DronePreset m_preset;
     std::vector<Sphere> m_shape;
 

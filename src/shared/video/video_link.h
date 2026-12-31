@@ -59,7 +59,6 @@ struct VideoSpec {
     float lumaCycles = 250, chromaCycles = 53, subcarrierCycles = 188.5f, sharpening = 0.5f;
     float powerDbm = 14.0f;          // 25 mW
     float powerNoise = 0.15f;        // 0..1: motor/ESC noise on the VTX's power
-    float minVoltage = 0;            // V, below it the VTX/camera browns out (0 = never)
     bool freezes = false;            // digital: freezes (most HD systems) or breaks up (HDZero)
     float sensitivityDbm = -95.0f;   // digital: where the picture starts to break up
 };
@@ -106,9 +105,8 @@ struct LinkState {
 // What the host-thread feed needs besides the link.
 struct VideoInputs {
     LinkState link;
-    bool lost = false;          // no transmitter (destroyed)
+    bool lost = false;          // no transmitter (destroyed, or no power)
     bool noise = false, resolution = false;
-    float cellVoltage = 4.0f;
     float throttle = 0;         // mean motor command 0..1
     float motorHz[4] = {0, 0, 0, 0};  // electrical frequency, Hz
     float impact = 0;           // a hit just now, 0..1 (cables and antenna jolted)
@@ -160,7 +158,6 @@ private:
     float m_upset = 0;           // 0..1: held a few fields, then it locks again
     int m_upHold = 0, m_upWait = 0;
     float m_upHue = 0, m_upHueV = 0, m_upBoost = 0, m_upTint[2] = {0, 0}, m_upSweep = 0;
-    float m_brownout = 0;        // seconds left of a VTX reset
     float m_pwmPhase = 0, m_humPhase[4] = {0, 0, 0, 0};
     int m_freezeFrames = 0;
     float m_margin = 0;          // digital: the margin over the fades, dB

@@ -281,7 +281,6 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
                                freeSpaceLossDb(std::max(p.vtx.rangeM, 10.0f));
             p.vtx.powerMw = num(v, "powerMw", std::pow(10.0f, derivedDbm / 10.0f));
             p.vtx.powerNoise = num(v, "powerNoise", p.vtx.powerNoise);
-            p.vtx.minVoltage = num(v, "minCellVoltage", p.vtx.minVoltage);
             p.vtx.height = (int)num(v, "height", type == "hdzero" ? 720.0f : 1080.0f);
             p.vtx.fps = num(v, "fps", 60.0f);
             p.vtx.freezes = v.value("freezes", type != "hdzero");

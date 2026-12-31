@@ -62,6 +62,12 @@ int bfb_switch_eeprom(const char *path);
 /* Betaflight's own reboot path (re-runs init in-process, like the
  * Configurator's "Save and Reboot"). */
 void bfb_reboot(void);
+/* The battery's power is gone / back (D71). The scheduler must not run in
+ * between. Off disarms: Betaflight's variables survive the in-process reboot,
+ * the armed state too. On reboots, and the arm switch has to be read off
+ * before it arms again. */
+void bfb_power_off(void);
+void bfb_power_on(void);
 int bfb_reboot_required(void);
 /* Forgets the battery so Betaflight detects it again on the next update:
  * the warning and critical voltages follow the new pack's cell count. */

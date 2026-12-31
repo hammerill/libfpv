@@ -1832,9 +1832,11 @@ void testBatteryEndurance() {
             if (pack < 0 && cell < 3.5f) {
                 pack = t + 4;
                 mahAtLand = s.f.battery.mah_drawn;
+                // here, not after the loop: flown on to 150 s, a pack can go
+                // flat and take the electronics with it (dead_battery)
+                CHECK(s.armed(), "%s still armed at the end of the pack", b.preset);
             }
         }
-        CHECK(s.armed(), "%s still armed after the pack", b.preset);
         s.destroy();
         std::printf("    %s: fresh %.2f V/cell at hover | hover %.1f A, full throttle %.1f A | hard flying: %.2f V/cell "
                     "at hover after 150 s, lands (3.5 V) after %.0f s with %.0f mAh used\n",
@@ -1843,6 +1845,88 @@ void testBatteryEndurance() {
         CHECK(fullAmp > b.fullAmpMin && fullAmp < b.fullAmpMax, "%s full-throttle draw %.1f A", b.preset, fullAmp);
         CHECK(pack > b.packMin && pack < b.packMax, "%s pack lasts %.0f s of hard flying", b.preset, pack);
     }
+}
+
+// A dead pack (D71): the video holds through any sag the electronics survive,
+// then the whole quad goes at once; a pack that recovers without the load
+// boots Betaflight again, disarmed; a flat one stays dead until Repair.
+void testDeadBattery() {
+    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
+    loadWorld(makeLevel(h, 300, 0));
+    float p[3], rot[4] = {0, 0, 0, 1};
+    h.pos(0, 5, 0, p);
+    fpv_sim_set_options(FPV_SIM_NO_DAMAGE);  // the falls are not the subject
+    for (const char *preset : {"betafpv-air65-ii", "freestyler-5"}) {
+        Session s;
+        s.spawn(p, preset);
+        s.run(0.5f);
+        const float offVolts = s.f.battery.cell_count <= 1 ? 1.8f : 4.5f;
+        auto dead = [&] { return s.f.video.signal_strength <= 0; };
+        auto osdEmpty = [&] {
+            for (uint8_t c : s.f.osd_canvas)
+                if (c != 0 && c != ' ') return false;
+            return true;
+        };
+        s.arm();
+        CHECK(s.armed(), "%s arms on a full pack", preset);
+        int cuts = 0, boots = 0, sagging = 0;
+        float lowest = 99, firstCut = -1, flown = 0;
+        bool flat = false;
+        // flown at full throttle, put back every second; armed again after
+        // each reboot, until the pack stays dead
+        while (flown < 900 && !flat) {
+            fpv_drone_reset(s.drone, p, rot);
+            s.rc.ch[2] = 1.0f;
+            for (int i = 0; i < 100 && !dead(); i++) {
+                s.run(0.01f);
+                flown += 0.01f;
+                if (!dead()) lowest = std::min(lowest, s.f.battery.voltage);
+                // where a 1S quad's video used to cut out
+                if (!dead() && s.f.battery.cell_voltage > 2.0f && s.f.battery.cell_voltage < 2.9f) sagging++;
+            }
+            if (!dead()) {
+                CHECK(s.armed(), "%s flies on at %.2f V", preset, s.f.battery.voltage);
+                if (!s.armed()) break;
+                continue;
+            }
+            if (!cuts++) firstCut = flown;
+            CHECK(lowest < offVolts + 0.7f, "%s: power lost near the threshold (lowest %.2f V)", preset, lowest);
+            CHECK(!s.armed() && osdEmpty(), "%s: no Betaflight, no OSD without power", preset);
+            fpv_drone_reset(s.drone, p, rot);
+            // the arm switch stays on, the throttle too
+            float wait = 0;
+            for (; wait < 5 && dead(); wait += 0.01f) s.run(0.01f);
+            if (dead()) {
+                flat = true;
+                break;
+            }
+            boots++;
+            CHECK(wait > 0.25f, "%s: back after %.2f s", preset, wait);
+            s.run(3.0f);
+            CHECK(!s.armed(), "%s: rebooted disarmed with the arm switch on", preset);
+            s.rc.ch[2] = -1;
+            s.rc.ch[4] = -1;
+            fpv_drone_reset(s.drone, p, rot);  // upright, wherever it fell
+            s.arm();
+            CHECK(s.armed(), "%s: arms again after the switch is cycled: %s", preset, s.f.arming_disable_text);
+            if (!s.armed()) break;
+        }
+        std::printf("    %s: first cut after %.0f s, lowest %.2f V before one, %d cuts, %d reboots, at rest %.2f V\n", preset,
+                    firstCut, lowest, cuts, boots, s.f.battery.voltage);
+        CHECK(sagging > 10, "%s: flies with the video on at 2.0 to 2.9 V a cell (%d ticks)", preset, sagging);
+        CHECK(flat, "%s: a flat pack stays dead", preset);
+        CHECK(s.f.battery.current_amp < 0.1f, "%s: nothing draws current (%.2f A)", preset, s.f.battery.current_amp);
+        s.rc.ch[2] = -1;
+        s.rc.ch[4] = -1;
+        fpv_drone_repair(s.drone);
+        fpv_drone_reset(s.drone, p, rot);
+        s.run(0.2f);
+        CHECK(!dead(), "%s: Repair brings the video back", preset);
+        s.arm();
+        CHECK(s.armed(), "%s: and it arms: %s", preset, s.f.arming_disable_text);
+        s.destroy();
+    }
+    fpv_sim_set_options(0);
 }
 
 // Zero throttle with air mode: the I-term holds the attitude while the quad
@@ -7495,6 +7579,7 @@ int main(int argc, char **argv) {
         {"high_speed_throttle_cut", testHighSpeedThrottleCut},
         {"idle_attitude", testIdleAttitude},
         {"battery_endurance", testBatteryEndurance},
+        {"dead_battery", testDeadBattery},
         {"air65_blackbox", testAir65Blackbox},
         {"wall_crash", testWallCrash},
         {"thirty_mps_thin_wall", testThirtyMetersPerSecond},

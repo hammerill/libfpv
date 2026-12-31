@@ -200,6 +200,7 @@ void Flight::applyPreset(const DronePreset &presetIn) {
     // battery: without this a 6S quad's thresholds stay in effect on a 4S
     // quad and it warns LAND NOW at full charge
     if (m_bfReady) bfb_battery_reset();
+    if (!m_powered) powerOn();  // a fresh pack
     bool hadShape = !m_shape.empty();
     buildShape();
     if (m_active && hadShape) m_pos += up() * (bottom - shapeBottom());
@@ -215,6 +216,44 @@ void Flight::applyPreset(const DronePreset &presetIn) {
     m_input.frameHarmonic2Amp = preset.frameHarmonic2Amp;
     m_input.frameHarmonic2Freq = preset.frameHarmonic2Freq;
     m_input.vbat = preset.physics.quadBatCellCount * 4.2f;
+}
+
+// The electronics' power (D71): the whole quad runs until the loaded pack
+// cannot feed the flight controller any more, then everything goes at once,
+// video included. Without the load the pack may recover, and Betaflight boots
+// again. Volts of the whole pack: a 1S board boosts the battery, the others
+// step it down. The capacitors carry it through shorter dips.
+void Flight::updatePower(float dt) {
+    constexpr float kOff1S = 1.8f, kOn1S = 2.4f;
+    constexpr float kOffMulti = 4.5f, kOnMulti = 5.5f;
+    constexpr float kOffDelay = 0.02f, kOnDelay = 0.3f;
+    if (!m_bfReady) return;
+    if (!m_active) {
+        // parked: Betaflight always runs, for the Configurator
+        if (!m_powered) powerOn();
+        m_powerTimer = 0;
+        return;
+    }
+    const bool one = m_preset.physics.quadBatCellCount <= 1;
+    const float volts = SimITL::Sim::getInstance().mSimState.batteryState.batVoltageSag;
+    const bool past = m_powered ? volts < (one ? kOff1S : kOffMulti) : volts > (one ? kOn1S : kOnMulti);
+    m_powerTimer = past ? m_powerTimer + dt : 0.0f;
+    if (m_powerTimer < (m_powered ? kOffDelay : kOnDelay)) return;
+    if (m_powered) {
+        FPV_LOGI("battery dead (%.2f V): the drone lost power", volts);
+        m_powered = false;
+        m_powerTimer = 0;
+        bfb_power_off();
+    } else {
+        FPV_LOGI("battery recovered (%.2f V): Betaflight boots again", volts);
+        powerOn();
+    }
+}
+
+void Flight::powerOn() {
+    m_powered = true;
+    m_powerTimer = 0;
+    if (m_bfReady) bfb_power_on();
 }
 
 // Stops the propellers and clears the ESC models (filters, delay line).
@@ -331,6 +370,7 @@ void Flight::resetFlightTime() {
 
 void Flight::repair() {
     simitl_command(CommandType::Repair);
+    if (!m_powered) powerOn();  // a fresh pack
     for (float &d : m_propDamage) d = 0;
     m_vtxDamage = 0;
     rcRespawnGrace();
@@ -975,9 +1015,10 @@ void Flight::updateRcLink() {
     m_rcInputs.kFactor = m_rcK;
     m_rcInputs.dopplerHz = m_rcDoppler;
     m_rcInputs.armed = bfb_is_armed();
-    m_rcInputs.immune = m_simTime < m_rcImmuneUntil;
-    m_rcInputs.alive = !m_warhead.detonated();
+    m_rcInputs.immune = m_powered && m_simTime < m_rcImmuneUntil;
+    m_rcInputs.alive = m_powered && !m_warhead.detonated();
     if (!m_rcLink.config().enabled || !m_active) m_rcLink.packet(RcLinkInputs{});  // a perfect link's status
+    else if (!m_powered) rcPacketArrives();  // no receiver asks for them: all lost
 }
 
 // SimITL's packet slot (inside simitl_update): whether this packet gets
@@ -1141,7 +1182,9 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     const bool drain = m_batteryDrain;
     const double charge = SimITL::Sim::getInstance().mSimState.batteryState.batCapacity;
     if (!m_damage) keepMotors();
+    m_input.unpowered = m_powered ? 0 : 1;
     simitl_update(m_input);
+    updatePower(dt);
     pushRcLinkStats();
     if (!drain) keepBattery(charge);
     if (!m_damage) keepMotors();
@@ -1234,6 +1277,7 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     const SimITL::SimState &ss = SimITL::Sim::getInstance().mSimState;
     m_snap.simTime = m_simTime;
     m_snap.active = m_active;
+    m_snap.powered = m_powered;
     m_snap.pos = m_pos;
     m_snap.rot = m_rot;
     m_snap.vel = m_vel;
@@ -1277,11 +1321,11 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     m_snap.batCurrent = (float)ss.batteryState.amperage;
     m_snap.mahDrawn = (float)ss.batteryState.mAhDrawn;
     m_snap.armed = bfb_is_armed();
-    m_snap.failsafe = bfb_failsafe_active();
-    m_snap.beeper = out.beep != 0;
+    m_snap.failsafe = m_powered && bfb_failsafe_active();
+    m_snap.beeper = m_powered && out.beep != 0;
     m_snap.beeperSwitch = m_snap.beeper && bfb_beeper_switch();
-    m_snap.armingDisableFlags = bfb_arming_disable_flags();
-    uint32_t modes = bfb_flight_mode_flags();
+    m_snap.armingDisableFlags = m_powered ? bfb_arming_disable_flags() : 0;
+    uint32_t modes = m_powered ? bfb_flight_mode_flags() : 0;
     m_snap.modeAngle = (modes & 1u) != 0;    // ANGLE_MODE
     m_snap.modeHorizon = (modes & 2u) != 0;  // HORIZON_MODE
     m_snap.turtle = m_input.motorsReversed != 0;
@@ -1294,12 +1338,13 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
         bfb_osd_canvas(&cells, &cols, &rows, &stride);
         cols = std::clamp(cols, 1, FPV_OSD_MAX_COLS);
         rows = std::clamp(rows, 1, FPV_OSD_MAX_ROWS);
+        static const uint8_t kNoOsd[FPV_OSD_MAX_COLS] = {};  // without power
         // another canvas (the video system changed): nothing of the old one stays
         bool changed = cols != m_snap.osdCols || rows != m_snap.osdRows;
         if (changed) m_snap.osd.fill(0);
         for (int r = 0; r < rows; r++) {
             uint8_t *dst = m_snap.osd.data() + r * FPV_OSD_MAX_COLS;
-            const uint8_t *src = cells + r * stride;
+            const uint8_t *src = m_powered ? cells + r * stride : kNoOsd;
             if (std::memcmp(dst, src, cols) != 0) {
                 std::memcpy(dst, src, cols);
                 changed = true;
@@ -1328,6 +1373,12 @@ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost)
     m_snap.warhead = m_warhead.snapshot();
     m_snap.payloadMass = m_payloadMass;
     m_snap.totalMass = m_preset.physics.quadMass;
+    if (m_active && !m_powered) {
+        // no video transmitter either
+        m_snap.videoNoise = m_snap.videoBreakup = 1.0f;
+        m_snap.videoSignal = 0.0f;
+        m_snap.videoRxDbm = -200.0f;
+    }
     if (m_active && m_warhead.detonated()) {
         // the video transmitter went with it: no signal
         m_snap.videoNoise = m_snap.videoBreakup = 1.0f;

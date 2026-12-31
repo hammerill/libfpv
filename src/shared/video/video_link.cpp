@@ -69,7 +69,6 @@ VideoSpec videoSpec(const DronePreset &p) {
     s.osdRows = !v.digital && c.system == FPV_VIDEO_NTSC && c.osdRows < FPV_OSD_ROWS ? 13 : FPV_OSD_ROWS;
     s.powerDbm = 10.0f * std::log10(std::max(v.powerMw, 0.01f));
     s.powerNoise = std::clamp(v.powerNoise, 0.0f, 1.0f);
-    s.minVoltage = v.minVoltage;
     s.sharpening = std::clamp(c.sharpening, 0.0f, 1.0f);
     if (s.digital) {
         s.system = FPV_VIDEO_DIGITAL;
@@ -274,14 +273,7 @@ void VideoFeed::analogField(const VideoSpec &s, const VideoInputs &in, float fie
     o.line_count = (uint32_t)t.totalLines;
     const bool noise = in.noise;
 
-    // the VTX resets when the battery sags below what it runs on
-    float deficit = s.minVoltage > 0 ? std::clamp((s.minVoltage - in.cellVoltage) / 0.25f, 0.0f, 1.0f) : 0.0f;
-    if (m_brownout > 0) {
-        m_brownout -= fieldDt;
-    } else if (deficit > 0 && uniform() < 0.04f * deficit) {
-        m_brownout = 0.4f + 0.6f * uniform();
-    }
-    bool dark = in.lost || m_brownout > 0;
+    const bool dark = in.lost;
     float mean = dark ? -40.0f : in.link.rxDbm + m_shadowDb - kVideoNoiseFloorDbm;
     float k = std::max(in.link.kFactor, 0.0f);
 
@@ -291,7 +283,6 @@ void VideoFeed::analogField(const VideoSpec &s, const VideoInputs &in, float fie
     // The goggles keep the colour until the burst is really gone: noise on a
     // weak picture is coloured, not grey.
     if (m_colourKilled ? fieldCnr > -2.0f : fieldCnr < -6.0f) m_colourKilled = !m_colourKilled;
-    if (deficit > 0.3f && uniform() < 0.3f * deficit) m_colourKilled = true;  // sagging camera loses its burst
     // vertical sync: lost well below the threshold, the picture rolls until it locks again
     if (m_vLocked && (fieldCnr < -4.0f || dark) && uniform() < 0.3f) {
         m_vLocked = false;
@@ -467,8 +458,6 @@ void VideoFeed::digitalFrame(const VideoSpec &s, const VideoInputs &in, float fr
     float k = std::max(in.link.kFactor, 0.0f);
     float fade = std::max(branchFadeDb(0, 0, k), branchFadeDb(1, 0, k));  // diversity
     float margin = in.lost ? -60.0f : in.link.rxDbm + m_shadowDb + fade - s.sensitivityDbm;
-    float deficit = s.minVoltage > 0 ? std::clamp((s.minVoltage - in.cellVoltage) / 0.25f, 0.0f, 1.0f) : 0.0f;
-    if (deficit > 0) margin -= 20.0f * deficit;
     float errors = 1.0f / (1.0f + std::exp(margin / 1.2f));
     if (m_impact > 0.3f) errors = std::max(errors, 0.05f * m_impact);
     if (s.freezes) {

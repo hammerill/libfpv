@@ -1,0 +1,58 @@
+diff --git a/src/network/packets.h b/src/network/packets.h
+index 81a8210..539d50f 100644
+--- a/src/network/packets.h
++++ b/src/network/packets.h
+@@ -175,6 +175,10 @@ struct StateInput{
+   // libfpv: gravity, world frame, m/s^2. The host can turn it (a planet
+   // pulls towards its centre) or change its strength.
+   Vec3F gravity {0.0f, -9.81f, 0.0f};
++
++  // libfpv, 1: the electronics have no power (a dead battery): Betaflight
++  // does not run, the ESCs drive nothing, and only the physics goes on
++  uint8_t unpowered = 0;
+ };
+ 
+ //simulation output for game
+diff --git a/src/sim/physics.cpp b/src/sim/physics.cpp
+index c973bb4..9b1350a 100644
+--- a/src/sim/physics.cpp
++++ b/src/sim/physics.cpp
+@@ -463,7 +463,7 @@ float Physics::motorTorque(float volts, float rpm, float kV, float R, float I0)
+     // emptied pack draws hundreds of amps)
+     const float electronicsVolts = std::max(mSimState->batteryState.batVoltageSag,
+                                             2.5f * std::max<float>(mSimState->stateInit.quadBatCellCount, 1.0f));
+-    batteryCurrent += electronicsPower / electronicsVolts;
++    if (!mSimState->stateInput.unpowered) batteryCurrent += electronicsPower / electronicsVolts;
+ 
+ 
+     // 1W = 1V * 1A
+diff --git a/src/sim/sim.cpp b/src/sim/sim.cpp
+index d0e3efa..470e5c2 100644
+--- a/src/sim/sim.cpp
++++ b/src/sim/sim.cpp
+@@ -90,7 +90,7 @@ namespace SimITL{
+     
+     total_delta += stateUpdateDelta;
+ 
+-    if (!stateInput.openLoop) {
++    if (!stateInput.openLoop && !stateInput.unpowered) {
+         // In closed-loop mode, feed RC data to Betaflight for PID processing.
+         BF::setRcData(stateInput.rcData);
+     }
+@@ -116,7 +116,15 @@ namespace SimITL{
+ 
+       mPhysics.updateGyro(dt);
+   
+-      if (mSimState.stateInput.openLoop) {
++      if (mSimState.stateInput.unpowered) {
++          // libfpv: no battery, no flight controller: its clock stands still
++          for (int i = 0; i < 4; i++) {
++              mSimState.motorsState[i].pwm = 0.0f;
++          }
++          mSimState.armed = false;
++          mSimState.beep = 0U;
++          mSimState.stateOutput.beep = 0U;
++      } else if (mSimState.stateInput.openLoop) {
+           // Open-loop: drive motors directly from input, bypassing Betaflight PID
+           for (int i = 0; i < 4; i++) {
+               mSimState.motorsState[i].pwm = mSimState.stateInput.motorPwm[i];
