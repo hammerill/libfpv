@@ -317,6 +317,13 @@ void InputManager::updateControls(const RawDevice *radio, const DeviceMapping *m
         auto ko = m_controlKeys.find(c.name);
         if (ko != m_controlKeys.end()) key = ko->second;
         r.key = key > 0 && key < (int)m_keys.size() && m_keys[key];
+        if (c.name.compare(0, 7, "libfpv.") == 0) {
+            // off: a key held now counts only after its release, so a key
+            // held when the drone view comes back is no press
+            if (!m_ownKeys) st.keyMuted = r.key;
+            else if (st.keyMuted && !r.key) st.keyMuted = false;
+            if (!m_ownKeys || st.keyMuted) r.key = false;
+        }
         if (c.padButton == kPadLeftTrigger) r.pad = padLT > 0.5f;
         else if (c.padButton == kPadRightTrigger) r.pad = padRT > 0.5f;
         else if (c.padButton >= 0 && c.padButton < 32) r.pad = (padButtons >> c.padButton) & 1u;

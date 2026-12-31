@@ -6456,6 +6456,18 @@ void testFlightProfiles() {
     };
     const uint32_t none = FPV_SIM_NO_BATTERY_DRAIN | FPV_SIM_NO_DAMAGE;
     CHECK(fpv_sim_get_options() == 0, "starts in Default");
+    // the game's own camera: the keys are the character's
+    fpv_set_view(FPV_VIEW_PILOT);
+    press('H');
+    CHECK(fpv_sim_get_options() == 0, "pilot view: no key switches, options %u", fpv_sim_get_options());
+    fpv_input_key('H', 1);  // held when the drone view comes back: no press
+    s.run(0.03f);
+    fpv_set_view(FPV_VIEW_CHASE);
+    s.run(0.03f);
+    fpv_input_key('H', 0);
+    s.run(0.03f);
+    CHECK(fpv_sim_get_options() == 0, "a key held since the pilot view: no switch, options %u", fpv_sim_get_options());
+    fpv_set_view(FPV_VIEW_FPV);
     press('H');
     CHECK(preset() == "freestyler-hd-5" && fpv_sim_get_options() == none, "to Free: %s, options %u", preset().c_str(),
           fpv_sim_get_options());

@@ -53,6 +53,14 @@ fpv_result setError(fpv_result r, const char *fmt, ...) {
 
 void clearError() { t_lastError[0] = '\0'; }
 
+// libfpv's own control keys (flight profiles, Save flight) count only with a
+// drone out, in its views: in the game's own camera (FPV_VIEW_PILOT) or
+// with no drone, those keys are the character's.
+static void syncOwnKeys() {
+    Lib &L = lib();
+    L.input.setOwnKeys(L.droneExists && L.view != FPV_VIEW_PILOT);
+}
+
 // --- settings ------------------------------------------------------------
 
 // A flight profile's part of settings.json: the active one's at the top
@@ -923,6 +931,7 @@ FPV_API void fpv_global_terminate(void) {
     L.timeOnSticks.flush();  // a flight still going is counted
     L.server->stop();
     L.droneExists = false;
+    syncOwnKeys();
     L.drone.magic = 0;
     saveSettings();
     L.initialized = false;
@@ -1220,6 +1229,7 @@ FPV_API fpv_result fpv_drone_create(const fpv_drone_desc *descIn, fpv_drone **ou
     syncBetaflightCameraAngle();  // the spawn may have switched to another quad's EEPROM
     notePlaced(pos, rot);
     L.droneExists = true;
+    syncOwnKeys();
     L.pilotPos = pilot;
     L.linkPilot = {};
     L.home.wasArmed = false;
@@ -1243,6 +1253,7 @@ FPV_API fpv_result fpv_drone_delete(fpv_drone *d) {
     L.recorder.endFlight();
     L.server->despawn();
     L.droneExists = false;
+    syncOwnKeys();
     L.linkPilot = {};
     L.home.wasArmed = false;
     applyHome();
@@ -1335,6 +1346,7 @@ FPV_API void fpv_set_view(fpv_view view) {
         }
     }
     L.view = v;
+    syncOwnKeys();
 }
 
 // --- simulation options and the pilot ---------------------------------------------

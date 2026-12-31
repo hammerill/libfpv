@@ -119,6 +119,8 @@ With a character:
   [the player's choices](#the-players-choices-fpv_pilot_set_support).
 - [Standing in for the drone](#standing-in-for-the-drone): on by default in
   every game with a character, whether or not it was asked for.
+- **[The drone never starts a mission by accident](#the-drone-must-not-start-missions)**:
+  fly the stand-in through a mission marker and hover in it; nothing starts.
 
 When the game has them: [portals](#portals), [pushes and cargo](#pushes-and-cargo)
 (launch pads, things to carry), [gravity](#gravity) other than Earth's,
@@ -1342,7 +1344,11 @@ bool grab = fpv_control_poll(2, NULL);
   `name`. A new full radio setup keeps the ones that still fit. Every game's
   controls stay in the file, so pick names that can't clash
   (`"<game>.<action>"`) and never rename them.
-- Keys only count while the overlay is closed. Choose default keys that the
+- Keys only count while the overlay is closed. The keys of libfpv's own
+  controls (`libfpv.*`: Save flight, the flight profiles) also count only
+  while a drone is out and the view isn't `FPV_VIEW_PILOT`, so the player
+  can give them letters the character walks with; your controls' keys
+  always count, as your game decides. Choose default keys that the
   keyboard fallback doesn't fly with (W A S D, the arrows, Enter, B, T) and
   that the standard libfpv keys don't use (F, Y, F7, F8), and gamepad buttons
   other than SOUTH, EAST and NORTH.
@@ -3242,6 +3248,8 @@ character *is* the drone while it stands in:
   and keep the character from dying of it.
 - **The world is the drone's**: streaming, LODs, culling, visibility and
   areas, triggers (doors that open for the player, pickups, checkpoints).
+  Not the ones that start missions
+  ([below](#the-drone-must-not-start-missions)).
   If the engine decides what to load or send from the player's eye, the
   eye goes on the drone.
 - **The character itself stays out of the way**: invisible, without
@@ -3425,6 +3433,36 @@ what it needed (the distances and the on/off switch come from
   held, released and set down (with its up vector); and the first hits on
   the stand-in that were ignored. Most of the bugs above showed up in
   those lines first.
+
+### The drone must not start missions
+
+**A drone near a mission marker must not start the mission.** With the
+character standing in, the game finds the player inside the marker, and
+flying past one cuts to a cutscene and ends the flight. Make everything
+that starts a mission, a race or a side job unreachable for the drone:
+markers, mission givers, ringing phones. The character still starts them
+on foot, and "Move here" onto a marker may start one, since the player
+asked for it.
+
+- **Block the start, not the position.** Look for the one question the
+  game asks before any mission starts and answer no while the character
+  stands in. Moving the character away from markers also takes it off the
+  drone for the AI, and a list of marker positions misses some.
+- **Leave a running mission alone.** Its checkpoints and "go there"
+  objectives still count for the drone, so block only while no mission is
+  running, and put back what you changed when the stand-in ends.
+- **Check what else asks the same question**, such as doors, shops and
+  saves, and decide on each.
+- Test it: hover inside a marker with the stand-in on, then end the flight
+  and walk into the same marker. The first must do nothing, the second must
+  start the mission.
+
+In Vice City, scripts test the player's position for markers and for the
+doors of interiors alike, but only the mission starts then ask
+`CAN_PLAYER_START_MISSION`, which is `CPed::IsPedInControl()`. revc-fpv
+sets `bIsInTheAir` on the character while it stands in and
+`CTheScripts::IsPlayerOnAMission()` is false: no marker reacts, and doors
+still open.
 
 ### The game's weapons against the drone
 

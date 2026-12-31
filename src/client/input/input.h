@@ -109,6 +109,9 @@ struct ControlState {
     bool radioValid = false, radioPrev = false;  // the radio's level last update
     bool pushPrev = false;  // a radio push button (toggle binding)
     bool keyPrev = false, padPrev = false;
+    // its key went down while libfpv's own keys were off: it counts again
+    // only once released (setOwnKeys)
+    bool keyMuted = false;
     // the radio before the debounce: the raw reading (for the hysteresis),
     // and the level it settled on
     bool rawOn = false, rawValid = false, settled = false;
@@ -338,6 +341,11 @@ public:
     // On/off now, and the presses (off to on) since the last poll.
     bool pollControl(uint32_t id, uint32_t &presses);
     bool controlOn(uint32_t id);
+    // The keys of libfpv's own controls ("libfpv.*": flight profiles, Save
+    // flight) count only while on: a drone is out and the game shows one of
+    // its views, not its own camera (FPV_VIEW_PILOT), where these keys are
+    // the character's. The game's controls are the game's to decide.
+    void setOwnKeys(bool on) { m_ownKeys = on; }
     // The clock of the arm switch's filter, for tests (seconds).
     void setClock(double (*clock)()) { m_clock = clock; }
 
@@ -360,6 +368,7 @@ private:
     double m_hostTime = -1e9;
     std::array<bool, 512> m_keys{};
     std::atomic<bool> m_keyboardEnabled{true};
+    std::atomic<bool> m_ownKeys{false};
     std::atomic<bool> m_wizardActive{false};
     std::atomic<KeyboardHover> m_kbHover{KeyboardHover::Auto};
     std::atomic<float> m_kbThrottleExpo{kDefaultKeyboardThrottleExpo};
