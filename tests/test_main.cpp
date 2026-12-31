@@ -251,7 +251,9 @@ void testCameraFov() {
 // The Air65 II's camera carries its lens as measured on a pilot's DVR (D64):
 // where a direction lands in the picture must match the real camera's, whose
 // angle from the axis is r (1 - 0.176 r^2 + 0.0501 r^4), r in units of 0.4081
-// picture widths. Only in games that draw the video feed; a chosen field of
+// picture widths. It must also bend one way only: with k1 or k2 below 0,
+// lines bend inwards in the middle and outwards further out (a "moustache"),
+// which shows. Only in games that draw the video feed; a chosen field of
 // view turns it off, 0 back on.
 void testRealLens() {
     fpv_global_terminate();
@@ -271,8 +273,9 @@ void testRealLens() {
         s.run(0.1f);
         const fpv_camera c = s.f.camera;
         auto k1 = [&] { s.run(0.02f); return s.f.camera.distortion_k1; };
+        auto measured = [&] { return k1() == c.distortion_k1; };  // the generic lens has k1 0.275
         if (!feed) {
-            CHECK(c.distortion_k1 > 0, "a game with no video feed keeps the generic lens, k1 %.3f", c.distortion_k1);
+            CHECK(std::fabs(c.distortion_k1 - 0.275f) < 1e-3f, "a game with no video feed keeps the generic lens, k1 %.3f", c.distortion_k1);
         } else {
             const float a = c.aspect_hint, corner = 0.5f * std::sqrt(1 + 1 / (a * a));  // picture widths
             const float top = std::tan(c.fov_y_degrees * 3.14159265f / 360) * std::sqrt(1 + a * a);
@@ -284,12 +287,14 @@ void testRealLens() {
                 worst = std::max(worst, std::fabs(shown - q * (1 - 0.176f * q * q + 0.0501f * q * q * q * q)));
             }
             CHECK(worst < 0.03f, "the lens is %.3f rad off the measured one", worst);
+            CHECK(c.distortion_k1 >= 0 && c.distortion_k2 >= 0, "the lens bends both ways: k1 %.4f k2 %.4f",
+                  c.distortion_k1, c.distortion_k2);
             const float seen = fpv_camera_get_fov();
             CHECK(seen > 86 && seen < 93, "it shows %.1f degrees up and down (real 89.5)", seen);
-            CHECK(fpv_camera_set_fov(seen) == FPV_OK && k1() < 0, "its own FOV keeps it");
-            CHECK(fpv_camera_set_fov(100) == FPV_OK && fpv_camera_get_fov() == 100 && k1() > 0,
+            CHECK(fpv_camera_set_fov(seen) == FPV_OK && measured(), "its own FOV keeps it");
+            CHECK(fpv_camera_set_fov(100) == FPV_OK && fpv_camera_get_fov() == 100 && !measured(),
                   "a chosen FOV turns it off");
-            CHECK(fpv_camera_set_fov(0) == FPV_OK && k1() < 0, "0 turns it back on");
+            CHECK(fpv_camera_set_fov(0) == FPV_OK && measured(), "0 turns it back on");
         }
         s.destroy();
         fpv_global_terminate();

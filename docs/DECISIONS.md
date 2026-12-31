@@ -1999,13 +1999,14 @@ bands of noise real feeds have, sweeping faster the faster the drone flies.
 Slow log-normal shadowing (2.5 dB, 0.4 s) comes on top. Each line's CNR
 maps to:
 
-- grain from the FM improvement (video SNR ≈ CNR + 26 dB);
+- grain from the FM improvement (video SNR ≈ CNR + 13 dB, fitted to a DVR:
+  D70; it was 26 dB, a grain too fine to see);
 - a click density from Rice's rate `B / (2√3) · erfc(√CNR)` (B = 18 MHz
   IF);
 - colour gain and hue jitter;
 - a horizontal sync kick that the line PLL pulls back over the next ~10
   lines (the classic torn edge);
-- the antenna switch's glitch, visible only on weak lines.
+- the antenna switch's glitch, a sideways kick visible only on weak lines.
 
 Per field it decides the colour killer (with hysteresis), vertical lock
 and the roll, impact jolts, brownouts (cell voltage below the VTX's
@@ -2059,6 +2060,11 @@ or garbage on blanks, as their goggles do when the link breaks up. It is
 applied in the frame (`osd_canvas`, counted in `osd_revision`), not only
 in `fpv_osd_draw_data`, so hosts drawing the canvas themselves and flight
 recordings show the same OSD.
+
+> **Changed by D70 (2026-12-30).** How the OSD, the grain and the analog
+> scaler look was measured again. The bob, the "sharp bilinear" scaler on
+> analog, the crisp OSD pixels, the notch cross-colour and the noise in 2 × 2
+> blocks described below are gone; the rest stands.
 
 **Rendering (`fpv_video_gl3.h`).** Two passes (three on analog with the
 resolution effect: the camera's sensor first, below). The signal is drawn at the
@@ -3921,11 +3927,23 @@ The angle from the axis is `r (1 - 0.176 r^2 + 0.0501 r^4)`, r in units of
 agree within 2 degrees. The picture is 1.40:1, not 4:3.
 
 * **Same post-process.** `"lens": {renderFovYDeg, k1, k2}` in the camera's
-  JSON are that curve fitted with the two coefficients every game already
-  draws: 4 px RMS, 14 px in the very corners. A third would fit better and
-  need every game rebuilt.
+  JSON are the two coefficients every game already draws. A third would need
+  every game rebuilt.
+* **An even bend before pixel error.** The first fit to the measured curve
+  (k1 -0.397, k2 1.296; 4 px RMS off it) bent lines inwards in the middle and
+  outwards from about 40 % of the radius (a "moustache" lens), and the pilot
+  saw the bending start at one place. The closest fit with neither
+  coefficient below 0 (0, 1.001; 5 px) still kept the middle flat. The preset
+  draws a lens that bends evenly from the centre instead: an angle `a` lands
+  at `tan(0.623 a) / 0.623`, in units of 0.411 picture widths, which is k1
+  0.356, k2 0.351. Solved on the same frames, that lens misses the edges by
+  0.81 px (median) against the measured curve's 0.68.
+* **What it costs.** 16 px RMS off the measured curve, up to 12 px inside
+  90 % of the radius and 57 px in the very corners, where next to nothing was
+  measured. It shows 119 x 91 degrees, 138 corner to corner instead of 148.
+  `real_lens` holds the signs and the error inside 90 %.
 * **On by default, only with "Camera resolution and aspect".** The centre
-  is magnified 1.9 times, which a 720 x 480 raster hides and a sharp
+  is magnified 1.7 times, which a 720 x 480 raster hides and a sharp
   full-screen picture wouldn't. Without the video feed, with that option or
   "Real camera lens" off, or for a camera nobody measured, the generic
   lens stays. `fpv_camera_set_fov` turns the real lens off, 0 back on.
@@ -4122,3 +4140,76 @@ on the ground either. Real arming and disarming come 30 ms later.
   at once.
 - **Logged**: every ignored change (at most one line a second) with its raw
   values, since the glitch itself is the radio's to fix.
+
+### D70. The analog OSD and grain, measured field by field on a DVR
+
+The OSD under the analog effects looked blocky and jumped up and down every
+field; on the quads with 16 rows its text couldn't be read on a paused
+picture. The DVRs of 2026-12-26 and 27 (Air65 II, Cobra X V4, 720 × 480, a
+field a frame) were compared with the renderer drawing the same text over the
+same picture (`tools/sessions/video`, `docs/SESSIONS.md`):
+
+| | DVR | before | now |
+|---|---|---|---|
+| OSD's movement between fields | 0.00 px | 1.58 px | 0.00 px |
+| glyphs' luma against the DVR (VID00033) | | 53.5 levels | 11.4 |
+| the same on VID00031, not used for the fit, at its own column offset | | 26.0 | 17.9 |
+| hue's signs over 4 fields | + − − + | + − + − | + − − + |
+| grain's correlation at 1, 2, 3 samples, good signal | .35 .12 .17 | .65 .16 0 | .27 .08 .26 |
+| the same near the signal's loss | −.32 −.38 .39 | | −.38 −.30 .38 |
+
+- **The OSD holds still.** The chip writes the same glyph lines into both
+  fields, so only the camera's picture alternates (by a frame line). libfpv
+  looked the OSD up at each field's own frame line and bobbed the field on
+  top. Now the glyphs' place doesn't depend on the field, and nothing is
+  bobbed: the picture's alternation comes from the sensor's lines alone.
+- **Soft, not crisp.** The luma goes through a 9-tap filter along the line
+  fitted to known glyphs, with the faint ringing right of each edge, and
+  field lines are interpolated onto the frame's rows. The scaler is plain
+  bilinear on analog; digital keeps the sharp one.
+- **Colour from a comb, not a notch.** The decoder takes the difference
+  between neighbouring lines for colour, since the subcarrier turns half a
+  cycle a line. So an upright stroke stays white, and a diagonal, a serif or a
+  stroke's end is coloured. That explains 63 to 70 % of the DVR's false colour,
+  the notch model none of it. The hue follows the subcarrier: 4 fields on NTSC,
+  8 on PAL, with a slow turn of 0.009 a field.
+- **Where it is worked out.** All of this depends only on the glyphs, so
+  `docs/renderers/fpv_video_osd.h` (plain C, shared by the four renderers)
+  bakes it into a texture when the OSD changes, only for the rows that did.
+  The shaders got smaller.
+- **Grain, by strength.** Near the FM threshold it was about four times too
+  weak, and as strong in colour as in luma (the comb leaves about
+  0.3 of it in the colour, in soft blotches a dozen samples by a few lines). Its texture first came out as wavy vertical
+  lines at every strength: the correlation along a row and down a column
+  matched, but only the weakest signal's texture had been measured, and a
+  codec's unevenness doesn't show in a correlation. 177 flat, still patches of all
+  the clips, sorted by strength, gave: on a good signal (about 1 level) broad,
+  irregular blotches with no period; in between, short dashes in patches with
+  calm around them (kurtosis 8, against 3 for even noise); near the signal's
+  loss the dense vertical streaks, a third of a cycle a sample. The shaders
+  move between the three with the line's grain (`weak`, `dense`, `cut`,
+  `patchy`).
+
+  In the last few dB the DVR's noise climbs to about 37 levels while the
+  picture and its colour still hold (VID00031 at 346 s, VID00035 at 46 s),
+  dense everywhere. libfpv stayed near 16 there, then burst into saturated
+  colour speckle no DVR shows. The grain now starts climbing at 14 dB CNR
+  (it was 9) and stops at 0.32 until the snow takes over, and the speckle is
+  gone. Dark ground looks calmer only because black clips; the same happens
+  in the shader by itself.
+
+  The antenna switch also used to flash its whole line brighter or darker,
+  an even line across the picture in about half the weak fields. The
+  strongest full-width line events of the DVR's noisy moments were looked
+  at one by one (horizons, a dropout, a band of clicks, snow), and none was
+  such a line, so the flash is gone and only the sideways kick is left.
+- **16 rows on NTSC** (the Freestyler 5" and others) can't exist on a real
+  chip: 288 glyph lines in 240. We kept them, squeezed as before, but drawn
+  over the frame's 480 rows, so every glyph line shows in every field.
+  Switching these quads to PAL or to 13 rows was the alternative; it would
+  have changed the camera or everybody's OSD layouts.
+
+What is not modelled: the chip's column 0 wanders between 8 and 9 samples
+into the line, even within a clip (libfpv uses 8); the DVR's own compression;
+some of the false colour over even areas (5.5 levels against 10.1). PAL's
+colour is from theory: there is no PAL DVR to compare.

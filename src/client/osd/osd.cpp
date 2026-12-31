@@ -283,13 +283,13 @@ const fpv_draw_data *OsdRenderer::drawData(const OsdCanvas &c, float width, floa
     } else {
         // Analog: the OSD chip's own grid as the analog renderers draw it,
         // cells of 24 of the line's 720 samples by 18 field lines, column 0
-        // nine samples in (column 29 is cut at the right edge); NTSC's 13
-        // rows start two of its 240 lines above the picture, PAL's 16 fill
+        // eight samples in (column 29 is cut at the right edge); NTSC's 13
+        // rows start 4.25 of its 480 frame lines above the picture, PAL's 16 fill
         // its 288; all 16 rows on NTSC's 240 lines fit 0.95 of the picture
         // around its centre.
         const bool ntsc = visible < FPV_OSD_ROWS, fitted = !ntsc && c.ntscLines;
-        float marginX = fitted ? vw * 0.025f : vw * (9.0f / 720.0f);
-        float marginY = fitted ? vh * 0.025f : ntsc ? vh * (-2.0f / 240.0f) : 0.0f;
+        float marginX = fitted ? vw * 0.025f : vw * (8.0f / 720.0f);
+        float marginY = fitted ? vh * 0.025f : ntsc ? vh * (-4.25f / 480.0f) : 0.0f;
         cw = fitted ? (vw - 2 * marginX) / FPV_OSD_COLS : vw * (24.0f / 720.0f);
         ch = fitted ? (vh - 2 * marginY) / visible : ntsc ? vh * (18.0f / 240.0f) : vh / FPV_OSD_ROWS;
         gx = vx + marginX;

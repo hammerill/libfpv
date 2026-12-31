@@ -32,7 +32,7 @@
  *
  * The OSD: an analog OSD that goes into the signal
  * (FPV_VIDEO_FEED_OSD_IN_SIGNAL) is built here from frame.osd and libfpv's
- * font, pixel for pixel like the OSD chip. draw_osd(user, data, w, h) draws
+ * font, as the goggles' decoder shows it (fpv_video_osd.h). draw_osd(user, data, w, h) draws
  * libfpv draw data (fpv_osd_draw_data) over the picture (digital, or the
  * effects off), alpha-blended over the bound w x h target; NULL draws no OSD.
  *
@@ -49,6 +49,7 @@
 #include <d3d9.h>
 #include <stdint.h>
 
+#include "fpv_video_osd.h"
 #include "libfpv.h"
 
 typedef void (*fpv_video_d3d9_osd_fn)(void *user, IDirect3DDevice9 *dev, const fpv_draw_data *data, float width,
@@ -72,9 +73,9 @@ typedef struct fpv_video_d3d9 {
     int sensor_w, sensor_h;
     IDirect3DTexture9 *noise;         /* the link's noise at the signal's samples, analog with noise */
     int noise_w, noise_h;
-    IDirect3DTexture9 *osd;           /* the OSD chip's picture, analog */
-    int osd_lines;
-    unsigned char osd_grid[FPV_OSD_ROWS * FPV_OSD_COLS];
+    IDirect3DTexture9 *osd;           /* the OSD as the goggles decode it, analog */
+    int osd_height;
+    fpv_video_osd osd_picture; /* what `osd` holds */
     IDirect3DTexture9 *lines;
     uint32_t field, flags;
     int have;                         /* a signal was drawn */
@@ -100,9 +101,9 @@ void fpv_video_d3d9_shutdown(fpv_video_d3d9 *v);
 #ifdef FPV_VIDEO_D3D9_IMPLEMENTATION
 /* Analog with the resolution effect: the signal is drawn at this many pixels a sample
    and a field line each way (1440 x 480 for NTSC's 720 x 240 field), and the camera's
-   sensor at as many times its pixels, so the picture isn't blocky. The OSD chip and the
-   noise stay at the signal's own samples and lines, each a block of that many pixels
-   each way: the signal's own pixels, scaled up. */
+   sensor at as many times its pixels, so the picture isn't blocky. The OSD and the
+   noise have the signal's own samples and lines, interpolated between them as the
+   goggles do. */
 #ifndef FPV_VIDEO_D3D9_UP
 #define FPV_VIDEO_D3D9_UP 2
 #endif
@@ -160,7 +161,8 @@ float blocks : register(c19);
 float softness : register(c20);
 float lineRows : register(c21);     // rows of the lines texture
 float4 uiRect : register(c22);      // the picture in the UI's screen: x, y, width, height (0: no UI)
-float osdLines : register(c23);     // rows of the OSD chip's picture
+float3 osdMap : register(c23);      // frame row to glyph line (scale, offset), glyph lines
+float2 osdPhase : register(c28);    // the subcarrier in this field: cos, sin
 float4 upset : register(c24);       // chroma boost, tint I, Q, hue sweep (turns)
 float direct : register(c25);       // scene is the camera sensor's picture: no lens, edges clamped
 float osdAspect : register(c26);    // the aspect the signal (and the OSD in it) is shown at
@@ -174,6 +176,8 @@ float gn(float3 p) { return (h13(p) + h13(p + float3(17.1, 3.7, 9.3)) - 1.0) * 2
 float glmod(float x, float y) { return x - y * floor(x / y); }
 // a texture at picture coordinates (y up), as GL's texture()
 float4 S(sampler2D s, float2 p) { return tex2Dlod(s, float4(p.x, 1.0 - p.y, 0.0, 0.0)); }
+// a texture with rows from the top
+float4 LT(sampler2D s, float2 uv) { return tex2Dlod(s, float4(uv, 0.0, 0.0)); }
 // picture (0..1, y up) to the scene texture through the lens
 float2 sceneUv(float2 p) {
   float2 scale = float2(picAspect, 1.0) / (0.5 * sqrt(picAspect * picAspect + 1.0));
@@ -199,37 +203,18 @@ float3 withUi(float3 c, float2 p) {
 }
 // the camera's picture
 float3 tap(float2 p) { return withUi(lensTap(p), p); }
-// The OSD chip's picture (360 font pixels by osdLines, premultiplied, point sampled): the
-// chip's own grid, a font pixel two samples wide and one field line tall (S, measured
-// on a Cobra X DVR: 24 x 36 pixel cells in its 720 x 480 frame), column 0 nine samples
-// into the line (column 29 is cut at the right edge) and NTSC's 13 rows starting two field
-// lines above the picture; PAL's 16 rows fill its 288 lines. NTSC with all 16 rows (288
-// lines in 240) is scaled to fit 0.95 of the picture around its centre. Looked up at the field's
-// own frame line (interlaced, as the chip writes it) between the four nearest font
-// pixels, each step kept to about a sample or a line, so every glyph row stays and the
-// edges crisp. x 0..1 across the line, line from the top. Over a picture of another
-// aspect (resolution off) the grid keeps the aspect the goggles show the signal at
-// (osdAspect: 4:3, or 3:2 for a 4:3 camera on a 720 x 480 DVR), as with it on.
-float4 osdTexel(float i, float ln) {
-  return (i < 0.0 || i >= 360.0 || ln < 0.0 || ln >= osdLines) ? float4(0.0, 0.0, 0.0, 0.0)
-                                 : tex2Dlod(osd, float4((i + 0.5) / 360.0, (ln + 0.5) / osdLines, 0.0, 0.0));
-}
-float4 osdChip(float x, float fieldLine) {
+// The OSD as the goggles decode it (fpv_video_osd.h): block 0 its white and cover, block 1
+// its false colour. x 0..1 across the line, row the frame's rows (2 a field line) from the
+// top, the same in both fields: the OSD holds still. Over a picture of another aspect
+// (resolution off) the grid keeps the aspect the goggles show the signal at (osdAspect:
+// 4:3, or 3:2 for a 4:3 camera on a 720 x 480 DVR), as with it on.
+float4 osdAt(float x, float row, float block) {
   if (res < 0.5) x = (x - 0.5) * picAspect / osdAspect + 0.5;
-  if (osdIn < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
-  // the grid's scale across and down, column 0 (samples) and row 0 (frame lines)
-  float2 S = float2(1.0, 1.0); float left = 9.0, top = activeLines < 288.0 ? -4.0 : activeLines - osdLines;
-  if (osdLines > activeLines) {
-    S = float2(0.95, 0.95 * activeLines / osdLines); left = 360.0 * (1.0 - S.x); top = activeLines - osdLines * S.y;
-  }
-  float gx = (x * 720.0 - left) / (2.0 * S.x) - 0.5;
-  float gy = (2.0 * fieldLine + parity + 0.5 - top) / (2.0 * S.y) - 0.5;
-  float ix = floor(gx), iy = floor(gy);
-  float2 f = saturate((float2(gx - ix, gy - iy) - 0.5) * (2.0 * S) + 0.5);
-  return lerp(lerp(osdTexel(ix, iy), osdTexel(ix + 1.0, iy), f.x),
-              lerp(osdTexel(ix, iy + 1.0), osdTexel(ix + 1.0, iy + 1.0), f.x), f.y);
+  // the decoder's samples, a little steeper than linear: the goggles' scaler interpolates again
+  if (res > 0.5) { float t = x * 720.0, i = floor(t) + 0.5; x = (i + 0.5 * (t - i)) / 720.0; }
+  float ln = clamp(row * osdMap.x + osdMap.y + 1.0, 0.5, osdMap.z + 1.5) + block * (osdMap.z + 2.0);
+  return LT(osd, float2(x, ln / (2.0 * osdMap.z + 4.0)));
 }
-float4 osdTap(float2 p) { return osdChip(p.x, floor((1.0 - p.y) * activeLines)); }
 float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 float3 toYiq(float3 c) {
   return float3(luma(c), dot(c, float3(0.596, -0.274, -0.322)), dot(c, float3(0.211, -0.523, 0.312)));
@@ -242,8 +227,8 @@ float3 toRgb(float3 y) {
 float3 analog(float2 uv) {
   float2 px = floor(uv * raster);
   // With the resolution effect the raster has up x up pixels a signal sample and field
-  // line: the camera's picture is drawn at its pixels, the signal's own parts (the OSD
-  // chip, the noise, the tears) at the signal's samples and lines, a block of pixels each.
+  // line: the camera's picture is drawn at its pixels, what the signal carries (the OSD,
+  // the noise) is interpolated between the signal's samples and lines.
   float up = res > 0.5 ? floor(raster.y / activeLines + 0.5) : 1.0;
   float fromTop = raster.y - 1.0 - px.y;
   // the field line this pixel shows (from the top), its row in that line, and, when the
@@ -265,7 +250,9 @@ float3 analog(float2 uv) {
   // two of the sensor's frame lines, 2 line + parity and the next; the line's rows read
   // across them, so the picture keeps the frame's detail and the field's timing)
   float yTop = res > 0.5 ? (2.0 * ln + parity + 2.0 * (sub + 0.5) / up) / (2.0 * activeLines) : rolled / activeLines;
-  // x: the picture's own pixel; xn: the signal's sample, for the OSD chip and the noise
+  // the frame's row (2 a field line) in the transmitted picture, for the OSD
+  float row = res > 0.5 ? 2.0 * ln + 2.0 * (sub + 0.5) / up : 2.0 * rolled;
+  // x: the picture's own pixel; xn: the signal's sample, for the noise
   float x = (res > 0.5 ? (px.x + 0.5) / raster.x : uv.x) + shift;
   float xn = (res > 0.5 ? (floor(px.x / up) + 0.5) * up / raster.x : uv.x) + shift;
   // a line torn past its end shows the black porch, then the next line's start
@@ -274,8 +261,8 @@ float3 analog(float2 uv) {
   bool porch = wrap != 0.0 && (xn < 0.0 || xn > 1.0);
   float2 p = float2(x, 1.0 - yTop);
   float3 yiq;
-  float ph = 2.0 * PI * (x * subcarrier + 0.5 * ln + 0.5 * parity);
-  float2 carrier = float2(cos(ph), sin(ph));
+  float ph = 2.0 * PI * (x * subcarrier + 0.5 * ln);
+  float2 carrier = float2(cos(ph) * osdPhase.x - sin(ph) * osdPhase.y, sin(ph) * osdPhase.x + cos(ph) * osdPhase.y);
   [branch] if (res > 0.5) {
     // the camera and the link: luma limited to lumaCycles (about -6 dB there), colour
     // to chromaCycles, colour a little late
@@ -294,41 +281,30 @@ float3 analog(float2 uv) {
     Y += 0.6 * sharpen * (Y - Yring);
     Y = lerp(Y, dot(wide, float3(0.299, 0.587, 0.114)), 0.2);
     yiq = float3(Y, toYiq(wide).yz);
-    // composite: fine detail near the subcarrier decodes as colour (rainbows)
-    float hp = 0.5 / subcarrier;
-    float yc = luma(tap(p));
-    float yhf = yc - 0.5 * (luma(tap(p + float2(hp, 0.0))) + luma(tap(p - float2(hp, 0.0))));
+    // composite: the decoder's comb takes what differs between neighbouring lines for
+    // colour, so fine detail near the subcarrier gets rainbows, but not on upright edges
+    float hp = 0.5 / subcarrier, yhf = 0.0;
+    [unroll] for (int j = -1; j <= 1; j++) {
+      float2 q = p + float2(0.0, float(j) / activeLines);
+      float3 d = tap(q) - 0.5 * (tap(q + float2(hp, 0.0)) + tap(q - float2(hp, 0.0)));
+      yhf += (j == 0 ? 1.0 : -0.5) * luma(d);
+    }
     yiq.yz += 0.45 * yhf * carrier;
   } else {
     yiq = toYiq(tap(p));
   }
-  // The OSD chip switches the video to its black or white level after the camera: sharp
-  // pixels, a little softened by the link, its colour gone, and faint colour dots where
-  // its steps ring in the decoder's colour filter.
+  // The OSD chip switches the video to its black or white level after the camera; the
+  // decoder rings a little after its edges and takes what changes from line to line for
+  // colour (fpv_video_osd.h).
   float osdA = 0.0;
   [branch] if (osdIn > 0.5 && !blank) {
-    float s1 = 1.0 / 720.0;
-    float4 oc = osdChip(xn, ln), ol = osdChip(xn - s1, ln), orr = osdChip(xn + s1, ln);
-    float4 ol2 = osdChip(xn - 2.0 * s1, ln), or2 = osdChip(xn + 2.0 * s1, ln);
-    float a = 0.7 * oc.a + 0.15 * (ol.a + orr.a);
-    float oy = 1.1 * (0.7 * oc.r + 0.15 * (ol.r + orr.r));  // the chip's white sits over the picture's peak
+    float2 wc = (osdAt(x, row, 0.0).rg * 255.0 - 64.0) / 128.0;
+    float4 cc = (osdAt(x, row, 1.0) * 255.0 - 128.0) / 256.0;
     float y0 = yiq.x;
-    yiq.x = yiq.x * (1.0 - a) + oy;
-    yiq.yz *= 1.0 - a;
-    osdA = a;
-    // NTSC cross-colour: the decoder's notch can't tell the OSD's one-pixel strokes (near
-    // the subcarrier's period) from colour, and demodulates them into a solid hue over a
-    // glyph, set by where its strokes sit against the subcarrier; the subcarrier turns half
-    // a cycle a field, so the next field shows the complementary hue (a green 4, a magenta
-    // mA). Wide strokes stay white.
-    float2 cx = float2(0.0, 0.0); float cw = 1.0;
-    [branch] if (oc.a + ol.a + orr.a + ol2.a + or2.a > 0.0) { cw = 0.0; [loop] for (int k = -4; k <= 4; k++) {
-      float fk = float(k), xs = xn + fk * s1;
-      float4 o = osdChip(xs, ln);
-      float w = exp(-0.08 * fk * fk), phk = 2.0 * PI * (xs * subcarrier + 0.5 * parity);
-      cx += w * (o.r + (1.0 - o.a) * y0) * float2(cos(phk), sin(phk)); cw += w;
-    } }
-    yiq.yz += 0.35 * cx / cw;
+    osdA = saturate(wc.y);
+    yiq.x = y0 * (1.0 - wc.y) + wc.x;
+    float2 c = cc.rg - y0 * cc.ba;
+    yiq.yz = yiq.yz * (1.0 - osdA) + float2(c.x * osdPhase.x - c.y * osdPhase.y, c.x * osdPhase.y + c.y * osdPhase.x);
   }
   // the black porch where a torn line starts, the blanking bar of a rolling picture:
   // black while there is a signal, the receiver's snow when there is none
@@ -340,7 +316,13 @@ float3 analog(float2 uv) {
     // before the field (MODE 4): grain, colour speckle, snow, and the FM click
     // over the sample. The picture may have more pixels; the noise stays at the samples.
     float si = res > 0.5 ? floor(px.x / up) : min(floor(uv.x * samples), samples - 1.0);
-    float4 nA = tex2Dlod(noiseTex, float4((si + 0.5) / (2.0 * samples), (ln + 0.5) / totalLines, 0.0, 0.0));
+    // The goggles' comb averages neighbouring lines' fine detail and the frame's rows are
+    // interpolated between them: the grain smears down a few rows, less on a good signal.
+    float2 nt = float2(clamp(res > 0.5 ? (px.x + 0.5) / up : uv.x * samples, 0.5, samples - 0.5), row * 0.5);
+    float2 nd = 1.0 / float2(2.0 * samples, totalLines);
+    float weak = smoothstep(0.012, 0.05, grain), side = lerp(0.1, 0.2, weak);
+    float4 nA = (1.0 - 2.0 * side) * LT(noiseTex, nt * nd) + side * (LT(noiseTex, (nt - float2(0.0, 1.0)) * nd) +
+                                                                        LT(noiseTex, (nt + float2(0.0, 1.0)) * nd));
     float4 nB = tex2Dlod(noiseTex, float4((si + samples + 0.5) / (2.0 * samples), (ln + 0.5) / totalLines, 0.0, 0.0));
     float g = (nA.r - 0.5) * 4.9, snow = nA.a * 3.0 - 1.0;
     float2 gcol = (nA.gb - 0.5) * 4.9;
@@ -352,18 +334,22 @@ float3 analog(float2 uv) {
     float cs = cos(hue), sn = sin(hue);
     yiq.yz = float2(cs * yiq.y - sn * yiq.z, sn * yiq.y + cs * yiq.z) * chroma * (1.0 + upset.x);
     yiq.yz += upset.yz * saturate(yiq.x) * chroma;
-    yiq.x += grain * g;
-    // FM noise is strongest high up the spectrum, where the colour lives: saturated
-    // colour speckle while the burst holds; the colour killer leaves grey snow
-    yiq.yz += grain * 1.0 * gcol * chroma;
-    // over the OSD's white strokes the noise turns the colour much harder (thin bright
-    // strokes put their energy where the colour lives): glyphs come out tinted in patches
-    [branch] if (osdA > 0.0) {
-      float wc = xn * 90.0; float wi = floor(wc), wf = wc - wi; float3 wd = float3(0.0, floor(ln * 0.25), seed);
-      float2 wash = lerp(float2(gn(wd + float3(wi, 23.0, 0.0)), gn(wd + float3(wi, 41.0, 0.0))),
-                         float2(gn(wd + float3(wi + 1.0, 23.0, 0.0)), gn(wd + float3(wi + 1.0, 41.0, 0.0))), wf);
-      yiq.yz += osdA * saturate(yiq.x) * (grain * 3.0 * wash + grain * 2.0 * gcol) * chroma;
-    }
+    // The grain isn't even: it comes in patches of a dozen samples by a few lines (the noise
+    // texture's colour, stretched), and the DVR drops what is too faint, so it breaks into
+    // short dashes with calm between them; near the signal's loss it is everywhere.
+    float patchy = (LT(noiseTex, float2(0.35 * nt.x + 9.0, 0.23 * nt.y + 5.0) * nd).b - 0.5) * 4.9;
+    float dense = smoothstep(0.05, 0.12, grain), cut = lerp(0.2, 0.7, weak) * (1.0 - dense);
+    float ga = g / sqrt((1.0 - 2.0 * side) * (1.0 - 2.0 * side) + 2.0 * side * side);
+    ga *= ga * ga / (ga * ga + cut * cut) * (1.0 + 0.55 * cut) * exp(lerp(0.65, 0.25, dense) * patchy - lerp(0.2, 0.04, dense));
+    yiq.x += lerp(0.65, 1.0, smoothstep(0.02, 0.1, grain)) * grain * ga;
+    // the comb leaves little of the grain in the colour, about twice as much on a weak
+    // signal (the colour killer leaves grey snow)
+    float speckle = 0.11 + 0.07 * smoothstep(0.02, 0.12, grain);
+    // in soft blotches a dozen samples by a few lines
+    float2 blot = (LT(noiseTex, float2(0.5 * nt.x + 3.0, 0.42 * nt.y + 11.0) * nd).gb - 0.5) * 4.9;
+    yiq.yz += grain * speckle * blot * chroma;
+    // over the OSD's strokes the noise turns the colour harder: tinted in patches
+    yiq.yz += osdA * saturate(yiq.x) * min(grain, 0.02) * 2.0 * gcol * chroma;
     // FM clicks: specks a sample or two long, as often coloured as dark: black or a
     // colour on bright, white on dark. The whites click first (the carrier swings
     // furthest there), the darks hardly. Goggles show them in dense bands; the odd
@@ -438,11 +424,12 @@ float3 digitalPix(float2 uv) {
 // The camera's sensor, at its own pixels (raster): each pixel gathers the light over its
 // whole area, so an edge that crosses it gives a value between its sides. The scene is
 // at the screen's resolution, several of its pixels to one of the sensor's; sampled at
-// one point a pixel, edges would snap to whole lines (hard stair steps, crawling).
+// one point a pixel, edges would snap to whole lines (hard stair steps, crawling). Down,
+// over the two frame lines that a line of an interlaced camera's field sums.
 float3 sensor(float2 uv) {
   float3 c = float3(0.0, 0.0, 0.0);
   for (int j = 0; j < 4; j++)
-    for (int i = 0; i < 4; i++) c += tap(saturate(uv + (float2(i, j) - 1.5) * 0.25 / raster));
+    for (int i = 0; i < 4; i++) c += tap(saturate(uv + (float2(i, j) - 1.5) * float2(0.25, 1.0) / raster));
   return c / 16.0;
 }
 #endif
@@ -465,12 +452,21 @@ float4 noisePix(float2 uv) {
   xn += xn > 1.0 ? -1.035 : (xn < 0.0 ? 1.035 : 0.0);
   float3 sd = float3(0.0, ln, seed);
   if (px.x < samples) {
-    // grain: the link's bandwidth stretches it along the line
-    float gc = xn * lumaCycles * 2.0; float gi = floor(gc), gf = gc - gi;
-    float g = lerp(gn(sd + float3(gi, 0.0, 0.0)), gn(sd + float3(gi + 1.0, 0.0, 0.0)), gf);
-    float cc = xn * 360.0; float ci = floor(cc), cf = cc - ci;
+    // grain: FM noise grows with frequency up to the link's bandwidth, so near the
+    // signal's loss it is a texture about three samples to the period; a good signal's
+    // grain is broader and has no such period (measured on a DVR)
+    float weak = smoothstep(0.012, 0.05, tex2Dlod(lines, float4(0.25, (ln + 0.5) / lineRows, 0.0, 0.0)).r * 0.5);
+    float xs = xn * samples, x0 = floor(xs);
+    float g = 0.0, gw = 0.0;
+    [unroll] for (int j = -3; j <= 3; j++) {
+      float d = float(j);
+      float kj = exp(-d * d / 6.5) * cos(2.0 * PI * 0.35 * d) + lerp(0.8, 0.12, weak) * exp(-d * d / 3.0);
+      g += kj * gn(sd + float3(x0 + d, 0.0, 0.0)); gw += kj * kj;
+    }
+    g /= sqrt(gw);
+    float cc = xn * 150.0; float ci = floor(cc), cf = cc - ci;
     float2 gcol = lerp(float2(gn(sd + float3(ci, 51.0, 0.0)), gn(sd + float3(ci, 77.0, 0.0))),
-                       float2(gn(sd + float3(ci + 1.0, 51.0, 0.0)), gn(sd + float3(ci + 1.0, 77.0, 0.0))), cf);
+                    float2(gn(sd + float3(ci + 1.0, 51.0, 0.0)), gn(sd + float3(ci + 1.0, 77.0, 0.0))), cf);
     // no picture: the receiver shows its own noise, coarse grey streaks
     float sc2 = xn * 260.0; float si = floor(sc2), sf = sc2 - si;
     float snow = 0.42 + 0.30 * lerp(gn(sd + float3(si, 9.0, 1.0)), gn(sd + float3(si + 1.0, 9.0, 1.0)), sf) + 0.12 * g;
@@ -502,7 +498,6 @@ float4 main(float2 vpos : VPOS) : COLOR {
   float3 c = sensor(uv);
 #else
   float3 c = tap(uv);
-  if (osdIn > 0.5) { float4 od = osdTap(uv); c = c * (1.0 - od.a) + od.rgb; }
 #endif
   return float4(c, 1.0);
 #endif
@@ -513,19 +508,17 @@ float4 main(float2 vpos : VPOS) : COLOR {
 static const char *fpv_video_d3d9__present_ps = R"hlsl(
 sampler2D signal : register(s0);
 float4 rect : register(c0);   // the picture: x, y (from the bottom), width, height
-float4 rows : register(c1);   // field lines, parity (0 lines = progressive), framebuffer height
+float4 rows : register(c1);   // x: 1 for an analog signal at its own resolution; z: framebuffer height
 float2 texSize : register(c2);
 float4 main(float2 vpos : VPOS) : COLOR {
   float2 fc = float2(vpos.x + 0.5, rows.z - (vpos.y + 0.5));  // gl_FragCoord
   float2 p = (fc - rect.xy) / rect.zw;
   if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return float4(0.0, 0.0, 0.0, 1.0);
-  if (rows.x > 0.0) {
-    // bob: a field's lines sit half a line lower when it carries the odd lines
-    float fromTop = (1.0 - p.y) * rows.x - 0.5 * rows.y;
-    p.y = 1.0 - fromTop / rows.x;
-  }
-  // the goggles' scaler: bilinear, but each step between two samples kept to about a
-  // screen pixel, so the OSD's pixels stay crisp; the camera's picture is soft already
+  // the goggles' scaler. An analog field: smooth, both fields drawn over the same rows (no
+  // bob: a DVR's OSD holds still; only the camera's picture alternates, by the frame line
+  // between its two fields)
+  if (rows.x > 0.0) return float4(tex2Dlod(signal, float4(p.x, 1.0 - p.y, 0.0, 0.0)).rgb, 1.0);
+  // digital: bilinear, but each step between two pixels kept to about a screen pixel
   float2 t = p * texSize - 0.5; float2 i = floor(t);
   float2 f = saturate((t - i - 0.5) * max(rect.zw / texSize, float2(1.0, 1.0)) + 0.5);
   float2 q = (i + f + 0.5) / texSize;
@@ -664,44 +657,33 @@ static void fpv_video_d3d9__upload_lines(fpv_video_d3d9 *v, const fpv_video_feed
     v->lines->UnlockRect(0);
 }
 
-/* The OSD chip's picture (MAX7456 / AT7456E): it writes Betaflight's grid
- * of 12 x 18 font pixels straight into the video, a font pixel two of the
- * decoder's 720 samples wide and one field line tall, so 360 x (rows x 18)
- * here (black, white or clear). NTSC's 240 field lines show 13 rows when
- * Betaflight's video system is NTSC (234 lines, Betaflight keeps its
- * elements within them), else all 16 (scaled to fit); PAL's 288 all 16. */
-static int fpv_video_d3d9__osd_rows(const fpv_frame *f, int active_lines) {
-    /* a libfpv older than osd_rows: 13 on NTSC */
-    if (f->struct_size >= offsetof(fpv_frame, video_feed) + offsetof(fpv_video_feed, osd_rows) + sizeof(uint32_t) &&
-        f->video_feed.osd_rows)
-        return f->video_feed.osd_rows < FPV_OSD_ROWS ? 13 : FPV_OSD_ROWS;
-    return active_lines >= 288 ? FPV_OSD_ROWS : 13;
-}
-static int fpv_video_d3d9__osd_chip(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_frame *f, int rows) {
-    const int per = 18, skip = 0, lines = rows * per;
-    if (v->osd && v->osd_lines == lines && !memcmp(v->osd_grid, f->osd, sizeof v->osd_grid)) return 1;
+/* The OSD as the goggles decode it (fpv_video_osd.h), uploaded when its grid changes. */
+static int fpv_video_d3d9__osd(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_frame *f) {
     fpv_texture font;
-    if (FPV_VIDEO_D3D9_TEXTURE_GET(FPV_TEXTURE_OSD_FONT, &font) != FPV_OK || !font.rgba) return 0;
-    if (!v->osd || v->osd_lines != lines) {
+    if (FPV_VIDEO_D3D9_TEXTURE_GET(FPV_TEXTURE_OSD_FONT, &font) != FPV_OK) return 0;
+    int changed = fpv_video_osd_update(&v->osd_picture, f, &font);
+    if (changed < 0) return 0;
+    if (!v->osd || v->osd_height != v->osd_picture.height) {
         fpv_video_d3d9__drop(v->osd);
-        if (FAILED(dev->CreateTexture(360, (UINT)lines, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &v->osd, NULL))) return 0;
+        if (FAILED(dev->CreateTexture(FPV_VIDEO_OSD_W, (UINT)v->osd_picture.height, 1, 0, D3DFMT_A8R8G8B8,
+                                      D3DPOOL_MANAGED, &v->osd, NULL)))
+            return 0;
+        v->osd_height = v->osd_picture.height;
+        changed = 1;
     }
+    if (!changed) return 1;
     D3DLOCKED_RECT lr;
-    if (FAILED(v->osd->LockRect(0, &lr, NULL, 0))) return 0;
-    for (int y = 0; y < lines; y++) memset((uint8_t *)lr.pBits + (size_t)y * lr.Pitch, 0, 360 * 4);
-    for (int r = 0; r < rows; r++)
-        for (int c = 0; c < FPV_OSD_COLS; c++) {
-            unsigned g = f->osd[r * FPV_OSD_COLS + c];
-            if (g == 0 || g == ' ') continue;
-            for (int y = 0; y < per; y++) {
-                const uint8_t *src = font.rgba + (((size_t)(g / 16) * 18 + y + skip) * font.width + (g % 16) * 12) * 4;
-                uint8_t *dst = (uint8_t *)lr.pBits + (size_t)(r * per + y) * lr.Pitch + (size_t)c * 12 * 4;
-                for (int x = 0; x < 12; x++, src += 4, dst += 4) dst[0] = src[2], dst[1] = src[1], dst[2] = src[0], dst[3] = src[3];
-            }
-        }
+    if (FAILED(v->osd->LockRect(0, &lr, NULL, 0))) {
+        v->osd_height = 0; /* all of it again next time */
+        return 0;
+    }
+    const unsigned char *src = v->osd_picture.pixels;
+    for (int y = 0; y < v->osd_height; y++) {
+        unsigned char *dst = (unsigned char *)lr.pBits + (size_t)y * lr.Pitch;
+        for (int x = 0; x < FPV_VIDEO_OSD_W; x++, src += 4, dst += 4)
+            dst[0] = src[2], dst[1] = src[1], dst[2] = src[0], dst[3] = src[3];
+    }
     v->osd->UnlockRect(0);
-    memcpy(v->osd_grid, f->osd, sizeof v->osd_grid);
-    v->osd_lines = lines;
     return 1;
 }
 
@@ -781,7 +763,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
         }
         v->noise_w = nw, v->noise_h = nh;
     }
-    if (osd_in && !fpv_video_d3d9__osd_chip(v, dev, f, fpv_video_d3d9__osd_rows(f, (int)active))) osd_in = 0;
+    if (osd_in && !fpv_video_d3d9__osd(v, dev, f)) osd_in = 0;
 
     /* save state: the state block, the render target and the depth surface */
     IDirect3DSurface9 *rt = NULL, *depth = NULL;
@@ -806,7 +788,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
     int ok = 1;
     if (fresh && !hold) {
         if (noise && mode == 1) fpv_video_d3d9__upload_lines(v, vf);
-        float c[28][4];
+        float c[29][4];
         memset(c, 0, sizeof c);
         c[4][0] = pic_aspect;
         c[26][0] = shown;
@@ -831,7 +813,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
                 c[8][0] = vf->luma_cycles > 1 ? vf->luma_cycles : 250.0f;
                 c[14][0] = vf->seed;
                 c[21][0] = (float)FPV_VIDEO_D3D9_LINE_ROWS;
-                dev->SetPixelShaderConstantF(0, &c[0][0], 28);
+                dev->SetPixelShaderConstantF(0, &c[0][0], 29);
                 fpv_video_d3d9__quad(v, dev, v->ps[5], nw, nh);
             }
         }
@@ -841,7 +823,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
                 fpv_video_d3d9__sampler(dev, 0, scene, 1);
                 fpv_video_d3d9__sampler(dev, 4, ui, 1);
                 c[0][0] = (float)sw, c[0][1] = (float)sh;
-                dev->SetPixelShaderConstantF(0, &c[0][0], 28);
+                dev->SetPixelShaderConstantF(0, &c[0][0], 29);
                 fpv_video_d3d9__quad(v, dev, v->ps[4], sw, sh);
                 /* reading it: the lens and the UI are done */
                 c[25][0] = 1.0f;
@@ -852,11 +834,11 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
         if (ok) ok = fpv_video_d3d9__set_target(dev, v->tex[next]);
         if (ok) {
             fpv_video_d3d9__sampler(dev, 0, sensor ? v->sensor : scene, 1);
-            fpv_video_d3d9__sampler(dev, 1, osd_in ? v->osd : NULL, 0);
+            fpv_video_d3d9__sampler(dev, 1, osd_in ? v->osd : NULL, 1);
             fpv_video_d3d9__sampler(dev, 2, v->lines, 0);
             fpv_video_d3d9__sampler(dev, 3, v->tex[1 - next], 1); /* the last frame (never the target itself) */
             fpv_video_d3d9__sampler(dev, 4, ui, 1);
-            fpv_video_d3d9__sampler(dev, 5, noisy ? v->noise : NULL, 0);
+            fpv_video_d3d9__sampler(dev, 5, noisy ? v->noise : NULL, 1);
             c[0][0] = (float)w, c[0][1] = (float)h;
             c[1][0] = (float)noise;
             c[2][0] = (float)res;
@@ -876,11 +858,14 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
             c[19][0] = vf->block_errors;
             c[20][0] = noise ? vf->softness : 0.0f;
             c[21][0] = (float)FPV_VIDEO_D3D9_LINE_ROWS;
-            c[23][0] = (float)(18 * fpv_video_d3d9__osd_rows(f, (int)active));
+            float phase = 6.2831853f * fpv_video_osd_phase(vf);
+            fpv_video_osd_map(f, c[23]);
+            c[23][2] = (float)(18 * fpv_video_osd_rows(f));
+            c[28][0] = (float)cos(phase), c[28][1] = (float)sin(phase);
             if (has_upset && noise)
                 c[24][0] = vf->chroma_boost, c[24][1] = vf->chroma_tint[0], c[24][2] = vf->chroma_tint[1],
                 c[24][3] = vf->hue_sweep;
-            dev->SetPixelShaderConstantF(0, &c[0][0], 28);
+            dev->SetPixelShaderConstantF(0, &c[0][0], 29);
             fpv_video_d3d9__quad(v, dev, v->ps[mode], w, h);
             v->cur = next;
             v->have = 1;
@@ -895,7 +880,7 @@ int fpv_video_d3d9_draw(fpv_video_d3d9 *v, IDirect3DDevice9 *dev, const fpv_fram
         fpv_video_d3d9__sampler(dev, 0, v->tex[v->cur], 1);
         for (DWORD s = 1; s < 6; s++) dev->SetTexture(s, NULL);
         float c[3][4] = {{rx, ry, rw, rh},
-                         {res && mode == 1 ? active : 0.0f, (float)(vf->field_parity & 1), (float)fb_h, 0},
+                         {res && mode == 1 ? 1.0f : 0.0f, 0.0f, (float)fb_h, 0},
                          {(float)w, (float)h, 0, 0}};
         dev->SetPixelShaderConstantF(0, &c[0][0], 3);
         fpv_video_d3d9__quad(v, dev, v->ps[3], (int)fb_w, (int)fb_h);
@@ -929,7 +914,7 @@ void fpv_video_d3d9_release(fpv_video_d3d9 *v) {
     fpv_video_d3d9__drop(v->osd);
     fpv_video_d3d9__drop(v->lines);
     v->tried = v->ok = 0;
-    v->cur = v->raster_w = v->raster_h = v->osd_lines = 0;
+    v->cur = v->raster_w = v->raster_h = v->osd_height = 0;
     v->sensor_w = v->sensor_h = 0;
     v->noise_w = v->noise_h = 0;
     v->field = v->flags = 0;
@@ -938,6 +923,7 @@ void fpv_video_d3d9_release(fpv_video_d3d9 *v) {
 
 void fpv_video_d3d9_shutdown(fpv_video_d3d9 *v) {
     fpv_video_d3d9_release(v);
+    fpv_video_osd_free(&v->osd_picture);
     for (int i = 0; i < 7; i++) {
         free(v->code[i]);
         v->code[i] = NULL;

@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "config/preset.h"
+#include "fpv_video_osd.h"
 #include "video/video_link.h"
 
 using namespace fpv;
@@ -430,6 +431,100 @@ static void testDigitalLinkLoss() {
     (void)frame;
 }
 
+// The analog OSD's picture for the renderers (docs/renderers/fpv_video_osd.h).
+static void testOsdPicture() {
+    std::printf("analog OSD picture\n");
+    // a font of its own: glyph 1 an upright stroke two font pixels wide, 2 a
+    // diagonal, both white in a black outline; the rest clear
+    static uint8_t rgba[16 * 12 * 16 * 18 * 4];
+    fpv_texture font = {};
+    font.width = 16 * 12, font.height = 16 * 18, font.rgba = rgba;
+    auto put = [&](int g, int x, int y, uint8_t v) {
+        uint8_t *p = rgba + (((size_t)(g / 16) * 18 + y) * font.width + (g % 16) * 12 + x) * 4;
+        p[0] = p[1] = p[2] = v, p[3] = 255;
+    };
+    for (int y = 0; y < 18; y++) {
+        for (int x = 4; x < 8; x++) put(1, x, y, x == 5 || x == 6 ? 255 : 0);
+        const int d = y / 2;
+        for (int x = d; x < d + 4 && x < 12; x++) put(2, x, y, x == d + 1 || x == d + 2 ? 255 : 0);
+    }
+    static fpv_frame f;
+    f.struct_size = sizeof f;
+    fpv_video_feed &vf = f.video_feed;
+    std::memset(f.osd, ' ', sizeof f.osd);
+    f.osd[3 * FPV_OSD_COLS + 10] = 1;
+    f.osd[3 * FPV_OSD_COLS + 20] = 2;
+    const int middle = 3 * 18 + 9;  // a glyph line in the middle of both glyphs
+
+    fpv_video_osd osd = {};
+    auto luma = [&](int line, int x) { return (osd.pixels[((size_t)(line + 1) * FPV_VIDEO_OSD_W + x) * 4] - 64) / 128.0f; };
+    auto chroma = [&](int line, int x0, int x1) {  // the strongest colour of a stretch of the line
+        float most = 0;
+        for (int x = x0; x < x1; x++) {
+            const uint8_t *q = osd.pixels + ((size_t)(osd.lines + 2 + line + 1) * FPV_VIDEO_OSD_W + x) * 4;
+            most = std::fmax(most, std::hypot((q[0] - 128) / 256.0f, (q[1] - 128) / 256.0f));
+        }
+        return most;
+    };
+
+    for (int system : {FPV_VIDEO_NTSC, FPV_VIDEO_PAL})
+        for (uint32_t rows : {13u, 16u}) {
+            vf.system = (uint32_t)system, vf.osd_rows = rows, vf.field_parity = 0;
+            CHECK(fpv_video_osd_update(&osd, &f, &font) == 1, "a new OSD is worked out");
+            CHECK(fpv_video_osd_update(&osd, &f, &font) == 0, "the same OSD is not worked out again");
+            CHECK(osd.lines == (int)rows * 18 && osd.height == 2 * (osd.lines + 2), "size %d x %d", osd.lines, osd.height);
+
+            // it holds still: the glyphs' place is the same in both fields
+            float even[2], odd[2];
+            fpv_video_osd_map(&f, even);
+            vf.field_parity = 1;
+            fpv_video_osd_map(&f, odd);
+            CHECK(even[0] == odd[0] && even[1] == odd[1], "%u rows: the OSD moves between fields", rows);
+
+            // every glyph line shows: no two frame rows skip one, and the last row is in the picture
+            const float active = system == FPV_VIDEO_PAL ? 576.0f : 480.0f;
+            CHECK(even[0] > 0 && even[0] <= 1.0f, "%u rows: %.2f glyph lines a frame row", rows, even[0]);
+            CHECK(active * even[0] + even[1] >= osd.lines - 1.0f, "%u rows: the last glyph line is cut", rows);
+
+            // white strokes over the picture's peak, clear away from the glyphs
+            const int stroke = rows == 16 && system == FPV_VIDEO_NTSC ? (int)(18 + (120 + 6) * 1.9f) : 8 + (120 + 6) * 2;
+            float white = 0;
+            for (int x = stroke - 3; x <= stroke + 3; x++) white = std::fmax(white, luma(middle, x));
+            CHECK(white > 0.95f, "a stroke is white (%.2f)", white);
+            CHECK(luma(middle, 100) == 0 && luma(10, stroke) == 0, "clear where there is no glyph");
+
+            // the comb: an upright stroke stays white, a diagonal comes out coloured
+            CHECK(chroma(middle, 230, 290) < 0.01f, "an upright stroke is coloured (%.3f)", chroma(middle, 230, 290));
+            CHECK(chroma(middle, 450, 530) > 0.02f, "a diagonal has no colour (%.3f)", chroma(middle, 450, 530));
+        }
+
+    // a changed glyph is the same picture as one worked out from nothing
+    f.osd[5 * FPV_OSD_COLS + 4] = 2;
+    f.osd[3 * FPV_OSD_COLS + 10] = ' ';
+    CHECK(fpv_video_osd_update(&osd, &f, &font) == 1, "a changed OSD is worked out again");
+    fpv_video_osd whole = {};
+    fpv_video_osd_update(&whole, &f, &font);
+    CHECK(std::memcmp(osd.pixels, whole.pixels, (size_t)FPV_VIDEO_OSD_W * whole.height * 4) == 0, "a changed OSD leaves remains");
+    fpv_video_osd_free(&osd);
+    fpv_video_osd_free(&whole);
+
+    // the hue's turn from a field to the next: NTSC repeats every 4 fields
+    // (half a turn, none, half, none), PAL every 8, but for a slow drift
+    auto turn = [&](uint32_t field) {
+        vf.field = field;
+        const float a = fpv_video_osd_phase(&vf);
+        vf.field = field + 1;
+        const float d = fpv_video_osd_phase(&vf) - a + 0.009f;
+        return d - std::floor(d + 0.01f);
+    };
+    vf.system = FPV_VIDEO_NTSC;
+    for (uint32_t n = 0; n < 12; n++)
+        CHECK(std::fabs(turn(n) - (n % 2 ? 0.0f : 0.5f)) < 0.005f, "NTSC field %u: the hue turns %.3f", n, turn(n));
+    vf.system = FPV_VIDEO_PAL;
+    for (uint32_t n = 0; n < 8; n++) CHECK(std::fabs(turn(n) - turn(n + 8)) < 0.005f, "PAL field %u: not an 8-field cycle", n);
+    CHECK(std::fabs(turn(7999) - turn(7)) < 0.005f, "the hue jumps where the field count wraps");
+}
+
 int main() {
     testBudget();
     testSpec();
@@ -439,6 +534,7 @@ int main() {
     testFading();
     testDigital();
     testDigitalLinkLoss();
+    testOsdPicture();
     if (g_failures) {
         std::printf("%d FAILED\n", g_failures);
         return 1;

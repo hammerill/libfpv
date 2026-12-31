@@ -643,8 +643,8 @@ enum fpv_video_feed_flags {
     FPV_VIDEO_FEED_RESOLUTION = 1u << 1,
     /* Analog: the flight controller's OSD chip writes the OSD into the
      * video before the transmitter, so it gets the noise, tears and rolls
-     * too, while staying as crisp as the chip's pixels. Draw it into the
-     * picture, not over it. */
+     * too, and the decoder's softness and false colour. Draw it into the
+     * picture, not over it (docs/renderers/fpv_video_osd.h). */
     FPV_VIDEO_FEED_OSD_IN_SIGNAL = 1u << 2
 };
 

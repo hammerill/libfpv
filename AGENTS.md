@@ -87,6 +87,44 @@ x64 and x86 (`runtime.yml`), not only on this machine.
 - A test that passes here but can't pass on another build CI runs is a
   broken test. Look for that before calling a test done.
 
+### Build directories and running the tests
+
+Handle all of this silently: pick, configure and rebuild whatever the task
+needs without asking, and don't narrate it unless a real failure or a
+decision comes out of it.
+
+| Directory | What | Tests |
+|---|---|---|
+| `build/test-native` | Linux | **on: run the Linux tests here** |
+| `build/linux` | Linux, library and examples | off |
+| `build/win`, `build/win32` | Windows 64-bit, 32-bit | on |
+| `build/win-split`, `build/win-split-dev` | Windows split builds | off |
+| `build/win32-split` | Windows 32-bit split build | on |
+| `build/train` | physics training | off |
+
+`build/` is gitignored, so another machine may have none of these or other
+settings: configure the missing one.
+
+- **Before running tests**, check the directory builds them:
+  `grep LIBFPV_BUILD_TESTS build/<dir>/CMakeCache.txt`. With `OFF`, `ctest`
+  still lists and runs old binaries left there, and both their passes and
+  their failures mean nothing.
+- **Build the same directory first, then test**, and never build it while its
+  tests run. On Windows builds, copy `libfpv.dll` into `tests/` after the
+  build (see "Windows builds"); split builds also need the server, fonts and
+  presets beside the test, as `runtime.yml` does.
+- **A failure of `fpv_version_string()`**, or of every test at once, is a
+  stale binary: compare the dates of `fpv_tests` and the library before
+  looking at the code.
+- **`fpv_tests` takes 3 to 4 minutes** in one go. Run it in parts instead: it
+  takes test names as its argument (`fpv_tests hover,turtle`), and each
+  process has its own data folder, so about 5 can run at once. The names are
+  in the `tests` list in `tests/test_main.cpp`. Keep each part's output in a
+  file: a second `ctest` in the same directory overwrites `LastTest.log`.
+- **While working**, run only the tests the change touches; run all of them,
+  on `build/test-native` and `build/win`, before calling it done.
+- Compile with `-j4` at most.
+
 ### Write code the tests accept
 
 The tests are rules the code must follow, not only checks on features.
@@ -104,7 +142,7 @@ exceptions to let new code through.
   (`docs/DECISIONS.md`, D37).
 - The `overlay_layout` exploration (see "Overlay layout") and every
   other test in `tests/CMakeLists.txt` hold the same way.
-- After a change, run `ctest` in the build you changed and fix the code until
+- After a change, run the tests (see above) and fix the code until
   all of it passes. For a new file in `src/client` or `src/shared`, at
   least run `cmake -DSRC=. -P tools/check-boundary.cmake`.
 

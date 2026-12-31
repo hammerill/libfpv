@@ -375,8 +375,9 @@ void VideoFeed::analogField(const VideoSpec &s, const VideoInputs &in, float fie
         float clicks = fmClicksPerLine(c) * (1 + 3 * m_impact);
         float density = std::min(clicks / kClickCells, 0.6f);
         // the link's noise, and under it the camera's and the receiver's own fine grain
-        float grain = 0.012f + 1.5f * std::pow(10.0f, -(cTh + 26.0f) / 20.0f) + 0.32f * smoothstep(9.0f, -6.0f, c) +
-                      0.06f * m_impact;
+        // (fitted to a DVR, D70: it climbs to about 0.32 while the picture holds, no further)
+        float grain = std::min(0.010f + 1.5f * std::pow(10.0f, -(cTh + 13.0f) / 20.0f) + 0.32f * smoothstep(14.0f, 2.0f, c),
+                               0.32f) + 0.06f * m_impact;
         // the picture holds under the clicks until sync goes; then snow
         float picture = smoothstep(-11.0f, -1.0f, c);
         float chroma = m_colourKilled ? 0.0f : smoothstep(-8.0f, 0.0f, c);
@@ -384,7 +385,8 @@ void VideoFeed::analogField(const VideoSpec &s, const VideoInputs &in, float fie
         // horizontal sync: a click on the sync pulse or a weak line kicks
         // the line's start; the PLL pulls back over the next lines
         float kick = std::min(1.0f, clicks * 0.09f + 0.25f * smoothstep(3.0f, -6.0f, c) + 0.15f * m_impact);
-        // the antenna switch glitches the line, visibly only on a weak signal
+        // the antenna switch kicks the line sideways, visibly only on a weak signal (it
+        // doesn't flash it brighter or darker: no such line on a DVR, D70)
         float glitch = switched ? smoothstep(22.0f, 8.0f, cTh) : 0.0f;
         if (glitch > 0) kick = std::max(kick, 0.6f * glitch);
         if (uniform() < kick) m_hShift += gauss() * (0.006f + 0.05f * smoothstep(4.0f, -8.0f, c));
@@ -399,7 +401,7 @@ void VideoFeed::analogField(const VideoSpec &s, const VideoInputs &in, float fie
             double ph = m_humPhase[m] + in.motorHz[m] * tl;
             lumaOffset += hum * 0.5f * (float)std::sin(2 * kPi * (ph - std::floor(ph)));
         }
-        if (glitch > 0) lumaOffset += glitch * (uniform() < 0.5f ? 0.08f : -0.06f);
+        if (glitch > 0) uniform();  // unused: keeps the random sequence, so the fading, as it was
         // blanking lines keep the signal's picture value: black with a signal, snow without
         uint16_t sh = (uint16_t)std::lround((shift + 0.25f) / 0.5f * 65535.0f);
         row[0] = byteOf(grain / 0.5f);

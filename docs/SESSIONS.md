@@ -303,9 +303,8 @@ field (scene reconstruction).
 
 - **Motor sound.** Done (2026-12-29): see "Motor sound" below and
   `docs/DECISIONS.md` D66.
-- **OSD with analog effects.** Update the OSD rendering with the analog
-  effects on, against the DVR's look (the goggles' OSD through the analog
-  link).
+- **OSD with analog effects.** Done (2026-12-30): see "Analog video and OSD"
+  below and `docs/DECISIONS.md` D70.
 - **Attitude from vision.** The gyro's integrated attitude is off by up
   to 120 degrees after a flip sequence (see "Scene reconstruction"); a
   horizon or ground-plane fit on every DVR frame could re-level it, and
@@ -392,6 +391,47 @@ field (scene reconstruction).
           frame-to-frame rotation, which held well over 1/30 s.
   - GeoTracker for Blender (KeenTools, commercial, about $20 a month)
     is a semi-manual fallback for one clip.
+
+## Analog video and OSD
+
+`tools/sessions/video/` compares the analog feed with the DVR, field by field.
+The simulated side is the real renderer (`fpv_video_gl3.h`) and the real link
+model, run offscreen over the clip's own picture with its OSD painted out and
+the same text drawn again.
+
+| File | What |
+|---|---|
+| `video_ab.py build` | Compiles `feed_render.cpp` into `_work/video/`. |
+| `video_ab.py ab CASE` | Side-by-sides and figures for a stretch of a clip (`sky`: VID00033 at 40 s, which the renderer was fitted to; `menu`: VID00031 at 60 s, which it was not). `rssi=-95 k=3` and the like go to the link. |
+| `video_ab.py grain VIDEO START X Y W H` | The DVR's grain over a flat area. |
+| `fit_osd.py` | The luma filter and the colour model, fitted from known glyphs. |
+
+Run them in the sessions' venv, under a memory cap. What we learned:
+
+- **The DVR writes one field a frame**, at 59.94 frames/s, so every frame is a
+  field and what alternates between frames alternates between fields.
+- **The OSD doesn't move between fields, the picture does**, by about 1.1 of
+  the 480 rows.
+- **The OSD's column wanders** by up to a sample, even within a clip (0, 0.25,
+  0.5, 0.75 and 1 all occur). Allow for it before reading a glyph error: half a
+  sample alone gives some 25 levels rms.
+- **The dBm on the OSD is the radio's link**, not the video's: don't fit the
+  grain to it.
+- **Mask the OSD out by cropping, not by painting over it**, before measuring
+  edges: the painted areas make edges of their own.
+- **A menu page flashes by**: check that the text holds through the whole
+  stretch before using it.
+- **Compare grain as a picture, at each signal strength**, not only its
+  correlations: put contrast-stretched flat patches side by side, and look at
+  the kurtosis and at how the strength varies over a patch. Take the difference
+  of fields two apart so the scene drops out, and leave out moving scenery:
+  grass passes for noise.
+- **Never measure noise over a whole frame**: the OSD and the scene's edges
+  count as noise, and clean frames came out as the noisiest. Take the median
+  over many small boxes of sky, and look at the frames it picks. Good weak
+  references: VID00036 at 82 s, VID00035 at 46 s, VID00031 at 346 s.
+- **The grain's floor is part codec**: on clean signal its correlation from
+  field to field changes from clip to clip (0.02 to 0.5).
 
 ## Motor sound
 
@@ -769,8 +809,11 @@ What it gave, and what to watch:
   frames give f 0.408, k1 -0.176, k2 0.050, centre (0.526, 0.485), picture
   1.40:1, uptilt 28.5 degrees, row scan about 5 ms: 119 x 90 degrees, 148
   corner to corner. Edges miss by 0.65 px (median); two halves of the frames
-  agree within 1-2 degrees. It is `camera.json` and the C03 preset's `lens`
-  (D64). The preset's uptilt is still 20 degrees: the pilot's choice.
+  agree within 1-2 degrees. It is `camera.json`; the C03 preset's `lens` is
+  a smoother one, `tan(0.623 a) / 0.623` for an angle `a`, f 0.411, which fits
+  the same frames nearly as well (0.81 px against 0.68; D64).
+  Past 90 % of the radius it is nearly a guess: 27 of 13,000 edges. The
+  preset's uptilt is still 20 degrees: the pilot's choice.
 - **Coverage.** 101 s of about 125 s good to 0.15 m and 0.3 m/s (86 % of
   the 100 s log, 61 % of the 32 s one).
 - **Accuracy.** Solved from every other picture and from the rest: 6 mm

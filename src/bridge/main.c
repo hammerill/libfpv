@@ -571,8 +571,8 @@ static void osd_layout_get(const fpv_frame *f, float width, float height, osd_la
     L->vy = (height - L->vh) * 0.5f;
     int ntsc = rows < FPV_OSD_ROWS;
     int fitted = !ntsc && vf->system == FPV_VIDEO_NTSC;  // osdNtscLines(): analog NTSC camera
-    float mx = fitted ? L->vw * 0.025f : L->vw * (9.0f / 720.0f);
-    float my = fitted ? L->vh * 0.025f : ntsc ? L->vh * (-2.0f / 240.0f) : 0.0f;
+    float mx = fitted ? L->vw * 0.025f : L->vw * (8.0f / 720.0f);
+    float my = fitted ? L->vh * 0.025f : ntsc ? L->vh * (-4.25f / 480.0f) : 0.0f;
     L->cw = fitted ? (L->vw - 2 * mx) / FPV_OSD_COLS : L->vw * (24.0f / 720.0f);
     L->ch = fitted ? (L->vh - 2 * my) / rows : ntsc ? L->vh * (18.0f / 240.0f) : L->vh / FPV_OSD_ROWS;
     L->ox = L->vx + mx;

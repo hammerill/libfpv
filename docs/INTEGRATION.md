@@ -174,7 +174,8 @@ A camera whose real lens was measured (the Air65 II's BetaFPV C03) uses it
 by default instead of that slider and FOV ("Real camera lens"), in games that
 draw the [video feed](#the-video-feed), while its "Camera resolution and
 aspect" is on. The game does nothing for it: the same fields carry it, with a
-wider `fov_y_degrees` (122 for the C03) and a `distortion_k1` below 0. A game that skips the post-process still works, but
+wider `fov_y_degrees` (112 for the C03) and stronger `distortion_k1`
+and `distortion_k2` (0.36 and 0.35). A game that skips the post-process still works, but
 shows a slightly wider, undistorted view.
 
 ## The video feed
@@ -263,7 +264,8 @@ decoded to SDR for the camera and encoded back, and the receiver's snow alone
 (`no_signal`) for a lost transmitter with the noise off. It leaves the
 context's state changed: a host that draws more after it saves and restores
 it (Super Mario 64 FPV's Direct3D 11 build does). Keep the four headers'
-shaders in step.
+shaders in step. All four include `fpv_video_osd.h`, from the same folder, for
+the analog OSD.
 
 **Include these headers from libfpv; don't copy them into the game's
 tree.** Add `<libfpv>/docs/renderers` to the include path, next to
@@ -306,23 +308,23 @@ second only for analog with the noise):
 2. **The link's noise** (analog with the noise). Draw the noise's random
    parts once per field into a texture of its own: two texels a sample
    across (`raster_width` × 2) by the field's total lines (263 NTSC, 313
-   PAL), nearest. For each texel, take the line's shift from `lines` and
+   PAL), linear filtering. For each texel, take the line's shift from `lines` and
    the sample's place along the line (wrapped as in the next step), then
    hash: on the left half, the grain, the colour speckle and the snow; on
    the right half, the FM click covering the sample (its random draw, hue,
    saturation and polarity; a draw of 1 when none covers it). The signal
-   then reads two texels per sample instead of hashing at every pixel of
-   its larger picture, and decides a click by its draw and the picture's
-   brightness there. `fpv_video_gl3.h`'s `FPV_VIDEO_MODE 4` has the hashes
+   then reads the grain interpolated between samples and averaged over three
+   lines, makes it uneven (patches, and the faintest of it dropped), and the click at its sample's own texel (its centre), and decides a
+   click by its draw and the picture's brightness there. `fpv_video_gl3.h`'s `FPV_VIDEO_MODE 4` has the hashes
    and the encoding.
 3. **The signal.** Draw a full-screen pass into a texture of `raster_width`
    × an analog field's lines (240 NTSC, 288 PAL), both doubled (1440 × 480,
    1440 × 576), with the resolution effect on, or into a texture of the
    picture's size with it off. With it on, each 2 × 2 block of pixels is
    one of the signal's samples on one field line: the picture is drawn at
-   every pixel, but the OSD and everything the noise adds below are worked
-   out at the block's sample (its centre, shifted) and field line, the
-   same over the block. Redraw it only
+   every pixel, the OSD and the grain are interpolated between samples and
+   lines, and the clicks, the snow's cut and the tears are worked out at the
+   block's sample and field line. Redraw it only
    when `field` changes: the feed runs at 59.94 or 50 fields a second (the
    digital mode's frame rate), and the texture holds still in between, like
    goggles. For each pixel:
@@ -353,36 +355,32 @@ second only for analog with the noise):
 
    Analog, with `FPV_VIDEO_FEED_OSD_IN_SIGNAL`: the OSD goes into the
    signal the way the flight controller's OSD chip writes it, after the
-   camera, so it is crisp but tears, rolls and sparkles with the picture.
-   Build its picture from `frame.osd` and the font (`fpv_texture_get`,
-   `FPV_TEXTURE_OSD_FONT`, 12 × 18 glyphs, 16 to a row of the atlas): a
-   font pixel two of the 720 samples wide and one field line tall, all 18
-   rows of a glyph, `osd_rows` rows of them: 360 × 288 for 16 rows, 360 ×
-   234 for 13 (Betaflight's video system set to NTSC keeps the elements
-   within them; rows 13 to 15 of `frame.osd` are blank). Place that grid
-   as the chip writes it, unscaled: column 0 starts 9 samples into the
-   line (column 29 is cut at the right edge), 13 rows starting 4 frame
-   lines above the picture's top, PAL's 16 rows filling its 576 frame
-   lines. 16 rows on NTSC (288 lines in 240) are scaled to fit 0.95 of the
-   picture across and down, centred. With `FPV_VIDEO_FEED_RESOLUTION` off
-   the picture fills the screen, but the grid keeps the proportions it has
-   with it on: centred, as wide as the screen's height times
-   `display_aspect` (or `picture_aspect`). Look it
-   up at the line's (shifted) sample and the field's own frame line
-   (`2 × line + field_parity`) between the four nearest font pixels, each
-   step kept to about a sample or a line. Switch the luma to it (white at
-   110 %) after the camera's filters, the colour off under it, and add its
-   cross-colour: its luma demodulated against the
-   subcarrier near a glyph (strokes a pixel wide turn a solid hue that
-   flips every field).
+   camera, so it tears, rolls and sparkles with the picture.
+   `docs/renderers/fpv_video_osd.h` (plain C, no graphics API) does the
+   work; a port in another language translates it:
+   - `fpv_video_osd_update(&osd, &frame, &font)` with libfpv's font
+     (`fpv_texture_get`, `FPV_TEXTURE_OSD_FONT`) returns 1 when `osd.pixels`
+     changed: upload it as an RGBA8 texture of 720 × `osd.height`, linear
+     filtering, no sRGB.
+   - `fpv_video_osd_map` gives the glyph line under a frame row, the same in
+     both fields: don't add `field_parity`, the OSD holds still.
+     `fpv_video_osd_phase` gives the subcarrier's phase in this field.
+   - In the shader, after the camera's filters: `luma = luma * (1 - cover) +
+     white`, and the colour fades by `cover` and gains the false colour,
+     turned by the phase (the header's top comment has the texture's
+     layout, `fpv_video_gl3.h`'s "OSD chip" block the code).
+
+   With `FPV_VIDEO_FEED_RESOLUTION` off the picture fills the screen, but
+   the OSD keeps the proportions it has with it on: centred, as wide as the
+   screen's height times `display_aspect` (or `picture_aspect`).
 4. **The goggles.** Draw that texture with bilinear filtering into the
    picture's rectangle: `display_aspect` (or `picture_aspect` when it is 0)
    fitted to the screen, black around it. The camera's picture keeps
    `picture_aspect` for the lens and stretches to fill that rectangle
-   (a 720 × 480 DVR shows a 4:3 NTSC camera at 3:2), each step between two
-   samples kept to about a screen pixel ("sharp bilinear") so the OSD's
-   pixels stay crisp. For an analog field, move it
-   down half a line when `field_parity` is 1 (bob).
+   (a 720 × 480 DVR shows a 4:3 NTSC camera at 3:2). An analog field is
+   drawn with that filtering alone, at the same place whatever its
+   `field_parity` (no bob). A digital frame keeps each step between two
+   pixels to about a screen pixel ("sharp bilinear").
 5. **The OSD on top**, digital or with the effects off
    (`fpv_osd_draw_data`). It already gives an analog camera's OSD the
    aspect its signal is shown at (`display_aspect`), as in step 3, and an
