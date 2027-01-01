@@ -14,7 +14,9 @@
 # and tests, and with "publish" ticked publishes the GitHub release vX.Y.Z
 # when that tag exists and has no release yet or only Web's pre-release
 # (which it fills in, takes out of pre-release and marks as the latest
-# release: the one mods use). A version never released here
+# release: the one mods use). "notes" is Markdown put above the release's
+# file list (AGENTS.md, "Releasing"); empty, the release has only the list.
+# A version never released here
 # has no runtime release, so later installers don't carry it either: the
 # earlier versions come only from the previous release's portable ZIP.
 #
@@ -33,6 +35,10 @@ on:
         description: Publish the release vX.Y.Z if its tag exists and has no release yet, or only a pre-release
         type: boolean
         default: false
+      notes:
+        description: Release notes (Markdown), put above the file list; may be empty
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -598,12 +604,16 @@ jobs:
           path: dist
 
       - name: Publish
+        env:
+          NOTES: ${{ inputs.notes }}    # only through the environment: it's free text
         run: |
           (cd binaries/sdk && for d in */; do zip -qr "../../dist/${d%/}.zip" "$d"; done)
           ls -l dist
-          cat > notes.md <<EOF
-          libfpv $VERSION.
-
+          printf 'libfpv %s.\n\n' "$VERSION" > notes.md
+          if [ -n "$NOTES" ]; then
+            printf '%s\n\n' "$NOTES" >> notes.md
+          fi
+          cat >> notes.md <<EOF
           - \`libfpv-runtime-$VERSION-setup.exe\`: the libfpv runtime for Windows. Mods that don't ship
             libfpv-server need it; it holds every version from 1.13.0 on, so the newest one covers every mod built with one.
             It also installs the libfpv bridge (in the Start menu), for mods of games that can't load native code.

@@ -366,7 +366,9 @@ holds the server and its GPL assets, so such a mod ships only its DLLs.
   64-bit client and as a 32-bit one, and checks the lookup in the
   runtime's folder. It then takes the earlier version folders from the
   previous release's portable ZIP (so they keep their signatures), builds
-  the installer and publishes the release. Signing through SignPath
+  the installer and publishes the release, with the workflow's `notes`
+  input (the written release notes, AGENTS.md "Releasing") above the fixed
+  file list. Signing through SignPath
   Foundation is wired in but stays off until the `SIGNPATH_ENABLED`
   repository variable is `true` (`tools/runtime/signpath/`). The new PE
   files are signed before the installer is built, and the installer after.

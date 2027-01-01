@@ -53,6 +53,49 @@ instead: "A realistic FPV drone simulator inside the game".
 This is about the slogan. A plain list in a sentence is fine ("your rates and
 your OSD layout are saved per quad").
 
+## Releasing
+
+When the user asks to release libfpv, write the release notes and run the
+Runtime workflow (`.github/workflows/runtime.yml`) with them. Only on that
+request, and it doesn't cover committing, pushing or bumping the version: if
+one of those is missing, stop and say so.
+
+1. **Check that it can be released**, after `git fetch --tags`. The version
+   is the one `origin/main` has in `include/libfpv.h`. Its tag `vX.Y.Z` must
+   exist (Web makes it after the push), and its GitHub release must be
+   missing or a pre-release: otherwise the workflow succeeds without
+   publishing anything. Tell the user about local commits or changes that
+   won't be in it.
+2. **Find the range**: from the last full release
+   (`gh api repos/hammerill/libfpv/releases/latest --jq .tag_name`) to
+   `vX.Y.Z`. Not from the last tag: the versions in between were only
+   pre-releases, and their changes belong in these notes. Commits after
+   `vX.Y.Z` aren't in the build, so leave them out.
+3. **Read the changes**: every commit in the range with its diff, not only
+   the titles.
+4. **Write the notes** in a file outside the repository:
+   - what players and mod authors notice, under `### New`, `### Changed`,
+     `### Fixed` and `### For mod authors` (API and integration changes,
+     linking to `docs/INTEGRATION.md` at the tag). Leave out empty groups,
+     internal work, and fixes to things no full release had;
+   - one short line per change, saying what it does for them;
+   - no title, file list or install link: the workflow adds those;
+   - the wording rules above hold, and so does the kamikaze rule: never
+     mention that feature.
+5. **Show the full draft and wait for the user's OK.** Publish exactly the
+   text they approved.
+6. **Run it**:
+   `gh workflow run runtime.yml --ref main -f publish=true -f notes="$(cat <file>)"`
+7. **Watch it** in the background (`gh run watch <id> --exit-status`; a full
+   run takes about half an hour). Then check that the release is the latest
+   one, has its files and shows the notes, and give its link. If it fails,
+   report the job and its error, and don't run it again without asking.
+
+To correct the notes of a published release, take its current body
+(`gh release view vX.Y.Z --json body --jq .body`), change only the notes and
+put it back with `gh release edit vX.Y.Z --notes-file <file>`, also after the
+user's OK.
+
 ## Updating integrations
 
 When the user, in an integration's repository (`*-fpv` or any other game
